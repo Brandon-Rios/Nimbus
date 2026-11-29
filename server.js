@@ -15,7 +15,8 @@ import { redact } from './redact.js';
 import { addClient, broadcast } from './events.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import * as Docs from './docs.js';
-import { UPLOADS, MAX_UPLOAD, safeName, uploadPath, readUpload, saveUpload, addVersion, registerFiles, deleteUploads } from './files.js';
+import { UPLOADS, MAX_UPLOAD, safeName, uploadPath, readUpload, saveUpload, saveUploadStream, addVersion, registerFiles, deleteUploads } from './files.js';
+import { registerDrive } from './drive.js';
 import { claudeEnv, claudeStatus, setClaudeToken, TOKEN_RE } from './claudeauth.js';
 import { CLAUDE_BIN, computersOn, agentConfig, agent, runBot, stopRun, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns, HOOK_TOKEN, contextReport, cancelQueued, editQueued, threadLimit, allBots } from './runner.js';
 import * as TH from './threads.js';
@@ -203,13 +204,21 @@ route('POST', '/api/messages/:id/queued', async (req, res, p) => {
 // ---------- uploads ----------
 // Each upload lives in data/uploads/<id>/ with the original file and meta.json (see files.js).
 route('POST', '/api/uploads', async (req, res) => {
-  const { name, type, data } = await body(req, Math.ceil(MAX_UPLOAD * 1.4) + 1000);
+  // Small pieces only (camera snapshots); big files go through /api/uploads/raw.
+  const { name, type, data } = await body(req, 40e6);
   const buf = Buffer.from(String(data || ''), 'base64');
   if (!buf.length) return json(res, 400, { error: 'Empty file' });
-  if (buf.length > MAX_UPLOAD) return json(res, 413, { error: 'Files can be up to 20 MB' });
+  if (buf.length > 30e6) return json(res, 413, { error: 'Use the file picker for files this big' });
   json(res, 200, saveUpload(name, buf, type ? { type: String(type).slice(0, 100) } : {}));
 });
-const INLINE = /^image\/(png|jpe?g|gif|webp|avif)$|^application\/pdf$/;
+// Raw upload: the file is the request body, streamed to disk. Name and type come in the query string.
+route('POST', '/api/uploads/raw', async (req, res, p, url) => {
+  const type = url.searchParams.get('type');
+  try { json(res, 200, await saveUploadStream(req, url.searchParams.get('name'), type ? { type: type.slice(0, 100) } : {})); }
+  catch (e) { json(res, e.status || 500, { error: e.message || 'Upload failed' }); }
+});
+const SAFE_DL = /^application\/(vnd\.android\.package-archive|zip)$/; // downloads that keep their type (so Android opens the installer)
+const INLINE = /^image\/(png|jpe?g|gif|webp|avif)$|^application\/pdf$|^(video\/(mp4|webm|quicktime)|audio\/(mpeg|wav|ogg|mp4|flac))$/;
 route('GET', '/api/files/:id/:name', (req, res, p, url) => {
   const f = readUpload(p.id);
   if (!f) return json(res, 404, { error: 'not found' });
@@ -222,9 +231,18 @@ route('GET', '/api/files/:id/:name', (req, res, p, url) => {
     return fs.createReadStream(uploadPath(f)).pipe(res);
   }
   const inline = INLINE.test(f.type) && !url.searchParams.has('download');
-  res.writeHead(200, { 'content-type': inline ? f.type : 'application/octet-stream', 'content-length': f.size, 'x-content-type-options': 'nosniff',
+  const head = { 'content-type': inline || SAFE_DL.test(f.type) ? f.type : 'application/octet-stream', 'content-length': f.size, 'x-content-type-options': 'nosniff',
     'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'", 'cache-control': 'private, max-age=31536000, immutable',
-    'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}` });
+    'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`, 'accept-ranges': 'bytes' };
+  // Ranges, so video and audio can seek and a big download can resume.
+  const r = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+  if (r && (r[1] || r[2])) {
+    let start = r[1] ? Number(r[1]) : Math.max(0, f.size - Number(r[2])), end = r[1] && r[2] ? Math.min(Number(r[2]), f.size - 1) : f.size - 1;
+    if (start > end || start >= f.size) { res.writeHead(416, { 'content-range': `bytes */${f.size}` }); return res.end(); }
+    res.writeHead(206, { ...head, 'content-length': end - start + 1, 'content-range': `bytes ${start}-${end}/${f.size}` });
+    return fs.createReadStream(uploadPath(f), { start, end }).pipe(res);
+  }
+  res.writeHead(200, head);
   fs.createReadStream(uploadPath(f)).pipe(res);
 });
 
@@ -447,6 +465,8 @@ route('GET', '/api/models', async (req, res) => json(res, 200, await getModels(c
 
 // Files in a chat: versions, previews (files.js).
 registerFiles(route, { json, body, broadcast, addNote: (thread, text, files) => addMessage(thread, 'system', 'note', text, null, files) });
+// The Files page: folders, recent, starred, trash, big uploads, zip downloads (drive.js).
+registerDrive(route, { json, body, broadcast });
 
 // Feature modules all get the same context and add their own routes.
 const featureCtx = { json, body, q, DATA_DIR, broadcast, postToThread };
@@ -462,6 +482,8 @@ route('POST', '/api/admin/restart', (req, res) => {
     const tick = () => {
       const busy = q("SELECT COUNT(*) AS n FROM runs WHERE status IN ('running','queued')").get().n;
       if (busy) return setTimeout(tick, 3000);
+      // The Windows app starts this server and relaunches it when it exits (NIMBUS_SELF_RESTART=1); systemd does it on Linux.
+      if (process.env.NIMBUS_SELF_RESTART === '1') return process.exit(0);
       execFile('sudo', ['-n', '/usr/bin/systemctl', 'restart', 'nimbus'], (err) => { if (err) { restartPending = false; console.error('restart failed:', err.message); } });
     };
     setTimeout(tick, 1000);
@@ -1481,7 +1503,9 @@ const OPEN_PATHS = new Set(['/nimbus.webp', '/login', '/api/login', '/api/login/
 function checkAuth(req, res, url) {
   if (url.pathname.startsWith('/api/hook/') || OPEN_PATHS.has(url.pathname) || adminAuth(req) || loggedIn(req)) {
     // Mutating API calls must be JSON: blocks form-based cross-site requests.
-    if (req.method !== 'GET' && url.pathname.startsWith('/api/') && !String(req.headers['content-type']).includes('application/json')) {
+    // Raw file uploads to Files carry a custom header instead, which a cross-site form can't send.
+    const rawUpload = ['/api/drive/upload', '/api/uploads/raw'].includes(url.pathname) && req.headers['x-nimbus-upload'] === '1';
+    if (req.method !== 'GET' && url.pathname.startsWith('/api/') && !rawUpload && !String(req.headers['content-type']).includes('application/json')) {
       json(res, 415, { error: 'JSON required' }); return false;
     }
     return true;
@@ -1588,6 +1612,7 @@ const onUpgrade = (req, socket, head) => { proxyDesktopUpgrade(req, socket, head
 // with every bot's run in it; systemd still restarts it after real crashes.
 process.on('unhandledRejection', (e) => console.error('unhandled rejection:', e?.stack || e));
 const server = http.createServer(handle);
+server.requestTimeout = 0; // big uploads to Files can take longer than Node's 5-minute default
 server.on('upgrade', onUpgrade);
 
 // HTTPS on a second port with a self-signed certificate made on first start (data/tls). Browsers only
@@ -1609,6 +1634,7 @@ function tlsFiles() {
 if (HTTPS_PORT) {
   try {
     const secure = https.createServer(tlsFiles(), handle);
+    secure.requestTimeout = 0;
     secure.on('upgrade', onUpgrade);
     secure.on('error', (e) => console.error(`HTTPS not started: ${e.message}`));
     secure.listen(HTTPS_PORT, HOST, () => console.log(`Nimbus HTTPS at https://<this server>:${HTTPS_PORT} (self-signed certificate)`));

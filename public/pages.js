@@ -138,7 +138,7 @@ const TOUR = [
   ['[data-act="panel"]', 'Approvals and activity', 'Risky actions wait here for your OK. You also get a notification.'],
   ['[data-act="user-menu"]', 'Settings and help', 'Settings, usage, system status, shortcuts and what’s new. Press ? anytime for shortcuts.'],
 ];
-function maybeTour() { if (!localStorage.tourDone && !window.NimbusPane) setTimeout(() => { if (!localStorage.tourDone && X.S.data?.bots?.length) tour(); }, 1500); }
+function maybeTour() { if (!localStorage.tourDone && !window.NimbusPane) setTimeout(() => { if (!localStorage.tourDone && X.S.data?.bots?.length && !document.body.classList.contains('drive-open')) tour(); }, 1500); }
 export function tour(i = 0) {
   document.querySelectorAll('.tour-spot, .tour-tip').forEach((x) => x.remove());
   const step = TOUR[i];

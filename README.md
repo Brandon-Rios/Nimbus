@@ -27,6 +27,14 @@ background, and they stop and ask before anything risky.
 
 No npm packages. Needs only **Node 22.13+** and **Claude Code**.
 
+## Run it on one PC (Windows)
+
+Download **NimbusSetup.exe** and run it. Choose **Run Nimbus on this PC**: Nimbus starts its own server on this PC
+(localhost only), signs you in automatically, and keeps everything in your Windows account. If Claude Code isn't on the PC,
+Nimbus installs it, then you sign in to Claude from Nimbus's Claude account page. No server, no Proxmox, no account needed.
+
+Updates install themselves. To remove Nimbus, use Settings → Apps → Nimbus (this also deletes the data kept on this PC).
+
 ## Quick install
 
 On a Linux server (Debian/Ubuntu tested), as the user Nimbus should run as:

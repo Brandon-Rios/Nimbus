@@ -97,6 +97,16 @@ async function main() {
     const f = await upload(); const r = await fetch(`${BASE}/api/files/${f.id}/a.png`, { headers: { cookie } });
     eq(r.status, 200); eq(r.headers.get('content-type'), 'image/png');
   });
+  await test('raw upload streams a file (no base64) and returns it as an upload', async () => {
+    const bytes = Buffer.alloc(3 * 1024 * 1024, 7);
+    const r = await fetch(`${BASE}/api/uploads/raw?name=big.bin&type=application%2Foctet-stream`, { method: 'POST', headers: { cookie, 'x-nimbus-upload': '1' }, body: bytes });
+    eq(r.status, 200); const f = await r.json();
+    eq(f.size, bytes.length); ok(fs.readFileSync(path.join(DATA, 'uploads', f.id, f.name)).equals(bytes), 'same bytes');
+  });
+  await test('raw upload without the header is refused (cross-site form guard)', async () => {
+    const r = await fetch(`${BASE}/api/uploads/raw?name=x.txt`, { method: 'POST', headers: { cookie, 'content-type': 'text/plain' }, body: 'hi' });
+    eq(r.status, 415);
+  });
   await test('delete one image: message with text stays', async () => {
     const f = await upload(); const id = addMsg([f], 'look');
     eq((await req('DELETE', `/api/messages/${id}/files/${f.id}`, {})).status, 200);
@@ -129,6 +139,46 @@ async function main() {
     const id = Number(db.prepare("INSERT INTO messages (thread, author, kind, body) VALUES (?, 'user', 'text', 'my code is hunter2-secret ok')").run('bot:' + botId).lastInsertRowid);
     eq((await req('POST', `/api/messages/${id}/redact`, { text: 'hunter2-secret' })).status, 200);
     ok(!/hunter2/.test(db.prepare('SELECT body FROM messages WHERE id=?').get(id).body), 'still there');
+  });
+
+  console.log('Files page (drive)');
+  const raw = async (name, buf, folder) => { const r = await fetch(`${BASE}/api/drive/upload?name=${encodeURIComponent(name)}${folder ? '&folder=' + folder : ''}`, { method: 'POST', headers: { cookie, 'x-nimbus-upload': '1' }, body: buf }); return { status: r.status, json: await r.json().catch(() => null) }; };
+  let dvFolder, dvFile;
+  await test('drive: raw upload without the upload header is refused', async () => eq((await fetch(`${BASE}/api/drive/upload?name=x.txt`, { method: 'POST', headers: { cookie }, body: 'x' })).status, 415));
+  await test('drive: folder, upload into it, same name makes version 2', async () => {
+    dvFolder = (await req('POST', '/api/drive/folders', { name: 'Taxes' })).json.id;
+    const a = await raw('plan.txt', Buffer.from('one'), dvFolder); eq(a.status, 200); dvFile = a.json.id;
+    const b = await raw('plan.txt', Buffer.from('two!'), dvFolder); eq(b.json.id, dvFile, 'same doc'); eq(b.json.versions, 2); eq(b.json.size, 4);
+  });
+  await test('drive: a folder can’t move inside itself', async () => {
+    const sub = (await req('POST', '/api/drive/folders', { name: 'Sub', parent: dvFolder })).json.id;
+    eq((await req('POST', '/api/drive/items', { op: 'move', folders: [dvFolder], to: sub })).status, 400);
+  });
+  await test('drive: rename refuses a name already taken there', async () => {
+    await raw('other.txt', Buffer.from('x'), dvFolder);
+    eq((await req('POST', '/api/drive/items', { op: 'rename', files: [dvFile], name: 'other.txt' })).status, 409);
+  });
+  await test('drive: trash a folder hides it and its files; restore brings both back', async () => {
+    await req('POST', '/api/drive/items', { op: 'trash', folders: [dvFolder] });
+    eq((await req('GET', '/api/drive/list')).json.folders.length, 0, 'root folders');
+    eq((await req('GET', '/api/drive/list?q=plan')).json.files.length, 0, 'search hits');
+    const t = (await req('GET', '/api/drive/list?view=trash')).json; eq(t.folders.length, 1); eq(t.files.length, 0, 'files inside stay under the folder');
+    await req('POST', '/api/drive/items', { op: 'restore', folders: [dvFolder] });
+    eq((await req('GET', `/api/drive/list?folder=${dvFolder}`)).json.files.length, 2);
+  });
+  await test('drive: delete forever only works from the trash', async () => {
+    await req('POST', '/api/drive/items', { op: 'delete', files: [dvFile] });
+    ok((await req('GET', `/api/drive/file/${dvFile}`)).status === 200, 'deleted while not in trash');
+  });
+  await test('drive: zip of a folder is a valid archive', async () => {
+    const r = await fetch(`${BASE}/api/drive/zip?folders=${dvFolder}`, { headers: { cookie } }); const b = Buffer.from(await r.arrayBuffer());
+    eq(r.status, 200); eq(b.readUInt32LE(0), 0x04034b50, 'zip signature'); eq(b.readUInt32LE(b.length - 22), 0x06054b50, 'end record');
+    ok(b.includes(Buffer.from('Taxes/plan.txt')), 'path inside');
+  });
+  await test('drive: download supports ranges', async () => {
+    const f = (await req('GET', `/api/drive/file/${dvFile}`)).json;
+    const r = await fetch(`${BASE}/api/files/${f.upload}/plan.txt`, { headers: { cookie, range: 'bytes=1-2' } });
+    eq(r.status, 206); eq(await r.text(), 'wo');
   });
 
   console.log('Settings');

@@ -11,6 +11,7 @@ import { initAiTools, autoApprovePage, dreamPage, skillsPage, connectorsPage, me
 import { initDocEditor, DOC, closeDoc, docsModal, openDoc, reloadDoc } from './docedit.js';
 import { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, decide, languageModal, marketModal, mfaModal, rejectModal, serverModal } from './panels.js';
 import { initWidgets, openWidgets } from './widgets.js';
+import { initDrive, openDrive, driveChanged } from './drive.js';
 import { initHomelab, journalPage, routingPage, officePage, officeHandoff, PLAN_TAG, planButton, approvePlan } from './homelab.js';
 import { initAutomation, watchdogPage, playbooksPage, chainsPage, factsPage, budgetsPage, laterModal, saveAsPlaybook, postMortemPrompt, digestCard } from './automation.js';
 import { startRecording, stopRecording, cancelRecording, isRecording, browserDictation } from './dictation.js';
@@ -202,6 +203,7 @@ const saveSideOpen = () => { localStorage.sideOpen = JSON.stringify(sideOpen); }
 initAutomation({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openSettings: (k, r) => openSettings(k, r) });
 initHomelab({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k) });
 initWidgets({ api, esc, toast, bot, ICON });
+initDrive({ api, esc, toast, modal, closeModal, askConfirm, openThread: (k) => openThread(k), openViewer: (f, d) => openViewer(f, d) });
 initCodeIde({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), refreshState: () => refreshState() });
 initAiTools({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), addFiles: (f) => addFiles(f) });
 initPages({ S, api, esc, modal, closeModal, toast, bot, avatar, ICON, openThread, refreshState: () => refreshState(), stamp, threadName, botOfThread: (k) => { const m = /^bot:(\d+)$/.exec(k || ''); return m ? Number(m[1]) : threadOf(k)?.bot_id ?? null; }, kbHint: (a) => { if (a === 'palette') return 'Ctrl+K'; const c = kbGet(a); return c ? kbLabel(c) : ''; } });
@@ -499,6 +501,16 @@ function userName() {
 
 // ---------- sidebar ----------
 let sideQuery = '';
+// Sidebar scrollbar: hidden until the cursor is over the list, then gone again a moment after it leaves.
+document.addEventListener('pointerover', (e) => {
+  const l = e.target.closest?.('.side-list');
+  document.querySelectorAll('.side-list.sb-on').forEach((x) => { if (x !== l) { clearTimeout(x._sbT); x.classList.remove('sb-on'); } });
+  if (l) { clearTimeout(l._sbT); l.classList.add('sb-on'); }
+});
+document.addEventListener('pointerout', (e) => {
+  const l = e.target.closest?.('.side-list');
+  if (l && !l.contains(e.relatedTarget)) { clearTimeout(l._sbT); l._sbT = setTimeout(() => l.classList.remove('sb-on'), 120); }
+});
 function renderSide() {
   const d = S.data;
   const key = threadKey();
@@ -523,7 +535,8 @@ function renderSide() {
       <button class="icon-btn side-collapse" data-act="side-collapse" aria-label="Collapse sidebar" title="Collapse sidebar (${esc(kbLabel(kbGet('sidebar')))})">${ICON.sidebar}</button>
     </div>
     <div class="side-list">
-      ${sideQuery ? '' : `<button class="side-item side-home ${S.home ? 'active' : ''}" data-act="home"><span class="av-wrap"><span class="home-ico">${ICON.home}</span></span><span class="meta"><span class="row1"><span class="name">Home</span>${homeCount() ? `<span class="unread-badge">${homeCount()}</span>` : ''}</span><span class="sub">What your bots are up to</span></span></button>`}
+      ${sideQuery ? '' : `<button class="side-item side-home ${S.home ? 'active' : ''}" data-act="home"><span class="av-wrap"><span class="home-ico">${ICON.home}</span></span><span class="meta"><span class="row1"><span class="name">Home</span>${homeCount() ? `<span class="unread-badge">${homeCount()}</span>` : ''}</span><span class="sub">What your bots are up to</span></span></button>
+      <button class="side-item side-home side-files" data-act="drive"><span class="av-wrap"><span class="home-ico">${ICON.folder}</span></span><span class="meta"><span class="row1"><span class="name">Files</span></span><span class="sub">Everything you and your bots saved</span></span></button>`}
       ${items.length ? sideSections(items).map(([g, list]) => (g ? `<div class="side-group-head" data-group="${g.id}"><span class="side-caret ${g.collapsed ? '' : 'open'}">${TI.chev}</span><span class="g-name">${esc(g.name)}</span><span class="g-count">${list.length}</span><span class="icon-btn g-edit" data-group-edit="${g.id}" role="button" aria-label="Edit group">${ICON.dots || '⋯'}</span></div><div class="side-group-body" ${g.collapsed && !sideQuery ? 'hidden' : ''}>` : '') + list.map((it) => `
         <button class="side-item ${isUnread(it) ? 'unread' : ''} ${key === it.key || (it.bot && S.current?.type === 'bot' && S.current.id === it.bot.id && !sideIsOpen(it.bot.id)) ? 'active' : ''}" data-open="${it.key}" data-key="${it.key}">
           <span class="av-wrap ${it.bot && S.data.moods?.[it.bot.id] ? 'mood-' + S.data.moods[it.bot.id] : ''}">${it.av}${it.state !== 'idle' ? `<span class="dot ${it.state}"></span>` : ''}</span>
@@ -540,8 +553,7 @@ function renderSide() {
     ${sideQuery.length >= 2 ? `<div class="side-hits" id="side-hits"><div class="side-empty">Searching messages…</div></div>` : ''}
     <div class="side-foot">
       ${pending ? `<button class="foot-item" data-act="panel">${ICON.bell}<span>Approvals</span><span class="badge">${pending}</span></button>` : ''}
-      <button class="foot-item" data-act="market">${ICON.grid}<span>Connectors</span></button>
-      <button class="foot-item" data-act="cc-plugins">${ICON.plug}<span>Plugins &amp; skills</span></button>
+      <div class="foot-row"><button class="foot-item" data-act="market">${ICON.grid}<span>Connectors</span></button><button class="foot-item" data-act="cc-plugins">${ICON.plug}<span>Plugins</span></button></div>
       <button class="foot-item user" data-act="user-menu"><span class="initial">${esc(userName()[0])}</span><span>${esc(userName())}</span></button>
     </div>`;
 }
@@ -986,6 +998,7 @@ function renderMain() {
         <input type="file" id="file-pick" multiple hidden>
         <label for="msg" class="sr">Message</label>
         <textarea id="msg" rows="1" placeholder="${isBot ? `Message ${esc(b.name)}${codeProject(threadKey()) ? ' · @ any bot to hand it work' : ''}` : `Message ${esc(r.name)} · @ a bot to direct it`}"></textarea>
+        ${isBot ? `<div class="chips"><button type="button" class="chip-btn" data-act="model-menu" title="Model: which Claude model this bot uses" aria-label="Model" aria-haspopup="menu">${esc(modelName(b.model))}</button><button type="button" class="chip-btn" data-act="effort-menu" title="Effort: higher is smarter but uses more of your plan" aria-label="Effort" aria-haspopup="menu">${esc(EFFORTS.find(([v]) => v === b.effort)?.[1] || 'Medium')}</button></div>` : ''}
         <button class="send" aria-label="Send">${ICON.send}</button>
       </form>
     </div>`}`;
@@ -996,7 +1009,7 @@ function renderMain() {
       <span class="cm-crumb"><i class="cm-badge">${esc(ini)}</i><button class="linkish" data-code-edit-p="${cm.p.id}">${esc(cm.p.name)}</button> <span class="muted">/</span> <button class="linkish" data-act="thread-menu"><b>${esc(cm.t.title || 'New thread')}</b></button></span>
       <div class="actions">${(S.data.busyThreads || []).includes(threadKey()) ? `<span class="status working">${esc(b.name)} working</span>` : ''}
         <label class="effort" title="Effort"><button class="effort-btn" data-act="effort-menu" aria-label="Effort" aria-haspopup="menu">${avatar(b, 16)} ${esc(b.name)} · ${esc(EFFORTS.find(([v]) => v === b.effort)?.[1] || 'Medium')}</button></label>
-        <button class="icon-btn" data-act="files" title="Files in this chat" aria-label="Files">${ICON.folder}</button>
+        <button class="icon-btn" data-act="files" title="Files in this chat" aria-label="Files in this chat">${ICON.folder}</button>
         <button class="icon-btn" data-act="panel" title="Activity" aria-label="Activity">${ICON.bell}${pending ? `<i class="count hot">${pending}</i>` : ''}</button>
         ${BT_BTNS}</div>`;
     const ta = $('#msg'); if (ta) ta.placeholder = `Ask ${b.name} anything · @ any bot to hand it work`;
@@ -1113,7 +1126,8 @@ document.addEventListener('contextmenu', (e) => {
   if (!msg || drag) return;
   const bubble = msg.querySelector('.bubble, .approval, .trace') || msg;
   const sel = String(getSelection() || '').trim();
-  const inside = sel && getSelection().anchorNode && bubble.contains(getSelection().anchorNode);
+  // Any selection that touches this message counts, even one started in the margin or another message.
+  const inside = !!sel && getSelection().containsNode(bubble, true);
   e.preventDefault();
   closePopover();
   const id = Number(msg.dataset.mid);
@@ -1458,17 +1472,22 @@ function drawAttachments() {
 function addFiles(list) {
   for (const file of list) {
     if (attachments.length >= 10) { toast('Up to 10 files per message'); break; }
-    if (file.size > 20 * 1024 * 1024) { toast(`${file.name} is over 20 MB`); continue; }
+    if (file.size > 500 * 1024 * 1024) { toast(`${file.name} is over 500 MB`); continue; }
     const a = { key: Math.random().toString(36).slice(2), name: file.name || 'pasted-image.png', type: file.type, size: file.size,
       preview: /^image\//.test(file.type) ? URL.createObjectURL(file) : null };
     attachments.push(a);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try { Object.assign(a, await api('/api/uploads', { method: 'POST', body: { name: a.name, type: a.type, data: String(reader.result).split(',')[1] || '' } })); }
-      catch (err) { a.error = err.message; }
+    // The file goes up as the raw request body (no base64), so big files don't sit in memory twice.
+    const x = new XMLHttpRequest();
+    x.open('POST', `/api/uploads/raw?name=${encodeURIComponent(a.name)}&type=${encodeURIComponent(a.type || '')}`);
+    x.setRequestHeader('x-nimbus-upload', '1');
+    x.onload = () => {
+      let data = {}; try { data = JSON.parse(x.responseText); } catch {}
+      if (x.status === 401) { location.href = '/login'; return; }
+      if (x.status >= 300) a.error = data.error || 'Upload failed'; else Object.assign(a, data);
       drawAttachments();
     };
-    reader.readAsDataURL(file);
+    x.onerror = () => { a.error = 'Upload stopped'; drawAttachments(); };
+    x.send(file);
   }
   drawAttachments();
 }
@@ -1756,7 +1775,7 @@ function connect() {
   let pending;
   const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); if (S.current) updateHeaderBits(); }, 150); };
   for (const ev of ['bot_status', 'state_changed', 'approvals_changed']) es.addEventListener(ev, soon);
-  es.addEventListener('docs_changed', () => fileDocsChanged());
+  es.addEventListener('docs_changed', () => { fileDocsChanged(); driveChanged(); });
   es.addEventListener('handoff', (e) => officeHandoff(JSON.parse(e.data)));
   es.addEventListener('thread_reload', (e) => { if (JSON.parse(e.data).thread === threadKey()) openThread(threadKey()); });
   es.addEventListener('extras', (e) => { const d = JSON.parse(e.data); if (S.home) digestCard(); if (d.what === 'watch') refreshState(); });
@@ -2289,7 +2308,8 @@ document.addEventListener('click', async (e) => {
     case 'office': return officePage();
     case 'plan-toggle': S.planFirst = !S.planFirst; t.classList.toggle('on', S.planFirst); t.setAttribute('aria-pressed', S.planFirst); return toast(S.planFirst ? 'Plan first: the bot plans, you approve once, then it runs' : 'Plan first off', { ms: 2500 });
     case 'artifacts': return openArtifacts();
-    case 'files': return filesModal();
+    case 'files': return openDrive({ view: 'chats', chat: threadKey() });
+    case 'drive': $('#side').classList.remove('open'); return openDrive({ view: 'files' });
     case 'user-menu': e.stopPropagation(); return popover(t, [['pro-settings', 'Settings', ICON.gear], ['pro-search', 'Search messages', ICON.globe], ['pro-new', `What’s new${document.body.classList.contains('has-new') ? ' •' : ''}`, ICON.book], ...(window.NimbusApp ? [['app-update', 'App: check for updates', ICON.download], ['app-server', 'App: server address', ICON.gear]] : []), ['logout', 'Log out', ICON.close]]);
     case 'new-bot': return botModal();
     case 'edit-bot': return botModal(cur);
@@ -2472,6 +2492,7 @@ window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
   if (/^(bot|room|t):\d+$/.test(h) && h !== threadKey()) openThread(h);
   else if (h === 'home' && !S.home) openHome();
+  else if (h === 'files') openDrive();
 });
 
 // ---------- Office files: preview in the side pane, versions, sharing, editing ----------
@@ -2565,7 +2586,6 @@ async function fileDocsChanged() {
     const d = await api(`/api/filedocs/${V.doc.id}`).catch(() => null);
     if (d && V.doc) { const moved = d.latest?.id !== V.doc.latest?.id; V.doc = d; if (moved && V.follow) V.fileId = d.latest.id; if (moved && !V.dirty && !ED.ed) drawViewer(); }
   }
-  if ($('.files-modal')) filesModal(true);
 }
 const ART = { open: false, tab: 'all' }; // artifacts pane state
 // ---------- artifacts: side pane listing everything this bot made (live docs, files, web pages, visuals) ----------
@@ -2617,18 +2637,6 @@ async function openArtifacts(refresh = false) {
     if (e.target.closest('[data-view], [data-doc-open]')) { ART.open = false; el.onclick = null; }
   };
 }
-async function filesModal(refresh = false) {
-  const key = threadKey();
-  const [docs, shared] = await Promise.all([key ? api(`/api/filedocs?thread=${encodeURIComponent(key)}`) : [], api('/api/filedocs')]);
-  const row = (d) => `<button class="file-row" data-view="${d.latest?.id}" data-doc="${d.id}">${ICON.file}<span><b>${esc(d.name)}</b><small>v${d.latest?.version || 1} · ${esc(d.latest?.authorName || '')} · ${timeAgo(d.updated_at)} · ${fmtSize(d.latest?.size || 0)}${d.shares.length || d.links.length ? ' · shared' : ''}</small></span></button>`;
-  const html = `<h2>Files</h2>
-    <div class="file-list">${docs.length ? docs.map(row).join('') : '<p class="muted">No files in this chat yet. Attach one, or ask the bot to make a document, spreadsheet or deck.</p>'}</div>
-    ${shared.length ? `<h3>Shared with you</h3><div class="file-list">${shared.map(row).join('')}</div>` : ''}
-    <div class="modal-foot"><button class="btn" data-close>Close</button></div>`;
-  if (refresh) { const m = $('.files-modal'); if (m) m.innerHTML = html; return; }
-  const m = modal(html, { cls: 'files-modal' });
-  m.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeModal(); });
-}
 // In-browser editing with ONLYOFFICE (if the server has it). Saving makes a new version the bot sees next time.
 // Live editing in the side pane: autosaves every 30 s while you work (a new version the bot can read),
 // and once more when you press Done.
@@ -2661,7 +2669,7 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('click', async (e) => {
   const v = e.target.closest('[data-view]');
-  if (v && !e.ctrlKey && !e.metaKey) { e.preventDefault(); if (v.closest('.files-modal')) closeModal(); return openViewer(v.dataset.view, v.dataset.doc || null); }
+  if (v && !e.ctrlKey && !e.metaKey) { e.preventDefault(); return openViewer(v.dataset.view, v.dataset.doc || null); }
   const a = e.target.closest('[data-viewer]'); if (!a) return;
   const f = viewerFile();
   switch (a.dataset.viewer) {
@@ -2706,6 +2714,7 @@ applyTheme();
   const hash = location.hash.slice(1);
   const first = Object.entries(S.data.last).sort((a, b) => b[1].at - a[1].at)[0]?.[0];
   if (/^(bot|room|t):\d+$/.test(hash)) openThread(hash);
+  else if (hash === 'files' && !EMBED) { openHome(); openDrive({ view: 'files' }); }
   else if (!EMBED && (hash === 'home' || !hash)) openHome();
   else if (hash === 'code' && !EMBED) newCodeThread();
   else if (EMBED) renderMain();
@@ -3178,7 +3187,7 @@ function paletteItems() {
   const cur = bot(S.current?.id);
   if (cur && S.current?.type === 'bot') out.push(['new-thread', `New thread with ${cur.name}`, 'Action', ICON.compose], ['routines', `${cur.name}’s routines`, 'Action', ICON.clock],
     ['memory', `${cur.name}’s memory`, 'Action', ICON.book], ['plugins', `${cur.name}’s plugins`, 'Action', ICON.plug], ['edit-bot', `${cur.name} settings`, 'Action', ICON.gear], ['voice', `Voice chat with ${cur.name}`, 'Action', ICON.voice]);
-  out.push(['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['docs', 'Documents', 'Open', ICON.book], ['office', 'Bot office', 'Open', ICON.home], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave], ['set:ipmap', 'IP map', 'Open', ICON.globe], ['set:logs', 'Search logs', 'Open', ICON.search], ['set:journal', 'Change journal', 'Open', ICON.clock],
+  out.push(['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['docs', 'Documents', 'Open', ICON.book], ['office', 'Bot office', 'Open', ICON.home], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave], ['set:ipmap', 'IP map', 'Open', ICON.globe], ['set:logs', 'Search logs', 'Open', ICON.search], ['set:journal', 'Change journal', 'Open', ICON.clock],
     ['appearance', 'Appearance and themes', 'Settings', ICON.gear], ['server', 'Server settings', 'Settings', ICON.monitor], ['log', 'Activity log', 'Open', ICON.clock],
     ['market', 'Connectors', 'Open', ICON.grid], ['cc-plugins', 'Plugins & skills', 'Open', ICON.plug], ['shortcuts', 'Keyboard shortcuts', 'Help', ICON.keyboard], ['panel', 'Approvals and activity', 'Open', ICON.bell], ['side-slim', document.body.classList.contains('side-slim') ? 'Full sidebar' : 'Slim sidebar (icons only)', 'Action', ICON.sidebar]);
   return out;

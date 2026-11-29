@@ -1,6 +1,7 @@
 // Nimbus Code screens: the code panel (branch, changes, commits, languages, tests, preview, terminal), the diff
 // viewer, the per-turn Changes card, code steps in the live trace, and the code project / thread dialogs.
 // Everything here talks to /api/code/* (code.js on the server): local git, no Claude usage.
+import { highlight } from './hl.js';
 let X; // helpers from app.js
 export function initCode(ctx) { X = ctx; }
 
@@ -542,6 +543,12 @@ export function renderChanges(m) {
 // Edits show their diff open as they happen; ones you fold stay folded.
 const shut = new Set();
 document.addEventListener('toggle', (e) => { const d = e.target; if (d.classList?.contains('live-diff') && d.dataset.sid) d.open ? shut.delete(d.dataset.sid) : shut.add(d.dataset.sid); }, true);
+// "Bash(cd … && grep …)" with the tool name dimmed and the command in syntax colours.
+const STEP_LANG = { Bash: 'sh', PowerShell: 'ps' };
+function stepText(t) {
+  const m = /^(\w+)\(([\s\S]*)\)$/.exec(t || '');
+  return m ? `<span class="step-tool">${m[1]}(</span>${highlight(m[2], STEP_LANG[m[1]] || '')}<span class="step-tool">)</span>` : X.esc(t || '');
+}
 export function codeStepHtml(s, mark, closed = false, say = '') {
   if (s.diff?.length) {
     if (closed) {
@@ -553,7 +560,7 @@ export function codeStepHtml(s, mark, closed = false, say = '') {
     const add = s.diff.reduce((n, d) => n + (d.new ? d.new.split('\n').length : 0), 0), del = s.diff.reduce((n, d) => n + (d.old ? d.old.split('\n').length : 0), 0);
     return `<details class="step cstep live-diff" data-sid="${X.esc(s.id || '')}" ${shut.has(s.id) ? '' : 'open'}><summary><span class="mark ${s.state}">${mark}</span><span>${X.esc(s.text)}</span><span class="add">+${add}</span>${del ? `<span class="del">−${del}</span>` : ''}</summary><div class="mini-diff mono">${lines.join('')}</div></details>`;
   }
-  if (s.cmd) return `<details class="step cstep"><summary><span class="mark ${s.state}">${mark}</span><span>${X.esc(s.text)}</span></summary><pre class="mini-out mono">$ ${X.esc(s.cmd)}${s.out ? '\n' + X.esc(s.out) : ''}</pre></details>`;
+  if (s.cmd) return `<details class="step cstep"><summary><span class="mark ${s.state}">${mark}</span><span class="step-cmd">${stepText(s.text)}</span></summary><pre class="mini-out mono">$ ${highlight(s.cmd, 'sh')}${s.out ? '\n' + X.esc(s.out) : ''}</pre></details>`;
   return null;
 }
 

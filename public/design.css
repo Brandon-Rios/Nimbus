@@ -57,11 +57,19 @@ html:not([data-skin]) .bubble.typing > :last-child::after { content: ''; display
 html:not([data-skin]) .msg.user.enter { animation: send-in .32s var(--ease) both; }
 @keyframes send-in { from { opacity: 0; transform: translateY(14px) scale(.96); transform-origin: bottom right; } }
 /* Work steps as a timeline */
-html:not([data-skin]) .trace { border: 1px solid var(--line); background: var(--panel); border-radius: var(--r-md); }
+html:not([data-skin]) .trace { border: 0; background: transparent; box-shadow: none; border-radius: var(--r-sm); }
+html:not([data-skin]) .trace > summary { border-radius: var(--r-sm); }
 html:not([data-skin]) .trace .steps { position: relative; gap: 6px; margin-left: 2px; padding-left: 14px; }
 html:not([data-skin]) .trace .steps::before { content: ''; position: absolute; left: 6px; top: 6px; bottom: 6px; width: 1.5px; background: var(--line-strong); border-radius: 1px; }
 html:not([data-skin]) .trace.live .steps::before { background: linear-gradient(var(--line-strong), var(--accent)); }
 html:not([data-skin]) .trace .step .mark { position: relative; z-index: 1; margin-left: -15px; background: var(--panel); border-radius: 50%; }
+/* Composer chips: model and effort, next to the send button */
+html:not([data-skin]) .chips { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
+html:not([data-skin]) .chip-btn { height: 28px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; white-space: nowrap; }
+html:not([data-skin]) .chip-btn:hover { color: var(--text); background: var(--hover); }
+/* Sidebar footer: Connectors and Plugins share one row */
+html:not([data-skin]) .foot-row { display: flex; gap: 2px; }
+html:not([data-skin]) .foot-row .foot-item { flex: 1; min-width: 0; }
 /* Code blocks */
 html:not([data-skin]) .codeblk { border-radius: var(--r-md); }
 html:not([data-skin]) .cb-head { font-family: var(--mono); font-size: 11.5px; letter-spacing: .02em; text-transform: lowercase; padding: 5px 6px 5px 12px; }
@@ -180,3 +188,31 @@ html:not([data-skin]) .home-ask:focus-within { border-color: color-mix(in srgb, 
 }
 .home-quiet { min-width: 0; }
 .home-quiet > span { min-width: 0; overflow-wrap: anywhere; }
+
+/* Polish: softer structure. Dividers are a faint wash, not a hard rule, and the big
+   panels and list items change colour and position smoothly. Default theme only. */
+html:not([data-skin]) {
+  --hair: color-mix(in srgb, var(--line) 45%, transparent);
+}
+html:not([data-skin]) :is(.side, .head, .side-foot, .side-hits, .aside, .aside-head, .docpane, .doc-head, .doc-side, .doc-toolbar, .viewer-head, .viewer-bar, .br-bar, .br-tabs, .market-top, .ver, .docuse-act, .ctx-foot, .ctx-sec, .ctx-rows.later, .pop-hint, .side-sub, .dock-item) {
+  border-color: var(--hair);
+}
+html:not([data-skin]) .side-sub { border-left-color: var(--hair); }
+html:not([data-skin]) .side { box-shadow: 1px 0 0 var(--hair); }
+html:not([data-skin]) .side-item, html:not([data-skin]) .side-sub-item, html:not([data-skin]) .foot-item,
+html:not([data-skin]) .icon-btn, html:not([data-skin]) .card-item, html:not([data-skin]) .home-card {
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--med) var(--ease), transform var(--fast) var(--ease);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-skin]) .aside, html:not([data-skin]) .docpane { transition: transform var(--med) var(--ease), opacity var(--med) var(--ease); }
+  html:not([data-skin]) .side-group-body { animation: group-in var(--med) var(--ease) both; }
+  @keyframes group-in { from { opacity: 0; transform: translateY(-4px); } }
+}
+/* Trace commands in syntax colours; the tool name stays quiet */
+.trace .step-tool { color: var(--muted); }
+.trace .step-cmd { font-family: var(--mono); font-size: 12px; }
+/* Sidebar scrollbar: transparent until the cursor is over the list (app.js toggles .sb-on), then fades quickly */
+html:not([data-skin]) .side-list { scrollbar-color: transparent transparent; transition: scrollbar-color .12s ease; }
+html:not([data-skin]) .side-list.sb-on { scrollbar-color: var(--line-strong) transparent; }
+html:not([data-skin]) .side-list::-webkit-scrollbar-thumb { background: transparent; transition: background-color .12s ease; }
+html:not([data-skin]) .side-list.sb-on::-webkit-scrollbar-thumb { background: var(--line-strong); }

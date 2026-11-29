@@ -13,7 +13,7 @@ import { db, q, DATA_DIR, botDir } from './db.js';
 const canSeeThread = () => true, isAdmin = () => true, getAccount = () => null, toStored = (u, t) => t;
 
 export const UPLOADS = path.join(DATA_DIR, 'uploads');
-export const MAX_UPLOAD = 20 * 1024 * 1024;
+export const MAX_UPLOAD = 500 * 1024 * 1024; // chat attachments and text edits
 const MAX_BOT_FILE = 100 * 1024 * 1024;
 export const safeName = (n) => String(n || 'file').replace(/[\/\\\0]/g, '_').replace(/^\.+/, '_').slice(0, 120) || 'file';
 export const uploadPath = (f) => path.join(UPLOADS, f.id, f.name);
@@ -30,7 +30,10 @@ const TYPES = {
   '.doc': 'application/msword', '.xls': 'application/vnd.ms-excel', '.ppt': 'application/vnd.ms-powerpoint',
   '.odt': 'application/vnd.oasis.opendocument.text', '.ods': 'application/vnd.oasis.opendocument.spreadsheet', '.odp': 'application/vnd.oasis.opendocument.presentation',
   '.pdf': 'application/pdf', '.csv': 'text/csv', '.txt': 'text/plain', '.md': 'text/markdown', '.json': 'application/json',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.html': 'text/html'
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.html': 'text/html',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac',
+  '.zip': 'application/zip', '.avif': 'image/avif'
 };
 export const typeFor = (name) => TYPES[path.extname(name).toLowerCase()] || 'application/octet-stream';
 const OFFICE = /\.(docx?|xlsx?|pptx?|od[tsp]|rtf)$/i;
@@ -39,6 +42,27 @@ const EDITABLE = /\.(docx?|xlsx?|pptx?|od[tsp]|rtf|csv|txt)$/i;
 const LEGACY = { doc: 'docx', xls: 'xlsx', ppt: 'pptx', rtf: 'docx' };
 export const isOffice = (name) => OFFICE.test(name);
 
+// Streams a raw request body to disk (no base64 in memory). Rejects with { status, message }.
+export function saveUploadStream(req, name, extra = {}) {
+  return new Promise((resolve, reject) => {
+    const f = { id: crypto.randomBytes(12).toString('hex'), name: safeName(name), type: extra.type || typeFor(name), size: 0, ...extra };
+    const dir = path.join(UPLOADS, f.id); fs.mkdirSync(dir, { recursive: true });
+    const out = fs.createWriteStream(uploadPath(f));
+    let failed = false;
+    const fail = (status, message) => { if (failed) return; failed = true; out.destroy(); fs.rm(dir, { recursive: true, force: true }, () => {}); reject({ status, message }); };
+    req.on('data', (c) => { f.size += c.length; if (f.size > MAX_UPLOAD) { fail(413, 'Files can be up to ' + Math.round(MAX_UPLOAD / 1048576) + ' MB'); req.destroy(); } });
+    req.on('aborted', () => fail(400, 'Upload stopped'));
+    req.on('error', () => fail(400, 'Upload stopped'));
+    out.on('error', (e) => fail(507, e.code === 'ENOSPC' ? 'The server is out of space' : 'Couldn’t save the file'));
+    req.pipe(out);
+    out.on('finish', () => {
+      if (failed) return;
+      if (!f.size) return fail(400, 'Empty file');
+      writeMeta(f);
+      resolve(f);
+    });
+  });
+}
 export function saveUpload(name, buf, extra = {}) {
   const f = { id: crypto.randomBytes(12).toString('hex'), name: safeName(name), type: extra.type || typeFor(name), size: buf.length, ...extra };
   fs.mkdirSync(path.join(UPLOADS, f.id), { recursive: true });
@@ -62,6 +86,18 @@ CREATE TABLE IF NOT EXISTS share_links (
   downloads INTEGER DEFAULT 0, created_at INTEGER DEFAULT (unixepoch())
 );
 `);
+// The file manager (drive.js): folders, stars, trash, and the latest version's size and type kept on the doc so
+// listing thousands of files is one query instead of a file read each.
+{
+  const cols = q('PRAGMA table_info(file_docs)').all().map((c) => c.name);
+  for (const [c, t] of [['folder_id', 'INTEGER'], ['starred', 'INTEGER DEFAULT 0'], ['trashed_at', 'INTEGER'], ['size', 'INTEGER'], ['mime', 'TEXT'], ['opened_at', 'INTEGER']])
+    if (!cols.includes(c)) db.exec(`ALTER TABLE file_docs ADD COLUMN ${c} ${t}`);
+  db.exec(`CREATE INDEX IF NOT EXISTS file_docs_folder ON file_docs(folder_id);
+CREATE INDEX IF NOT EXISTS file_versions_doc ON file_versions(doc_id, version);`);
+  for (const d of q('SELECT id, latest FROM file_docs WHERE size IS NULL').all()) {
+    const f = readUpload(d.latest); q('UPDATE file_docs SET size=?, mime=? WHERE id=?').run(f?.size || 0, f?.type || '', d.id);
+  }
+}
 
 // Adds an upload to a chat as a new version of the doc with that name (or as a new doc).
 // author: 'user:<id>', 'bot:<id>' or 'editor:<id>'.
@@ -73,7 +109,8 @@ export function addVersion(thread, f, author, ownerId = null) {
   }
   const version = (q('SELECT MAX(version) AS v FROM file_versions WHERE doc_id=?').get(doc.id).v || 0) + 1;
   q('INSERT OR IGNORE INTO file_versions (doc_id, upload_id, version, author) VALUES (?,?,?,?)').run(doc.id, f.id, version, author);
-  q('UPDATE file_docs SET latest=?, updated_at=unixepoch() WHERE id=?').run(f.id, doc.id);
+  // A new version brings a file back from the trash (a bot sending it again means it's in use).
+  q('UPDATE file_docs SET latest=?, updated_at=unixepoch(), size=?, mime=?, trashed_at=NULL WHERE id=?').run(f.id, f.size, f.type, doc.id);
   Object.assign(f, { doc: doc.id, version });
   writeMeta(f);
   return f;
@@ -91,13 +128,13 @@ export function canOpenUpload(u, f) {
   return f.owner == null || isAdmin(u) || f.owner === u.id;
 }
 
-function docView(doc) {
+export function docView(doc) {
   const versions = q('SELECT v.*, v.created_at AS at FROM file_versions v WHERE doc_id=? ORDER BY version DESC').all(doc.id)
     .map((v) => ({ ...readUpload(v.upload_id), version: v.version, author: v.author, at: v.at, authorName: authorName(v.author) })).filter((v) => v.id);
   const shares = [], links = []; // no sharing in single-user Nimbus
   return { ...doc, versions, latest: versions[0] || null, shares, links, editable: EDITABLE.test(doc.name) && !!office() };
 }
-function authorName(a) {
+export function authorName(a) {
   const [kind, id] = String(a).split(':');
   if (kind === 'bot') return q('SELECT name FROM bots WHERE id=?').get(Number(id))?.name || 'A bot';
   if (kind === 'user' || kind === 'editor') return 'You';
@@ -121,7 +158,7 @@ export function outbox(botId) {
 }
 const STAMP = '.nimbus-versions.json';
 export function prepareChatFiles(botId, thread) {
-  const docs = q('SELECT * FROM file_docs WHERE thread=? ORDER BY updated_at DESC LIMIT 50').all(thread);
+  const docs = q('SELECT * FROM file_docs WHERE thread=? AND trashed_at IS NULL ORDER BY updated_at DESC LIMIT 50').all(thread);
   if (!docs.length) return { dir: null, files: [] };
   const dir = chatFolder(botId, thread);
   let stamp = {}; try { stamp = JSON.parse(fs.readFileSync(path.join(dir, STAMP), 'utf8')); } catch {}
@@ -324,7 +361,7 @@ export function registerFiles(route, { json, body, broadcast, addNote }) {
     if (thread) {
       const t = toStored(req.user, thread);
       if (!canSeeThread(req.user, t)) return json(res, 403, { error: 'Not your chat' });
-      rows = q('SELECT * FROM file_docs WHERE thread=? ORDER BY updated_at DESC').all(t);
+      rows = q('SELECT * FROM file_docs WHERE thread=? AND trashed_at IS NULL ORDER BY updated_at DESC').all(t);
     } else rows = [];
     json(res, 200, rows.map(docView));
   });
