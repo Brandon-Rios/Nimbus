@@ -27,6 +27,16 @@ background, and they stop and ask before anything risky.
 
 No npm packages. Needs only **Node 22.13+** and **Claude Code**.
 
+## Screenshots
+
+![Home: your bots and their status](docs/screenshots/home.png)
+
+![A bot chat with a live work trace and a table answer](docs/screenshots/chat.png)
+
+| Settings | Phone |
+| --- | --- |
+| ![Settings, grouped into menus](docs/screenshots/settings.png) | ![Bot chat on a phone](docs/screenshots/phone-chat.png) |
+
 ## Run it on one PC (Windows)
 
 Download **[NimbusSetup.exe](https://github.com/Brandon-Rios/Nimbus/releases/latest/download/NimbusSetup.exe)** (Windows 10/11, from the latest release) and run it. Choose **Run Nimbus on this PC**: Nimbus starts its own server on this PC
