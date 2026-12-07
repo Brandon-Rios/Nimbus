@@ -3270,7 +3270,7 @@ const SET_NAV = [
   ['Server', [['server', 'Server settings', ICON.monitor, () => serverModal()], ['status', 'System status', ICON.monitor, () => statusPage()], ['usage', 'Usage history', ICON.clock, () => usagePage()], ['log', 'Activity log', ICON.clock, () => activityLogModal()]]],
   ['Tools', [['journal', 'Change journal', ICON.clock, () => journalPage()], ['office', 'Bot office', ICON.home, () => { closeModal(true); setTimeout(() => officePage(() => openSettings('journal')), 50); }]]],
   ['AI tools', [['autoapprove', 'Auto-approve', ICON.check, () => autoApprovePage()], ['dream', 'Self-review', ICON.book, () => dreamPage()], ['skills', 'Skills', ICON.box, () => skillsPage()], ['connectors', 'Custom connectors', ICON.plug, () => connectorsPage()]]],
-  ['Automation', [['routing', 'Model routing', ICON.plug, () => routingPage()], ['watchdog', 'Watchdog', ICON.monitor, () => watchdogPage()], ['playbooks', 'Playbooks', ICON.check, () => playbooksPage()], ['handoffs', 'Hand-offs', ICON.plug, () => chainsPage()], ['facts', 'Team memory', ICON.book, () => factsPage()], ['budgets', 'Budgets', ICON.clock, () => budgetsPage()]]],
+  ['Automation', [['routing', 'Model routing', ICON.plug, () => routingPage()], ['playbooks', 'Playbooks', ICON.check, () => playbooksPage()], ['handoffs', 'Hand-offs', ICON.plug, () => chainsPage()], ['facts', 'Team memory', ICON.book, () => factsPage()], ['budgets', 'Budgets', ICON.clock, () => budgetsPage()]]],
   ['Help', [['new', 'What’s new', ICON.book, () => whatsNew()], ['docs', 'Documents', ICON.book, () => docsModal()], ['tour', 'Take the tour', ICON.home, () => { closeModal(true); setTimeout(() => tour(), 200); }]]],
 ];
 function notifyPane() {
