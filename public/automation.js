@@ -209,7 +209,7 @@ export async function digestCard() {
   const I = X.ICON, link = (attr, icon, label) => `<button class="btn small ghost" ${attr}>${icon}<span>${label}</span></button>`;
   box.innerHTML = `<h3>Since yesterday</h3>
     <div class="dg-top">${d.watched.n ? `<span class="dg-big ${d.down.length ? 'bad' : 'ok'}">${d.watched.up || 0}/${d.watched.n}</span><span>${d.down.length ? 'services up' : 'services up · all good'}</span>`
-      : `<span></span><span>Nothing watched yet <button class="btn small" data-ex-open="watchdog">Set up Watchdog</button></span>`}
+      : `<span></span><span>Nothing watched yet</span>`}
       <span class="dg-big">${total}</span><span>tasks run${d.runs[0] ? ` · busiest ${name(d.runs[0].bot_id)}` : ''}</span></div>
     ${lines.length ? `<ul class="dg-list">${lines.join('')}</ul>` : '<div class="muted">A quiet day: nothing broke, nothing waiting.</div>'}
     <div class="dg-links">${link('data-ex-open="playbooks"', I.book, 'Playbooks')}${link('data-act="office"', I.home, 'Bot office')}<a class="btn small ghost" href="/status" target="_blank" rel="noopener">${I.globe}<span>Status page</span></a></div>`;
