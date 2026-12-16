@@ -97,18 +97,24 @@ export function askBotMessagesBlanked(cmd, askBotPath) {
 // bots' folders; .env; .git) and no writing its files. A bot's own folder and chat uploads stay open, and
 // Nimbus's helper tools (bin/) still run. The shell check is a text match, not a sandbox; the sandbox
 // (sandbox.js) is the real wall. Returns a reason to deny, or null.
-export function guardNimbus(tool, input, { nimbusDir, ownDir, trusted }) {
+// dataDir: where Nimbus keeps its data (NIMBUS_DATA), when that isn't data/ beside the code. It gets the same protection.
+export function guardNimbus(tool, input, { nimbusDir, ownDir, trusted, dataDir = null }) {
   if (trusted) return null;
   const NIMBUS_DIR = path.resolve(nimbusDir);
   const own = path.resolve(ownDir) + path.sep;
-  const inNimbus = (r) => (r === NIMBUS_DIR || r.startsWith(NIMBUS_DIR + path.sep)) && !(r + path.sep).startsWith(own);
-  const secretPath = (r) => {
-    if (!inNimbus(r)) return false;
+  const DATA = path.resolve(dataDir || path.join(NIMBUS_DIR, 'data'));
+  const under = (r, d) => r === d || r.startsWith(d + path.sep);
+  const inNimbus = (r) => (under(r, NIMBUS_DIR) || under(r, DATA)) && !(r + path.sep).startsWith(own);
+  // A path in the moved data folder, written as if it were data/ beside the code, so the rules below apply to both.
+  const asNimbus = (r) => (under(r, DATA) && !under(r, NIMBUS_DIR) ? path.join(NIMBUS_DIR, 'data', path.relative(DATA, r)) : r);
+  const secretPath = (r0) => {
+    if (!inNimbus(r0)) return false;
+    const r = asNimbus(r0);
     const rel = path.relative(NIMBUS_DIR, r);
     return rel === 'data' || /^\.env/.test(rel) || /^\.git(\/|$)/.test(rel)
       || (rel.startsWith('data' + path.sep) && !/^data[\\/](uploads|shared)[\\/]/.test(rel));
   };
-  const nimbusCode = (r) => inNimbus(r) && !/^data[\\/]shared[\\/]/.test(path.relative(NIMBUS_DIR, r));
+  const nimbusCode = (r) => inNimbus(r) && !/^data[\\/]shared[\\/]/.test(path.relative(NIMBUS_DIR, asNimbus(r)));
   if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) {
     const f = input?.file_path || input?.notebook_path;
     return f && nimbusCode(path.resolve(own, String(f))) ? `writing ${f} is blocked` : null;
@@ -120,9 +126,10 @@ export function guardNimbus(tool, input, { nimbusDir, ownDir, trusted }) {
   if (tool === 'Bash') {
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const c = askBotMessagesBlanked(String(input?.command || ''), path.join(NIMBUS_DIR, 'bin', 'ask-bot.mjs')).replace(new RegExp(esc(own.slice(0, -1)) + '(?=/|["\'\\s;&|)]|$)', 'g'), 'BOT_DIR')
-      .replace(new RegExp(esc(path.join(NIMBUS_DIR, 'data')) + '/(uploads|shared)/', 'g'), 'OPEN/');
+      .replace(new RegExp(esc(path.join(NIMBUS_DIR, 'data')) + '/(uploads|shared)/', 'g'), 'OPEN/')
+      .replace(new RegExp(esc(DATA) + '/(uploads|shared)/', 'g'), 'OPEN/');
     const d = esc(NIMBUS_DIR);
-    if (new RegExp(`${d}/(data|\\.env|\\.git)\\b`).test(c) || /(~|\$HOME|\/home\/[^/\s]+)\/nimbus\/(data|\.env)\b/.test(c) || /\b(secret\.key|admin\.token|nimbus\.db)\b/.test(c))
+    if (new RegExp(`${d}/(data|\\.env|\\.git)\\b`).test(c) || new RegExp(`${esc(DATA)}(?![\\w.-])`).test(c) || /(~|\$HOME|\/home\/[^/\s]+)\/nimbus\/(data|\.env)\b/.test(c) || /\b(secret\.key|admin\.token|nimbus\.db)\b/.test(c))
       return 'that command reads Nimbus’s private data';
   }
   return null;
@@ -139,7 +146,7 @@ export function isGated(bot, tool, input, allowedEmails = []) {
 // decide() returns { decision: 'allow' } | { decision: 'deny', reason } | { decision: 'ask', approvalId }.
 export function createGate(parts) {
   async function decide(bot, run, tool, input) {
-    const guard = guardNimbus(tool, input, { nimbusDir: parts.nimbusDir, ownDir: parts.ownDir(bot.id), trusted: parts.trusted(bot.id, run) });
+    const guard = guardNimbus(tool, input, { nimbusDir: parts.nimbusDir, dataDir: parts.dataDir, ownDir: parts.ownDir(bot.id), trusted: parts.trusted(bot.id, run) });
     if (guard) return { decision: 'deny', reason: `Nimbus: ${guard}. Bots can't read Nimbus's private data or change its files. Don't retry; tell the user if you need it.` };
     parts.journal(run, tool, input);
     if (!isGated(bot, tool, input, parts.allowedEmails)) return { decision: 'allow' };

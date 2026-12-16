@@ -60,20 +60,36 @@ export function toggleSandboxList(setting, botId, on) {
 // Extra read-only paths a boxed bot may see, per bot: setting sandbox_access = {"4": ["~/.ssh"], ...}. Lets homelab bots that
 // need the SSH key or a teammate's credential file run boxed, without seeing Nimbus data or other bots' folders.
 // Never allowed: the server's data (database, secret key, admin token, .env) and the Claude login.
-const NEVER = [path.join(HERE, 'data', 'nimbus.db'), path.join(HERE, 'data', 'secret.key'), path.join(HERE, 'data', 'admin.token'), path.join(HERE, '.env'), path.join(HOME, '.claude', '.credentials.json')];
-// A folder that holds secrets (e.g. ~/nimbus, which holds data/ and .env) may be granted: wrap() covers them inside the box
-// (masks). Never the home folder itself or anything holding the Claude login.
-const DATA = path.join(HERE, 'data');
+// Nimbus's data can live beside the code (data/) or wherever NIMBUS_DATA puts it (db.js DATA_DIR): both are protected,
+// by their real paths too, so a symlink to either can't be granted instead.
+const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+const DATAS = [...new Set([path.join(HERE, 'data'), DATA_DIR].flatMap((d) => [path.resolve(d), real(d)]))];
+const ENVS = [...new Set([path.join(HERE, '.env'), real(path.join(HERE, '.env'))])];
 const LOGIN = path.join(HOME, '.claude', '.credentials.json');
-export const masks = (abs) => [DATA, path.join(HERE, '.env')].filter((n) => n.startsWith(abs + path.sep));
+const NEVER = [...DATAS.flatMap((d) => ['nimbus.db', 'secret.key', 'admin.token'].map((f) => path.join(d, f))), ...ENVS, LOGIN, real(LOGIN)];
+// A folder that holds secrets (e.g. ~/nimbus, which holds data/ and .env, or a folder holding NIMBUS_DATA) may be granted:
+// wrap() covers them inside the box (masks). Never the home folder itself or anything holding the Claude login.
+// Covers are placed where the box shows them: a folder granted through a symlink shows its target at the granted path.
+export const masks = (abs) => {
+  const r = real(abs), out = new Set();
+  for (const n of new Set([...DATAS, ...ENVS])) {
+    if (n.startsWith(abs + path.sep)) out.add(n);
+    else if (n.startsWith(r + path.sep)) out.add(path.join(abs, path.relative(r, n)));
+  }
+  return [...out];
+};
+const inData = (abs) => DATAS.find((d) => abs === d || abs.startsWith(d + path.sep));
 export function accessPath(p) {
-  const abs = path.resolve(String(p).replace(/^~(?=\/|$)/, HOME));
-  if (!abs.startsWith(HOME + path.sep)) return null;
-  if (NEVER.some((n) => abs === n)) return null;
-  if (LOGIN.startsWith(abs + path.sep)) return null;
-  const data = DATA;
-  if ((abs === data || abs.startsWith(data + path.sep)) && !/^bots\/\d+\/[^/]+$/.test(path.relative(data, abs))) return null; // only single files in a bot folder
-  return abs;
+  const asked = path.resolve(String(p).replace(/^~(?=\/|$)/, HOME));
+  if (!asked.startsWith(HOME + path.sep)) return null;
+  for (const abs of new Set([asked, real(asked)])) { // the path as given, and where it really leads
+    if (!abs.startsWith(HOME + path.sep)) return null;
+    if (NEVER.includes(abs)) return null;
+    if (LOGIN.startsWith(abs + path.sep)) return null;
+    const d = inData(abs);
+    if (d && !/^bots\/\d+\/[^/]+$/.test(path.relative(d, abs))) return null; // only single files in a bot folder
+  }
+  return asked;
 }
 export function sandboxAccess(botId) {
   let all = {}; try { all = JSON.parse(getSetting('sandbox_access') || '{}'); } catch { /* bad JSON: nothing extra */ }

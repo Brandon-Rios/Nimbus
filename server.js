@@ -1177,7 +1177,7 @@ route('GET', '/api/activity', (req, res, _p, url) => {
 function hookAuth(req) { return hookRun(req) != null; }
 const NIMBUS_DIR = path.resolve(HERE);
 const gate = createGate({
-  nimbusDir: NIMBUS_DIR, ownDir: botDir, allowedEmails: ALLOWED_EMAILS,
+  nimbusDir: NIMBUS_DIR, dataDir: DATA_DIR, ownDir: botDir, allowedEmails: ALLOWED_EMAILS,
   // A trusted bot only keeps its trust while every bot that handed it this task (ask-bot, hand-offs, group
   // chat mentions: the parent_run chain) is trusted too, so a lower-privilege bot can't use it as a deputy.
   trusted: (botId, run) => isTrusted(botId) && (!run || askChain(run.id).every(isTrusted)),
