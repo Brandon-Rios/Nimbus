@@ -1,5 +1,6 @@
 // Live documents: the in-page editor (moved out of app.js). App helpers come from app.js; listeners are
 // registered by initDocEditor(), which app.js calls where this code used to be so handler order is unchanged.
+import { closeDrive } from './drive.js';
 import { $, ART, ED, ICON, S, V, api, bot, closeInfo, closeModal, copyText, download, esc, md, modal, stopBrowserView, stopEditor, svg, timeAgo, toast, userName } from './app.js';
 
 // ---------- live documents (in-page editor) ----------
@@ -155,13 +156,20 @@ function renderDoc() {
   const scroll = el.querySelector('.doc-scroll')?.scrollTop || 0;
   const created = d.created_at ? new Date(d.created_at * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : '';
   const author = d.bot_id ? bot(d.bot_id)?.name : userName();
-  const open = (d.comments || []).filter((c) => !c.resolved).length;
+  const wordCount = d.blocks.reduce((n, b) => n + (['chart','image'].includes(b.type) ? 0 : (b.md.match(/[\p{L}\p{N}]+/gu) || []).length), 0);
+  const open = (d.comments || []).filter((c) => !c.resolved && !c.parent).length;
   const tabs = docTabs(d), tab = curTab();
+  const outline = DOC.panel === 'outline' && tabs.map(t => {
+    const headings = t.blocks.filter(b => b.type === 'heading');
+    if (!headings.length) return '';
+    return `<b>${esc(t.title)}</b>` + headings.map(b => `<button class="outline-jump" data-outline="${esc(b.id)}">${esc(b.md)}</button>`).join('');
+  }).join('');
   DOC.rendering = true;
   el.innerHTML = `
     <div class="doc-head">
       <span class="doc-name">${esc(d.title)}</span>
       <div class="doc-tools">
+        <button class="icon-btn" data-doc-panel="outline" aria-label="Outline" title="Document outline">${svg('<path d="M4 5h16M8 12h12M8 19h12M4 12h.1M4 19h.1"/>')}</button>
         <button class="icon-btn" data-doc-link title="Copy a link to this document" aria-label="Copy link">🔗</button>
         <button class="icon-btn" data-doc-panel="comments" title="Comments" aria-label="Comments">💬${open ? `<i class="count">${open}</i>` : ''}</button>
         <button class="icon-btn" data-doc-panel="history" title="Version history" aria-label="History">${ICON.clock}</button>
@@ -182,11 +190,11 @@ function renderDoc() {
     <div class="doc-main">
       <div class="doc-scroll"><article class="doc">
         <h1 class="doc-title" contenteditable="true" spellcheck="false" data-doc-title>${esc(d.title)}</h1>
-        <div class="doc-meta"><span class="chip">📅 ${esc(created)}</span><span class="chip">@${esc(author || 'You')}</span>${d.shares?.length ? `<span class="chip" title="${esc(d.shares.map((s) => s.name || s.email).join(', '))}">👥 ${d.shares.length}</span>` : ''}<span class="muted small">rev ${d.rev}</span></div>
+        <div class="doc-meta"><button data-save-status class="chip" aria-live="polite" disabled>Saved</button><span class="chip"> ${esc(created)}</span><span class="chip">@${esc(author || 'You')}</span>${d.shares?.length ? `<span class="chip" title="${esc(d.shares.map((s) => s.name || s.email).join(', '))}">👥 ${d.shares.length}</span>` : ''}<span class="muted small">v${d.rev} · ${wordCount} word${wordCount === 1 ? '' : 's'}</span></div>
         ${tab.blocks.map(docBlockHtml).join('')}
         <button class="doc-add-end" data-blk-add-end>${tab.blocks.length ? '+ Add a line' : 'Click to start writing…'}</button>
       </article></div>
-      ${DOC.panel ? `<div class="doc-side">${DOC.panel === 'history' ? '<div class="muted">Loading…</div>' : docCommentsHtml()}</div>` : ''}
+      ${DOC.panel ? `<div class="doc-side">${DOC.panel === 'history' ? '<div class="muted">Loading…</div>' : DOC.panel === 'outline' ? outline || 'Add headings to build an outline.' : docCommentsHtml()}</div>` : ''}
     </div>
     <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-doc-img-input hidden multiple>`;
   if (live) {
@@ -197,6 +205,11 @@ function renderDoc() {
     }
   }
   el.querySelector('.doc-scroll').scrollTop = scroll;
+  for (const job of unsaved.values()) {
+    const slot = el.querySelector(`.blk[data-bid="${job.id}"]`);
+    if (slot && slot !== job.blk) slot.replaceWith(job.blk);
+  }
+  saveStatus();
   DOC.rendering = false;
   const next = DOC.focusNext || (refocus && { id: refocus, at: 'end' });
   DOC.focusNext = null;
@@ -235,20 +248,42 @@ async function loadDocHistory() {
     <div class="ver"><div><b>Version ${v.rev}</b> <span class="muted small">${timeAgo(v.at)}</span></div><div class="muted small">${esc(v.actor || '')} · ${esc(v.summary || '')}</div>
     ${v.rev !== DOC.d.rev ? `<button class="btn pill small" data-doc-restore="${v.rev}">Restore</button>` : '<span class="muted small">Current</span>'}</div>`).join('');
 }
-async function openDoc(id) {
-  if (DOC.id && DOC.id !== id) await docFlush();
+async function openDoc(id, { fresh = false } = {}) {
+  closeDrive();
+  if (DOC.id === id && DOC.d) return;
+  if (DOC.id) {
+    await docFlush();
+    if (DOC.dirty || unsaved.size) return toast('Resolve the unsaved edit before switching documents.');
+  }
+  if (V.dirty && !confirm('Discard unsaved HTML changes?')) return;
+  if (ED.ed) stopEditor();
+  stopBrowserView();
+  V.doc = null; V.fileId = null; V.dirty = false;
+  $('#docpane').onclick = null;
+  DOC.panel = ''; DOC.d = null;
   DOC.id = id; DOC.editing = null; DOC.dirty = false; DOC.tab = 0; DOC.cur = null;
   closeInfo(); $('#aside').classList.remove('open');
   const el = $('#docpane');
   el.classList.add('open');
   el.innerHTML = `<div class="doc-head"><span class="doc-name">Loading…</span><div class="doc-tools"><button class="icon-btn" data-doc-close aria-label="Close">${ICON.close}</button></div></div>`;
-  try { DOC.d = await api(`/api/docs/${id}`); renderDoc(); }
-  catch (e) { toast(e.message); closeDoc(); }
+  try {
+    const doc = await api(`/api/docs/${id}`);
+    if (DOC.id !== id) return;
+    DOC.d = doc;
+    renderDoc();
+    if (fresh) {
+      const title = el.querySelector('[data-doc-title]');
+      title.focus();
+      getSelection().selectAllChildren(title);
+    }
+  } catch (e) { if (DOC.id === id) { toast(e.message); closeDoc(); } }
 }
 function closeDoc() {
   ART.open = false; $('#docpane').onclick = null;
   if (V.dirty && $('#docpane .html-frame.editing') && !confirm('Discard unsaved HTML changes?')) return;
   if (DOC.id && DOC.dirty) docFlush();
+  if (DOC.id) document.getElementById('docpane').replaceChildren();
+  unsaved.clear();
   V.code = V.dirty = false; if (ED.ed) stopEditor(); stopBrowserView();
   V.doc = null; V.fileId = null; DOC.id = null; DOC.d = null; DOC.editing = null; DOC.dirty = false;
   $('#docpane').classList.remove('open', 'wide');
@@ -269,34 +304,68 @@ async function docOps(payload) {
 
 // ---------- saving what you type ----------
 // Saves run one at a time, so a quick second save never trips over the first one's new hash.
-function docSave(blk, force = false) { clearTimeout(DOC.timer); DOC.q = DOC.q.then(() => docSaveNow(blk, force)).catch(() => {}); return DOC.q; }
-const docFlush = () => { const blk = DOC.editing && document.querySelector(`#docpane .blk[data-bid="${DOC.editing}"]`); return blk && DOC.dirty ? docSave(blk) : DOC.q; };
-async function docSaveNow(blk, force) {
-  const id = blk.dataset.bid, b = DOC.d?.blocks.find((x) => x.id === id), docId = DOC.id;
-  if (!b || (!DOC.dirty && !force)) return;
-  const md = blockMdFromDom(blk, b);
+const unsaved = new Map();
+function saveStatus() {
+  const el = $('#docpane [data-save-status]');
+  if (!el) return;
+  if ([...unsaved.values()].some(job => job.conflict)) {
+    el.textContent = 'Resolve changes'; el.disabled = true; return;
+  }
+  const failed = [...unsaved.values()].some(job => job.failed);
+  el.textContent = failed ? 'Save failed · Retry' : DOC.dirty || unsaved.size ? 'Saving…' : 'Saved';
+  el.disabled = !failed;
+}
+function docSave(blk, force = false) {
+  clearTimeout(DOC.timer);
+  const id = blk.dataset.bid, b = DOC.d?.blocks.find(x => x.id === id);
+  if (!b || (!DOC.dirty && !force)) return DOC.q;
+  // Capture the edit now. Focus can move to another block before the queue runs.
+  const job = { id, blk, b, docId: DOC.id, md: blockMdFromDom(blk, b), force,
+    hash: DOC.editing === id ? DOC.hash : b.hash };
   DOC.dirty = false;
-  if (md === docBlockMd(b)) return;
+  if (!unsaved.has(id) && job.md === docBlockMd(b)) { saveStatus(); return DOC.q; }
+  return queueEdit(job);
+}
+function queueEdit(job) {
+  job.failed = false;
+  unsaved.set(job.id, job);
+  saveStatus();
+  DOC.q = DOC.q.then(async () => {
+    try { await docSaveNow(job); }
+    catch (err) {
+      job.failed = true;
+      toast(err.message || 'Couldn’t save. Retry when connected.');
+    }
+    saveStatus();
+  });
+  return DOC.q;
+}
+const docFlush = () => { const blk = DOC.editing && document.querySelector(`#docpane .blk[data-bid="${DOC.editing}"]`); return blk && DOC.dirty ? docSave(blk) : DOC.q; };
+async function docSaveNow(job) {
+  const { id, md, b, docId, blk, force } = job;
   const op = md.trim() ? { op: 'replace', target: { blocks: [id] }, with: { markdown: md } } : { op: 'delete', target: { blocks: [id] } };
-  if (!force) op.ifHash = DOC.editing === id ? DOC.hash : b.hash;
+  if (!force) op.ifHash = job.hash;
   const r = await fetch(`/api/docs/${docId}/ops`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops: [op] }) });
   const out = await r.json().catch(() => ({}));
   if (DOC.id !== docId) return;
   if (r.status === 409) {
+    job.conflict = true;
     // Someone (usually a bot) changed this block while you typed. You decide.
-    DOC.dirty = true;
     blk.querySelector('.blk-conflict')?.remove();
     blk.querySelector('.blk-body').insertAdjacentHTML('beforeend', `<div class="blk-conflict" contenteditable="false">This changed while you were typing.
       <button class="btn pill small primary" data-conflict="mine">Keep mine</button><button class="btn pill small" data-conflict="theirs">Use the new version</button></div>`);
     return;
   }
-  if (!r.ok) { DOC.dirty = true; return toast(out.error || 'Couldn’t save'); }
+  if (!r.ok || !out.rev) throw new Error(out.error || 'Couldn’t save');
   const mine = out.blocks?.find((x) => x.id === id);
+  const next = unsaved.get(id);
+  if (next === job) unsaved.delete(id);
+  else if (mine && next) next.hash = mine.hash;
   if (mine && DOC.editing === id) DOC.hash = mine.hash;
   // Typing "## " or "- " at the start of a line (or pasting several paragraphs) can turn one block into others:
   // show the result as the server sees it.
   const reshaped = !md.trim() || out.created?.length || mine?.type !== b.type;
-  if (reshaped && DOC.editing === id) { DOC.editing = null; DOC.focusNext = { id: out.created?.length ? out.created[out.created.length - 1] : id, at: 'end' }; if (!md.trim()) DOC.focusNext = null; }
+  if (reshaped && !DOC.dirty && !unsaved.has(id) && DOC.editing === id) { DOC.editing = null; DOC.focusNext = { id: out.created?.length ? out.created[out.created.length - 1] : id, at: 'end' }; if (!md.trim()) DOC.focusNext = null; }
   await reloadDoc();
 }
 // Replace one block with new content (or several), then put the cursor in the given block.
@@ -484,19 +553,6 @@ function docBlockMenu(btn, blk) {
     }
   });
 }
-// Warn before leaving with unsaved typing (it normally saves within a second or two).
-
-async function docsModal() {
-  const list = await api('/api/docs').catch(() => []);
-  const el = modal(`<div class="modal-head"><h2>Documents</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
-    <div class="doc-list">${list.length ? list.map((d) => `<button class="card-item" data-doc-open="${d.id}">📄<span><b>${esc(d.title)}</b><small>${d.bot_id ? esc(bot(d.bot_id)?.name || '') + ' · ' : ''}${timeAgo(d.updated_at)} · rev ${d.rev}</small></span></button>`).join('') : '<div class="muted">No documents yet. Ask a bot to write one, or start your own.</div>'}</div>
-    <div class="modal-foot"><button class="btn" data-close>Close</button><button class="btn primary" data-new-doc>New document</button></div>`);
-  el.addEventListener('click', async (e) => {
-    if (e.target.closest('[data-close]')) return closeModal();
-    if (e.target.closest('[data-doc-open]')) return closeModal();
-    if (e.target.closest('[data-new-doc]')) { const d = await api('/api/docs', { method: 'POST', body: { title: 'Untitled', markdown: 'Start writing…' } }); closeModal(); openDoc(d.id); }
-  });
-}
 
 export function initDocEditor() {
   document.addEventListener('focusin', (e) => {
@@ -522,7 +578,7 @@ export function initDocEditor() {
     const ed = e.target.closest?.('#docpane .ed'); if (!ed) return;
     const blk = ed.closest('.blk');
     if (DOC.editing !== blk.dataset.bid) return;
-    DOC.dirty = true;
+    DOC.dirty = true; saveStatus();
     clearTimeout(DOC.timer);
     DOC.timer = setTimeout(() => docSave(blk), 1200);
   });
@@ -630,7 +686,25 @@ export function initDocEditor() {
     if (open) { e.preventDefault(); return openDoc(open.dataset.docOpen); }
     if (!pane || !DOC.id) return;
     const t = e.target;
-    if (t.closest('[data-doc-close]')) { await docFlush(); return closeDoc(); }
+    if (t.closest('[data-doc-close]')) {
+      const id = DOC.id;
+      await docFlush();
+      if (DOC.id === id && !DOC.dirty && !unsaved.size) closeDoc();
+      return;
+    }
+    if (t.closest('[data-save-status]')) {
+      for (const job of unsaved.values()) if (job.failed) queueEdit(job);
+      return;
+    }
+    if (t.closest('[data-outline]')) {
+      const id = t.closest('[data-outline]').dataset.outline;
+      await docFlush();
+      if (!DOC.d || unsaved.size) return;
+      DOC.panel = ''; DOC.editing = null;
+      DOC.tab = docTabs(DOC.d).findIndex(tab => tab.blocks.some(b => b.id === id));
+      renderDoc(); docFocus(id, 'start');
+      return;
+    }
     if (t.closest('[data-doc-wide]')) return pane.classList.toggle('wide');
     if (t.closest('[data-doc-link]')) return copyText(`${location.origin}/#doc:${DOC.id}`);
     if (t.closest('[data-doc-panel]')) { const p = t.closest('[data-doc-panel]').dataset.docPanel; DOC.panel = DOC.panel === p ? '' : p; return renderDoc(); }
@@ -640,7 +714,7 @@ export function initDocEditor() {
       e.stopImmediatePropagation();
       const i = Number(t.closest('[data-doc-tab]').dataset.docTab);
       if (i === DOC.tab) return docTabMenu(t.closest('[data-doc-tab]'), i);
-      await docFlush(); DOC.tab = i; DOC.editing = null; DOC.cur = null; return renderDoc();
+      await docFlush(); if (unsaved.size) return; DOC.tab = i; DOC.editing = null; DOC.cur = null; return renderDoc();
     }
     if (t.closest('[data-doc-export]')) {
       e.stopImmediatePropagation();
@@ -660,6 +734,7 @@ export function initDocEditor() {
     if (t.closest('[data-blk-comments]')) { DOC.panel = 'comments'; return renderDoc(); }
     const blk = t.closest('.blk');
     if (t.closest('[data-conflict]') && blk) {
+      unsaved.delete(blk.dataset.bid);
       blk.querySelector('.blk-conflict')?.remove();
       if (t.closest('[data-conflict]').dataset.conflict === 'mine') { DOC.dirty = true; return docSave(blk, true); }
       DOC.editing = null; DOC.dirty = false; return reloadDoc();
@@ -680,14 +755,31 @@ export function initDocEditor() {
       reloadDoc();
     }
     const title = e.target.closest?.('[data-doc-title]');
-    if (title && e.key === 'Enter') { e.preventDefault(); title.blur(); }
+    if (title && e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      title.blur();
+      const id = DOC.id;
+      await DOC.q;
+      if (!id || id !== DOC.id) return;
+      const first = curTab().blocks.find(b => document.querySelector(`#docpane [data-bid="${b.id}"] .ed`));
+      if (first) docFocus(first.id, 'start');
+      else await docInsert(tabEndTarget(), emptyLine, 'start');
+    }
   });
   document.addEventListener('focusout', async (e) => {
     const title = e.target.closest?.('[data-doc-title]');
     if (!title || !DOC.d || DOC.rendering) return;
     const v = title.textContent.trim();
-    if (v && v !== DOC.d.title) { await docOps({ ops: [], title: v }).catch(() => {}); reloadDoc(); }
+    if (!v) { title.textContent = DOC.d.title; return; }
+    if (v !== DOC.d.title) {
+      const id = DOC.id;
+      DOC.q = DOC.q.then(async () => {
+        if (id !== DOC.id) return;
+        await docOps({ ops: [], title: v });
+        if (id === DOC.id) await reloadDoc();
+      }).catch(() => { if (DOC.id === id) title.textContent = DOC.d.title; });
+    }
   });
-  addEventListener('beforeunload', (e) => { if (DOC.dirty) { docFlush(); e.preventDefault(); } });
+  addEventListener('beforeunload', (e) => { if (DOC.dirty || unsaved.size) { docFlush(); e.preventDefault(); } });
 }
-export { DOC, closeDoc, docsModal, openDoc, reloadDoc };
+export { DOC, closeDoc, openDoc, reloadDoc };

@@ -1,14 +1,16 @@
-// Local tools that need no Claude: change journal with undo, plan-first approvals, widget summary.
+// Change journal and plan-first approvals, all local (no Claude):
+// before a bot edits a file, keep a copy so the change can be undone; a plan you approve runs its commands without asking.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { db, q, getSetting, setSetting, DATA_DIR, Capped } from './db.js';
+import { addMessage } from './runner.js';
 import { broadcast } from './events.js';
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER, run_id INTEGER, thread TEXT, tool TEXT, path TEXT NOT NULL,
   existed INTEGER, size INTEGER, at INTEGER DEFAULT (unixepoch()), restored_at INTEGER);
 `);
-const now = () => Math.floor(Date.now() / 1000);
 const JDIR = path.join(DATA_DIR, 'journal');
 fs.mkdirSync(JDIR, { recursive: true, mode: 0o700 });
 
@@ -22,18 +24,32 @@ export function journalBefore(run, tool, input) {
     if (!EDIT_TOOLS.has(tool)) return;
     const file = input?.file_path || input?.notebook_path; if (!file || !path.isAbsolute(file)) return;
     let existed = 0, size = 0, buf = null;
-    try { const st = fs.statSync(file); if (!st.isFile()) return; size = st.size; if (size > MAX_SNAP) return; buf = fs.readFileSync(file); existed = 1; } catch {}
+    // Never through a symlink (the file or a folder above it): a bot could point one at a server file, so the snapshot
+    // would copy it, and undo would write it into the bot's folder or over the target.
+    if (!sameRealDir(file)) return;
+    try { const st = fs.lstatSync(file); if (!st.isFile()) return; size = st.size; if (size > MAX_SNAP) return; buf = readNoFollow(file); existed = 1; } catch {}
     const r = q('INSERT INTO journal (bot_id, run_id, thread, tool, path, existed, size) VALUES (?,?,?,?,?,?,?)').run(run.bot_id, run.id, run.thread, tool, file, existed, size);
     const id = Number(r.lastInsertRowid);
     if (buf) fs.writeFileSync(path.join(JDIR, String(id)), buf, { mode: 0o600 });
     broadcast('extras', { what: 'journal' });
   } catch (e) { console.error('journal', e.message); }
 }
+const NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+const readNoFollow = (f) => { const fd = fs.openSync(f, fs.constants.O_RDONLY | NOFOLLOW); try { return fs.readFileSync(fd); } finally { fs.closeSync(fd); } };
+// The folder holding f, with no symlink anywhere in its path.
+const sameRealDir = (f) => { try { const d = path.dirname(path.resolve(f)); return fs.realpathSync(d) === d; } catch { return false; } };
 // Put a journaled file back (or remove one the bot created). Throws if it can't.
 export function undoJournal(j, note = true) {
   const snap = path.join(JDIR, String(j.id));
-  if (j.existed) { if (!fs.existsSync(snap)) throw new Error('No saved copy'); fs.copyFileSync(snap, j.path); }
-  else if (fs.existsSync(j.path)) fs.unlinkSync(j.path); // the bot created it: undo removes it
+  // The bot may have swapped the file or a folder above it for a symlink since: then undo would write or delete elsewhere.
+  if (!sameRealDir(j.path)) throw new Error(`${j.path} is no longer in the same place (a folder was moved or linked), so it wasn’t touched`);
+  let cur = null; try { cur = fs.lstatSync(j.path); } catch {}
+  if (cur && !cur.isFile()) throw new Error(`${j.path} isn’t a plain file any more (it may be a link), so it wasn’t touched`);
+  if (j.existed) {
+    if (!fs.existsSync(snap)) throw new Error('No saved copy');
+    const fd = fs.openSync(j.path, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | NOFOLLOW, 0o644);
+    try { fs.writeFileSync(fd, fs.readFileSync(snap)); } finally { fs.closeSync(fd); }
+  } else if (cur) fs.unlinkSync(j.path); // the bot created it: undo removes it (unlink never follows a link)
   q('UPDATE journal SET restored_at=unixepoch() WHERE id=?').run(j.id);
   if (note && j.thread) addMessage(j.thread, 'system', 'note', `↶ You undid a change to ${j.path} (${j.existed ? 'restored the earlier copy' : 'removed the file the bot created'}).`);
 }
@@ -64,7 +80,9 @@ export function planAllows(thread, tool, input) {
   return p.cmds.has(norm(input?.command));
 }
 
-export function registerHomelab(route, { json, body, postToThread }) {
+
+// ---------- routes ----------
+export function registerJournal(route, { json, body, postToThread }) {
   route('GET', '/api/extras/journal', (req, res, _p, url) => {
     const bot = url.searchParams.get('bot');
     json(res, 200, { items: (bot ? q('SELECT * FROM journal WHERE bot_id=? ORDER BY id DESC LIMIT 200').all(Number(bot)) : q('SELECT * FROM journal ORDER BY id DESC LIMIT 200').all())
@@ -96,15 +114,8 @@ export function registerHomelab(route, { json, body, postToThread }) {
     setSetting('route_auto', b.auto || ''); setSetting('route_short', b.short || ''); json(res, 200, { ok: true });
   });
   // Phone widget: one small summary.
-  route('GET', '/api/extras/widget', (req, res) => {
-    const w = q("SELECT COUNT(*) AS n, SUM(state='up') AS up, SUM(state='down') AS down FROM watches WHERE enabled=1").get();
-    const appr = q("SELECT COUNT(*) AS n FROM approvals WHERE status='pending'").get().n;
-    const busy = q("SELECT COUNT(DISTINCT bot_id) AS n FROM runs WHERE status='running'").get().n;
-    const down = q("SELECT name FROM watches WHERE enabled=1 AND state='down' LIMIT 3").all().map((r) => r.name);
-    json(res, 200, { up: w.up || 0, total: w.n || 0, down, approvals: appr, working: busy, at: now() });
-  });
 }
 
-export function startHomelab() {
-  setInterval(() => pruneJournal(), 10 * 60000).unref();
+export function startJournal() {
+  setInterval(pruneJournal, 10 * 60000).unref();
 }

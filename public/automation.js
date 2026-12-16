@@ -18,7 +18,7 @@ const fail = (e) => X.toast(e.message || String(e), { type: 'error' });
 const form = (el) => Object.fromEntries([...el.querySelectorAll('[name]')].map((i) => [i.name, i.type === 'checkbox' ? i.checked : i.value]));
 
 // ---------- Watchdog ----------
-const KINDS = { tcp: ['Port', 'host:port, e.g. 192.168.1.10:8006'], http: ['Web page', 'URL, e.g. http://192.168.1.50:2283'], ping: ['Ping', 'host, e.g. 192.168.1.1'], disk: ['Disk on Nimbus', 'path:percent, e.g. /:90'] };
+const KINDS = { tcp: ['Port', 'host:port, e.g. 192.0.2.10:8006'], http: ['Web page', 'URL, e.g. http://192.0.2.111:2283'], ping: ['Ping', 'host, e.g. 192.0.2.1'], disk: ['Disk on Nimbus', 'path:percent, e.g. /:90'] };
 export async function watchdogPage(edit = null) {
   const el = page('Watchdog', 'Nimbus checks these every 2 minutes on its own (no Claude). When one goes down twice in a row, the bot that owns it gets a note, and can run a playbook or be woken up to fix it.');
   let w, pb, log, sp;
@@ -42,7 +42,7 @@ export async function watchdogPage(edit = null) {
       <label class="ex-check"><input type="checkbox" name="enabled" ${cur.enabled ?? 1 ? 'checked' : ''}> On</label>
       <div class="ex-btns">${cur.id ? '<button type="button" class="btn" data-w-cancel>Cancel</button>' : ''}<button class="btn primary">${cur.id ? 'Save' : 'Add'}</button></div></form>
     <div class="ex-form"><h3>Status page</h3><label class="ex-check"><input type="checkbox" id="sp-on" ${sp.on ? 'checked' : ''}> Share a read-only page at <a href="/status" target="_blank">${location.origin}/status</a></label>
-      <p class="muted small">No login needed: it shows only names and up/down, no addresses. Anyone who can reach Nimbus (your network or VPN) can open it.</p></div>
+      <p class="muted small">No login needed: it shows only names and up/down, no addresses. Anyone who can reach Nimbus (your network, Twingate) can open it.</p></div>
     ${log.items.length ? `<div class="ex-form"><h3>Recent changes</h3>${log.items.slice(0, 12).map((l) => `<div class="ex-log"><span class="ex-dot ${l.state}"></span>${X.esc(l.name)} went ${l.state} <span class="muted">· ${X.esc(l.detail)} · ${ago(l.at)}</span></div>`).join('')}</div>` : ''}`;
   top(el);
   el.querySelector('[name=kind]').addEventListener('change', (e) => { el.querySelector('[name=target]').placeholder = KINDS[e.target.value][1]; });
@@ -77,9 +77,9 @@ export async function playbooksPage(edit = null, prefill = null) {
       <button class="btn small primary" data-p-run="${p.id}">Run</button><button class="btn small" data-p-edit="${p.id}">Edit</button>
       <button class="icon-btn" data-p-del="${p.id}" aria-label="Delete">${X.ICON.close}</button></div>`).join('') || '<p class="muted">No playbooks yet. Make one below, or open a finished task’s steps and pick “Save as playbook”.</p>'}</div>
     <form class="ex-form" id="p-form"><h3>${cur.id ? 'Edit playbook' : 'New playbook'}</h3>
-      <div class="ex-grid"><label class="wide">Name<input name="name" value="${X.esc(cur.name || '')}" placeholder="Restart Immich"></label>
+      <div class="ex-grid"><label class="wide">Name<input name="name" value="${X.esc(cur.name || '')}" placeholder="Restart Plex"></label>
         <label>Bot<select name="bot_id">${botOpts(cur.bot_id, 'None (runs in your home folder)')}</select></label></div>
-      <label>Commands, one per line<textarea name="commands" rows="6" class="mono" placeholder="ssh root@192.168.1.10 pct restart 103">${X.esc(cmds(cur).join('\n'))}</textarea></label>
+      <label>Commands, one per line<textarea name="commands" rows="6" class="mono" placeholder="ssh root@192.0.2.10 pct restart 103">${X.esc(cmds(cur).join('\n'))}</textarea></label>
       <p class="muted small">Check the commands before saving: they run without asking. Each one may take up to 2 minutes.</p>
       <div class="ex-btns">${cur.id || prefill ? '<button type="button" class="btn" data-p-cancel>Cancel</button>' : ''}<button class="btn primary">${cur.id ? 'Save' : 'Create'}</button></div></form>`;
   top(el);
@@ -117,7 +117,7 @@ export async function chainsPage() {
       <div class="ex-grid"><label>When this bot replies<select name="from_bot">${botOpts('', 'Pick a bot')}</select></label>
         <label>and the reply contains<input name="match" placeholder="new device (or /regex/, blank = any reply)"></label>
         <label>hand it to<select name="to_bot">${botOpts('', 'Pick a bot')}</select></label>
-        <label>with this note<input name="note" placeholder="Add it to the UniFi device list"></label></div>
+        <label>with this note<input name="note" placeholder="Add it to the device list"></label></div>
       <div class="ex-btns"><button class="btn primary">Add</button></div></form>`;
   top(el);
   el.querySelector('#c-form').addEventListener('submit', async (e) => { e.preventDefault(); try { await X.api('/api/extras/chains', { method: 'POST', body: form(e.target) }); chainsPage(); } catch (err) { fail(err); } });
@@ -132,14 +132,14 @@ export async function factsPage(query = '') {
   const items = query ? d.items : d.items.slice().reverse();
   el.querySelector('.ex-main').innerHTML = `
     <form class="ex-search" id="f-search"><input name="q" value="${X.esc(query)}" placeholder="Search team memory"><button class="btn">Search</button></form>
-    <div class="ex-list">${items.map((f) => `<div class="ex-row"><span class="ex-grow"><span>${X.esc(f.text)}</span><small>${f.topic ? `<i class="ex-topic">${X.esc(f.topic)}</i> · ` : ''}${f.bot_id ? botTag(f.bot_id) : 'You'} · ${ago(f.updated_at)}</small></span>
-      <button class="icon-btn" data-f-del="${f.id}" aria-label="Delete">${X.ICON.close}</button></div>`).join('') || `<p class="muted">${query ? 'Nothing matches.' : 'Empty so far.'}</p>`}</div>
-    <form class="ex-form" id="f-form"><h3>Add a fact</h3><div class="ex-grid"><label class="wide">Fact<input name="text" placeholder="Immich runs in CT 103 at 192.168.1.50:2283"></label><label>Topic<input name="topic" placeholder="immich"></label></div>
+    <div class="ex-list">${items.map((f) => `<div class="ex-row"><span class="ex-grow"><span>${X.esc(f.text)}</span><small>${f.topic ? `<i class="ex-topic">${X.esc(f.topic)}</i> · ` : ''}${f.bot_id ? botTag(f.bot_id) : 'You'} · ${ago(f.updated_at)}${f.bot_id && !f.verified ? ' · <b>unverified</b>' : ''}</small></span>
+      ${f.bot_id && !f.verified ? `<button class="btn" data-f-ok="${f.id}" title="Bots will treat it as checked">Verify</button>` : ''}<button class="icon-btn" data-f-del="${f.id}" aria-label="Delete">${X.ICON.close}</button></div>`).join('') || `<p class="muted">${query ? 'Nothing matches.' : 'Empty so far.'}</p>`}</div>
+    <form class="ex-form" id="f-form"><h3>Add a fact</h3><div class="ex-grid"><label class="wide">Fact<input name="text" placeholder="Plex runs in CT 103 at 192.0.2.111:2283"></label><label>Topic<input name="topic" placeholder="immich"></label></div>
       <div class="ex-btns"><button class="btn primary">Add</button></div></form>`;
   top(el);
   el.querySelector('#f-search').addEventListener('submit', (e) => { e.preventDefault(); factsPage(form(e.target).q.trim()); });
   el.querySelector('#f-form').addEventListener('submit', async (e) => { e.preventDefault(); try { await X.api('/api/extras/facts', { method: 'POST', body: form(e.target) }); factsPage(query); } catch (err) { fail(err); } });
-  el.addEventListener('click', async (e) => { const t = e.target.closest('[data-f-del]'); if (t) { await X.api(`/api/extras/facts/${t.dataset.fDel}`, { method: 'DELETE' }).catch(fail); factsPage(query); } });
+  el.addEventListener('click', async (e) => { const v = e.target.closest('[data-f-ok]'); if (v) { await X.api(`/api/extras/facts/${v.dataset.fOk}`, { method: 'PATCH', body: { verified: 1 } }).catch(fail); return factsPage(query); } const t = e.target.closest('[data-f-del]'); if (t) { await X.api(`/api/extras/facts/${t.dataset.fDel}`, { method: 'DELETE' }).catch(fail); factsPage(query); } });
 }
 
 // ---------- Budgets ----------
@@ -195,22 +195,58 @@ export function postMortemPrompt() {
 // ---------- Home: since yesterday ----------
 export async function digestCard() {
   const box = $('#home-digest'); if (!box) return;
-  let d; try { d = await X.api('/api/extras/digest'); } catch { return box.remove(); }
+  let d; try { d = await X.api('/api/extras/digest'); } catch {
+    box.textContent = 'Activity unavailable. Try refreshing.';
+    const goals = $('#home-goals');
+    if (goals) goals.innerHTML = '<button class="link" data-act="home-tasks">Manage tasks →</button>';
+    return;
+  }
   const name = (id) => X.esc(X.bot(id)?.name || 'Bot');
+  if (!box.isConnected) return;
   const lines = [];
+  if (!box.hasAttribute('data-infra')) {
+    const outage = $('#home-outage');
+    if (outage) outage.innerHTML = d.down.length ? `<button class="home-alert" data-ex-open="watchdog">${X.ICON.bell}<b>Service outage</b> ${d.down.map(w => X.esc(w.name)).join(', ')}<span>Review</span></button>` : '';
+    const goals = $('#home-goals');
+    if (goals) goals.innerHTML = `<h3>Shared objectives</h3>
+      ${d.goals.map(r => `<button class="home-goal" data-open="room:${r.id}"><b>${X.esc(r.goal || r.name)}</b>
+        <small>${r.goal ? X.esc(r.name) + ' · ' : ''}${r.total ? `${r.done}/${r.total} done` : 'No tasks yet'}${r.blocked ? ' · ' + r.blocked + ' blocked' : ''}</small>
+        <progress value="${r.done}" max="${r.total || 1}"></progress></button>`).join('') || '<p class="muted">Set a goal in a group chat and assign tasks to your team.</p>'}
+      <button class="link" data-act="home-tasks">Manage tasks →</button>`;
+    if (d.failed.length) lines.unshift(`<li class="bad"><span class="ex-dot down"></span><b>${d.failed.length} task${d.failed.length === 1 ? '' : 's'} failed</b> <span class="muted">· ${[...new Set(d.failed.map((f) => name(f.bot_id)))].join(', ')}</span><button class="btn small" data-open="${X.esc(d.failed[0].thread || 'bot:' + d.failed[0].bot_id)}">Open</button></li>`);
+    for (const m of d.later) lines.push(`<li><span class="ex-dot unknown"></span>Sends ${when(m.at)}: <span class="muted">${X.esc(m.text.slice(0, 60))}</span></li>`);
+    box.classList.toggle('urgent', !!d.failed.length);
+    box.innerHTML = `<h3>Last 24 hours</h3><div class="dg-top"><span class="dg-big">${d.completed}</span><span>tasks completed</span></div>
+      <ul class="dg-list">${lines.join('')}</ul>
+      <div class="home-review"><button class="link" data-act="dashboard">View activity →</button>
+      ${d.pending ? `<button class="link" data-act="about-you">Review ${d.pending} new fact${d.pending === 1 ? '' : 's'}</button>` : ''}</div>`;
+    return;
+  }
   for (const w of d.down) lines.push(`<li class="bad"><span class="ex-dot down"></span><b>${X.esc(w.name)}</b> is down <span class="muted">· ${ago(w.since)}${w.bot_id ? ` · ${name(w.bot_id)}` : ''}</span></li>`);
   for (const c of d.changes.filter((c) => c.state === 'up').slice(0, 4)) lines.push(`<li><span class="ex-dot up"></span>${X.esc(c.name)} came back <span class="muted">· ${ago(c.at)}</span></li>`);
   for (const p of d.plays) lines.push(`<li><span class="ex-dot ${p.last_ok ? 'up' : 'down'}"></span>Playbook “${X.esc(p.name)}” ${p.last_ok ? 'worked' : 'failed'} <span class="muted">· ${ago(p.last_run)}</span></li>`);
-  if (d.failed.length) lines.unshift(`<li class="bad"><span class="ex-dot down"></span><b>${d.failed.length} task${d.failed.length === 1 ? '' : 's'} failed</b> <span class="muted">· ${[...new Set(d.failed.map((f) => name(f.bot_id)))].join(', ')}</span><button class="btn small" data-open="${X.esc(d.failed[0].thread || 'bot:' + d.failed[0].bot_id)}">Open</button></li>`);
-  for (const m of d.later) lines.push(`<li><span class="ex-dot unknown"></span>Sends ${when(m.at)}: <span class="muted">${X.esc(m.text.slice(0, 60))}</span></li>`);
-  const total = d.runs.reduce((s, r) => s + r.n, 0);
-  // Failures or a service down make this the loudest card on Home.
-  box.classList.toggle('urgent', !!(d.failed.length || d.down.length));
+  box.classList.toggle('urgent', !!d.down.length);
   const I = X.ICON, link = (attr, icon, label) => `<button class="btn small ghost" ${attr}>${icon}<span>${label}</span></button>`;
-  box.innerHTML = `<h3>Since yesterday</h3>
-    <div class="dg-top">${d.watched.n ? `<span class="dg-big ${d.down.length ? 'bad' : 'ok'}">${d.watched.up || 0}/${d.watched.n}</span><span>${d.down.length ? 'services up' : 'services up · all good'}</span>`
-      : `<span></span><span>Nothing watched yet</span>`}
-      <span class="dg-big">${total}</span><span>tasks run${d.runs[0] ? ` · busiest ${name(d.runs[0].bot_id)}` : ''}</span></div>
-    ${lines.length ? `<ul class="dg-list">${lines.join('')}</ul>` : '<div class="muted">A quiet day: nothing broke, nothing waiting.</div>'}
-    <div class="dg-links">${link('data-ex-open="playbooks"', I.book, 'Playbooks')}<a class="btn small ghost" href="/status" target="_blank" rel="noopener">${I.globe}<span>Status page</span></a></div>`;
+  const unknown = d.watched.n - d.down.length - (d.watched.up || 0);
+  box.innerHTML = `<h3>Monitoring</h3>
+    <div class="dg-top">${d.watched.n ? `<span class="dg-big ${d.down.length ? 'bad' : unknown ? '' : 'ok'}">${d.watched.up || 0}/${d.watched.n}</span><span>services up${unknown ? ' · ' + unknown + ' awaiting a check' : ''}</span>` : '<span class="muted">No services monitored yet.</span>'}</div>
+    <ul class="dg-list">${lines.join('')}</ul>
+    <div class="dg-links">${link('data-ex-open="watchdog"', I.bell, 'Watchdog')}${link('data-ex-open="playbooks"', I.book, 'Playbooks')}${link('data-act="map"', I.monitor, 'Homelab map')}${link('data-act="office"', I.home, 'Bot office')}<a class="btn small ghost" href="/status" target="_blank" rel="noopener">${I.globe}<span>Status page</span></a></div>`;
+}
+
+// Home: what the bots learned this week (counts from the server, no Claude call).
+export async function learnCard() {
+  const box = $('#home-learn'); if (!box) return;
+  let d; try { d = await X.api('/api/extras/learning'); } catch { return box.remove(); }
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const rows = d.items.map((i) => {
+    const parts = [
+      i.learned && plural(i.learned, 'multi-step task') + ' logged',
+      i.moved && plural(i.moved, 'lesson') + ' moved to long-term memory',
+      i.drafts && plural(i.drafts, 'skill draft'),
+      i.pending && i.pending + ' waiting for your OK',
+    ].filter(Boolean);
+    return `<p><b>${X.esc(i.name)}</b> <small class="muted">${X.esc(parts.join(' · '))}</small></p>`;
+  }).join('');
+  box.innerHTML = `<h3>Learning this week</h3>${rows || '<p class="muted">Nothing new yet. Bots learn from multi-step work.</p>'}`;
 }

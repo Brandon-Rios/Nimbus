@@ -1,3 +1,5 @@
+import { characters, LOOK_PARTS, outfit, lookShape, critter } from './characters.js';
+import { dashboard } from './dashboard.js';
 // Nimbus web app. Plain JS, no build step.
 import { attachAutocorrect } from './autocorrect.js';
 import { THEMES, resolveTheme, applyThemeVars } from './themes.js';
@@ -7,13 +9,14 @@ import { initPages, usagePage, statusPage, whatsNew, searchPage, tour, friendly,
 import { initCode, codeSidebar, codeProject, codeThreadOpened, toggleCodePane, toggleBotTile, syncBotBtns, onCodeChanged, renderChanges, codeStepHtml, codeProjectModal, runInTerminal, botWorkspaceUpdate, CODE_ICON, CM, setCodeMode, codeModeSide, newCodeThread, codeDraftMain, codeDraftSend, deleteCodeProject } from './codeui.js';
 import { highlight, langOf, LANG_NAME } from './hl.js';
 import { initCodeIde, renderTestRun, fileMatches } from './codeide.js';
-import { initAiTools, autoApprovePage, dreamPage, skillsPage, connectorsPage, memoryButton, cameraModal, voiceMode } from './aitools.js';
-import { initDocEditor, DOC, closeDoc, docsModal, openDoc, reloadDoc } from './docedit.js';
-import { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, decide, languageModal, marketModal, mfaModal, rejectModal, serverModal } from './panels.js';
+import { initAiTools, autoApprovePage, dreamPage, skillsPage, youPage, connectorsPage, memoryButton, cameraModal, voiceMode } from './aitools.js';
+import { renderLibrary } from './library.js';
+import { initDocEditor, DOC, closeDoc, openDoc, reloadDoc } from './docedit.js';
+import { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, providerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal } from './panels.js';
 import { initWidgets, openWidgets } from './widgets.js';
-import { initDrive, openDrive, driveChanged } from './drive.js';
-import { initHomelab, journalPage, routingPage, officePage, officeHandoff, PLAN_TAG, planButton, approvePlan } from './homelab.js';
-import { initAutomation, watchdogPage, playbooksPage, chainsPage, factsPage, budgetsPage, laterModal, saveAsPlaybook, postMortemPrompt, digestCard } from './automation.js';
+import { initDrive, openDrive, closeDrive, driveIsOpen, driveChanged } from './drive.js';
+import { initJournal, journalPage, routingPage, PLAN_TAG, planButton, approvePlan } from './journal.js';
+import { initAutomation, watchdogPage, playbooksPage, chainsPage, factsPage, budgetsPage, laterModal, saveAsPlaybook, postMortemPrompt, digestCard, learnCard } from './automation.js';
 import { startRecording, stopRecording, cancelRecording, isRecording, browserDictation } from './dictation.js';
 const $ = (s, el = document) => el.querySelector(s);
 // Split panes: an extra pane is this same app in a frame (?pane=<id>), showing one chat without the sidebar.
@@ -21,8 +24,23 @@ const EMBED = new URLSearchParams(location.search).get('pane') || '';
 if (EMBED) document.documentElement.classList.add('embed');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const EFFORTS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']];
+let MODELS = null; // the plan's model list, loaded once per page
+// Model and effort menus: open below their button, or above it when the button sits low (the composer chips).
+function placePop(el, r) {
+  const h = el.offsetHeight, below = innerHeight - r.bottom - 6;
+  el.style.top = (below >= h + 8 || r.top < h + 14 ? Math.min(r.bottom + 6, innerHeight - h - 8) : r.top - h - 6) + 'px';
+  el.style.left = Math.max(8, Math.min(r.right - el.offsetWidth, innerWidth - el.offsetWidth - 8)) + 'px';
+}
+async function loadModels() {
+  if (MODELS) return MODELS;
+  MODELS_ASKED = true;
+  try { const r = await api('/api/models'); if (r?.ok) MODELS = r.models; } catch {}
+  return MODELS;
+}
+let MODELS_ASKED = false;
 function modelName(id) {
-  return id ? id : 'Default model';
+  if (!id) return 'Default model';
+  return MODELS?.find((m) => m.id === id)?.name || id;
 }
 const BOT_COLORS = ['#f4f6ff', '#c7e3ff', '#d9d1ff', '#ffd3e0', '#ffe6a8', '#c9f2d8', '#ffcfb0', '#8fb8ff', '#b39dff', '#ff9fb5', '#7fd6c2', '#9aa3ad',
   '#ff6b6b', '#ff9f43', '#feca57', '#a3e635', '#2ed573', '#1dd1a1', '#48dbfb', '#54a0ff', '#5f27cd', '#c56cf0', '#ff7eb3', '#576574', '#f5e6d3', '#8d6e63', '#2d3436', '#ffffff'];
@@ -186,7 +204,8 @@ function applyTheme() {
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
 // ---------- helpers ----------
-const bot = (id) => S.data?.bots.find((b) => b.id === Number(id));
+// The Nimbus Code agent isn't in the bot list, but its messages and sessions still need its name and look.
+const bot = (id) => S.data?.bots.find((b) => b.id === Number(id)) || (S.data?.codeAgent?.id === Number(id) ? S.data.codeAgent : undefined);
 const room = (id) => S.data?.rooms.find((r) => r.id === Number(id));
 const threadKey = () => S.current ? S.current.thread || `${S.current.type}:${S.current.id}` : null;
 // ---------- threads and projects ----------
@@ -204,16 +223,17 @@ const TI = {
 const sideOpen = JSON.parse(localStorage.sideOpen || '{}'); // bot id / 'p<id>' -> expanded?
 const saveSideOpen = () => { localStorage.sideOpen = JSON.stringify(sideOpen); };
 initAutomation({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openSettings: (k, r) => openSettings(k, r) });
-initHomelab({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k) });
+initJournal({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k) });
 initWidgets({ api, esc, toast, bot, ICON });
-initDrive({ api, esc, toast, modal, closeModal, askConfirm, openThread: (k) => openThread(k), openViewer: (f, d) => openViewer(f, d) });
+initDrive({ api, esc, toast, renderSide: () => renderSide(), modal, closeModal, askConfirm, openThread: (k) => openThread(k), openViewer: (f, d) => openViewer(f, d) });
 initCodeIde({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), refreshState: () => refreshState() });
 initAiTools({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), addFiles: (f) => addFiles(f) });
 initPages({ S, api, esc, modal, closeModal, toast, bot, avatar, ICON, openThread, refreshState: () => refreshState(), stamp, threadName, botOfThread: (k) => { const m = /^bot:(\d+)$/.exec(k || ''); return m ? Number(m[1]) : threadOf(k)?.bot_id ?? null; }, kbHint: (a) => { if (a === 'palette') return 'Ctrl+K'; const c = kbGet(a); return c ? kbLabel(c) : ''; } });
 initCode({ mountBrowser: (id, el) => openBrowser(id, el), stopBrowserView: () => stopBrowserView(), browserBot: () => BR.bot, botEnvHtml, S, api, esc, modal, closeModal, toast, bot, avatar, ICON, TI, BOT_COLORS, threadKey, threadOf, openThread, refreshState, renderSide: () => renderSide(), renderMain: () => renderMain(), stamp, popover, sideOpen });
 function crumbHtml() {
   const t = threadOf(threadKey()), p = t?.project_id ? projectOf(t.project_id) : null;
-  return (p ? `<span class="muted">${esc(p.name)} ›</span> ` : '') + `<span>${esc(threadName(threadKey()))}</span>` + TI.chev;
+  const nm = threadName(threadKey()), def = !p && nm === 'General'; // the default chat name is dropped on phones
+  return (p ? `<span class="muted">${esc(p.name)} ›</span> ` : '') + `<span${def ? ' class="th-def"' : ''}>${esc(nm)}</span>` + TI.chev;
 }
 function sideTree(b, key) {
   const ts = S.data.threads.filter((t) => t.bot_id === b.id && !t.archived);
@@ -241,14 +261,14 @@ function sideTree(b, key) {
   h += `<div class="side-sub-add"><button data-new-thread="${b.id}">${ICON.plus}<span>New thread</span></button><button data-new-project="${b.id}">${ICON.folder}<span>New project</span></button></div>`;
   return `<div class="side-sub">${h}</div>`;
 }
-function sharedProjects(key) {
-  const ps = S.data.projects.filter((p) => p.owner_bot_id == null && !p.archived && p.kind !== 'code');
+function sidebarProjects(key) {
+  const ps = S.data.projects.filter((p) => !p.archived && p.kind !== 'code');
   if (!ps.length) return '';
-  return `<div class="side-section">Shared projects</div>` + ps.map((p) => {
+  return ps.map((p) => {
     const ts = S.data.threads.filter((t) => t.project_id === p.id && !t.archived && t.kind === 'chat');
     const rooms = S.data.rooms.filter((r) => r.project_id === p.id);
     const open = sideOpen['p' + p.id] !== false;
-    return `<div class="side-proj top"><button class="side-sub-item proj ${open ? 'open' : ''}" data-proj-toggle="${p.id}">${TI.chev}${ICON.folder}<span class="lbl">${esc(p.name)}</span><span class="mini-avs">${p.members.slice(0, 4).map((id) => bot(id) ? avatar(bot(id), 16) : '').join('')}</span></button><button class="side-more" data-proj-menu="${p.id}" aria-label="Project options">${TI.dots}</button></div>`
+    return `<div class="side-proj top"><button class="side-sub-item proj ${open ? 'open' : ''}" data-proj-toggle="${p.id}">${TI.chev}${ICON.folder}<span class="lbl">${esc(p.name)}</span><span class="mini-avs">${(p.owner_bot_id == null ? p.members : [p.owner_bot_id]).slice(0, 4).map((id) => bot(id) ? avatar(bot(id), 16) : '').join('')}</span></button><button class="side-more" data-proj-menu="${p.id}" aria-label="Project options">${TI.dots}</button></div>`
       + (open ? `<div class="side-sub shared">${rooms.map((r) => `<button class="side-sub-item ${key === 'room:' + r.id ? 'active' : ''}" data-open="room:${r.id}">${roomAvatar(r, 16)}<span class="lbl">${esc(r.name)}</span></button>`).join('')}
         ${ts.filter((t) => !PENDING_DEL.has(t.id)).map((t) => `<button class="side-sub-item ${key === 't:' + t.id ? 'active' : ''}" data-open="t:${t.id}">${bot(t.bot_id) ? avatar(bot(t.bot_id), 16) : ''}<span class="lbl">${esc(t.title || 'New thread')}</span>${S.data.last['t:' + t.id] ? `<span class="time">${stamp(S.data.last['t:' + t.id].at)}</span>` : ''}</button>`).join('')}
         <div class="side-sub-add"><button data-proj-thread="${p.id}">${ICON.plus}<span>New thread</span></button></div></div>` : '');
@@ -312,114 +332,6 @@ function moveThreadModal(t) {
   });
 }
 let menuThread = null, menuProject = null;
-// A bot's look is stored in `shape` as "hat/glasses/body/face/extra". Older bots only have
-// "hat/glasses"; the missing parts fall back to the original cloud with a smile.
-const HATS = ['none', 'cap', 'beanie', 'tophat', 'crown', 'party', 'headphones', 'halo', 'wizard', 'chef', 'cowboy', 'bow', 'flower', 'horns', 'antenna', 'santa', 'sprout'];
-const GLASSES = ['none', 'shades', 'specs', 'monocle', 'visor', '3d', 'round', 'heart', 'star', 'eyepatch', 'goggles'];
-const BODIES = ['cloud', 'blob', 'ghost', 'box', 'cat'];
-const FACES = ['smile', 'happy', 'wink', 'surprised', 'sleepy', 'cat', 'tongue', 'mustache', 'grumpy'];
-const EXTRAS = ['none', 'bowtie', 'scarf', 'tie', 'sparkles', 'hearts', 'badge'];
-const LOOK_PARTS = [['body', BODIES, 'Body'], ['face', FACES, 'Face'], ['hat', HATS, 'Hat'], ['glasses', GLASSES, 'Glasses'], ['extra', EXTRAS, 'Extra']];
-const px = (x, y, w, h, fill, extra = '') => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"${extra}/>`;
-function outfit(b) {
-  const [hat, glasses, body, face, extra] = String(b?.shape || '').split('/');
-  const pick = (v, list) => (list.includes(v) ? v : list[0]);
-  return { hat: pick(hat, HATS), glasses: pick(glasses, GLASSES), body: pick(body, BODIES), face: pick(face, FACES), extra: pick(extra, EXTRAS) };
-}
-const lookShape = (l) => [l.hat, l.glasses, l.body, l.face, l.extra].join('/');
-
-// Body outlines as [row, firstCol, lastCol] spans on the 14x14 grid; eyes and cheeks sit on rows 6-8 for every body.
-const BODY_ROWS = {
-  cloud: { rows: [[2, 4, 6], [3, 3, 7], [3, 9, 10], [4, 2, 11], [5, 1, 12], [6, 1, 12], [7, 1, 12], [8, 1, 12], [9, 2, 5], [9, 7, 11]], feet: true },
-  blob: { rows: [[2, 5, 8], [3, 3, 10], [4, 2, 11], [5, 1, 12], [6, 1, 12], [7, 1, 12], [8, 1, 12], [9, 2, 11]], feet: true },
-  ghost: { rows: [[2, 4, 9], [3, 3, 10], [4, 2, 11], [5, 2, 11], [6, 2, 11], [7, 2, 11], [8, 2, 11], [9, 2, 11], [10, 2, 3], [10, 5, 6], [10, 8, 9], [10, 11, 11]], feet: false },
-  box: { rows: [[3, 2, 11], [4, 1, 12], [5, 1, 12], [6, 1, 12], [7, 1, 12], [8, 1, 12], [9, 2, 11]], feet: true },
-  cat: { rows: [[1, 2, 3], [1, 10, 11], [2, 2, 4], [2, 9, 11], [3, 2, 11], [4, 1, 12], [5, 1, 12], [6, 1, 12], [7, 1, 12], [8, 1, 12], [9, 2, 5], [9, 7, 11]], feet: true }
-};
-
-function critter(color, look = {}, legacyGlasses) {
-  if (typeof look === 'string') look = { hat: look, glasses: legacyGlasses }; // old (color, hat, glasses) calls
-  const { hat = 'none', glasses = 'none', body = 'cloud', face = 'smile', extra = 'none' } = look;
-  const c = esc(color || '#f4f6ff'), ink = '#16204a', shade = ' opacity=".12"';
-  const B = BODY_ROWS[body] || BODY_ROWS.cloud;
-  const feet = B.feet ? [[4, 10, 2], [8, 10, 2]] : [];
-  const bottom = Math.max(...B.rows.map((r) => r[0]));
-  let s = B.rows.map(([y, a, z]) => px(a - 0.5, y - 0.5, z - a + 2, 2, ink)).join('')
-    + feet.map(([x, y, w]) => px(x - 0.5, y - 0.2, w + 1, 1.7, ink)).join('')
-    + B.rows.map(([y, a, z]) => px(a, y, z - a + 1, 1, c)).join('')
-    + feet.map(([x, y, w]) => px(x, y, w, 1, c)).join('')
-    + B.rows.filter(([y]) => y === bottom).map(([y, a, z]) => px(a, y, z - a + 1, 1, ink, shade)).join('')
-    + px(4.3, (B.rows[0][0]) + 0.3, 1.2, 0.5, '#fff', ' opacity=".8"');
-  if (body === 'box') s += px(6.5, 1, 1, 2, ink) + px(6.1, 0.4, 1.8, 1, '#f5c542');
-  if (body === 'cat') s += px(2.6, 1.6, 0.8, 0.8, '#f59bb0') + px(10.6, 1.6, 0.8, 0.8, '#f59bb0');
-
-  // Face: eyes, cheeks and mouth.
-  const eye = (x) => px(x, 6, 1.3, 1.5, ink, ' class="eye"') + px(x + 0.4, 6.2, 0.45, 0.45, '#fff', ' class="eye"');
-  const closed = (x) => px(x - 0.1, 6.7, 1.5, 0.45, ink);
-  const arc = (x) => px(x, 6.4, 0.45, 0.45, ink) + px(x + 0.4, 6, 0.6, 0.45, ink) + px(x + 0.9, 6.4, 0.45, 0.45, ink);
-  const cheeks = px(2.4, 7.7, 1.1, 0.6, '#f59bb0') + px(10.5, 7.7, 1.1, 0.6, '#f59bb0');
-  const smile = px(6.1, 7.6, 0.4, 0.4, ink) + px(6.5, 8, 1, 0.4, ink) + px(7.5, 7.6, 0.4, 0.4, ink);
-  s += cheeks + {
-    smile: eye(3.8) + eye(8.9) + smile,
-    happy: arc(3.8) + arc(8.9) + px(6.1, 7.6, 1.8, 0.5, ink) + px(6.4, 8.1, 1.2, 0.5, '#e2475f'),
-    wink: eye(3.8) + arc(8.9) + smile,
-    surprised: eye(3.8) + eye(8.9) + px(6.4, 7.6, 1.2, 1.2, ink),
-    sleepy: closed(3.8) + closed(8.9) + px(6.5, 8, 1, 0.4, ink) + px(11.6, 3.2, 0.9, 0.3, ink) + px(12.2, 2.9, 0.3, 0.3, ink) + px(11.6, 2.6, 0.9, 0.3, ink),
-    cat: eye(3.8) + eye(8.9) + px(5.9, 7.7, 0.4, 0.4, ink) + px(6.3, 8.1, 0.6, 0.4, ink) + px(6.8, 7.7, 0.4, 0.4, ink) + px(7.1, 8.1, 0.6, 0.4, ink) + px(7.6, 7.7, 0.4, 0.4, ink),
-    tongue: eye(3.8) + eye(8.9) + smile + px(6.6, 8.3, 0.8, 0.7, '#e2475f'),
-    mustache: eye(3.8) + eye(8.9) + px(5.3, 7.6, 3.4, 0.6, '#5a3a22') + px(4.9, 7.9, 0.6, 0.5, '#5a3a22') + px(8.5, 7.9, 0.6, 0.5, '#5a3a22'),
-    grumpy: eye(3.8) + eye(8.9) + px(3.6, 5.4, 1.5, 0.35, ink) + px(8.9, 5.4, 1.5, 0.35, ink) + px(6.1, 8, 0.4, 0.4, ink) + px(6.5, 7.7, 1, 0.4, ink) + px(7.5, 8, 0.4, 0.4, ink)
-  }[face];
-
-  const E = 6, L = 3.3, R = 8.4;
-  const heart = (x, y, f) => px(x, y, 0.8, 0.8, f) + px(x + 1.2, y, 0.8, 0.8, f) + px(x - 0.2, y + 0.5, 2.4, 0.8, f) + px(x + 0.3, y + 1.2, 1.4, 0.6, f) + px(x + 0.7, y + 1.7, 0.6, 0.4, f);
-  const star = (x, y, f, k = 1) => px(x + 0.8 * k, y, 0.6 * k, 2.2 * k, f) + px(x, y + 0.8 * k, 2.2 * k, 0.6 * k, f) + px(x + 0.4 * k, y + 0.4 * k, 1.4 * k, 1.4 * k, f);
-  s += {
-    none: '',
-    shades: px(L, E - 0.2, 2.4, 1.8, '#111') + px(R, E - 0.2, 2.4, 1.8, '#111') + px(L + 2.4, E + 0.3, R - L - 2.4, 0.45, '#111') + px(L + 0.3, E + 0.1, 0.7, 0.35, '#fff', ' opacity=".55"') + px(R + 0.3, E + 0.1, 0.7, 0.35, '#fff', ' opacity=".55"'),
-    specs: `<g fill="rgba(255,255,255,.25)" stroke="${ink}" stroke-width=".4">${px(L, E - 0.3, 2.4, 2, '')}${px(R, E - 0.3, 2.4, 2, '')}</g>` + px(L + 2.4, E + 0.4, R - L - 2.4, 0.4, ink),
-    monocle: `<rect x="${R - 0.1}" y="${E - 0.4}" width="2.6" height="2.2" rx="1" fill="rgba(255,255,255,.25)" stroke="#f5c542" stroke-width=".4"/>` + px(R + 2.2, E + 1.8, 0.4, 2, '#f5c542'),
-    visor: px(1.5, E - 0.4, 11, 2.1, '#48d6f0') + px(1.5, E - 0.4, 11, 0.55, '#b8f3ff') + px(3.8, E + 0.1, 1.3, 1.1, '#0b3a44', ' opacity=".55"') + px(8.9, E + 0.1, 1.3, 1.1, '#0b3a44', ' opacity=".55"'),
-    '3d': `<g stroke="#f4f4f4" stroke-width=".4">${px(L, E - 0.3, 2.4, 2, '#e2475f')}${px(R, E - 0.3, 2.4, 2, '#3fb6e8')}</g>` + px(L + 2.4, E + 0.4, R - L - 2.4, 0.4, '#f4f4f4'),
-    round: `<g fill="rgba(255,255,255,.2)" stroke="#b07a3b" stroke-width=".45"><circle cx="${L + 1.2}" cy="${E + 0.7}" r="1.35"/><circle cx="${R + 1.2}" cy="${E + 0.7}" r="1.35"/></g>` + px(L + 2.5, E + 0.5, R - L - 2.6, 0.35, '#b07a3b'),
-    heart: heart(L + 0.2, E - 0.3, '#e84fa0') + heart(R + 0.2, E - 0.3, '#e84fa0') + px(L + 2.4, E + 0.3, R - L - 2.4, 0.4, '#e84fa0'),
-    star: star(L + 0.1, E - 0.5, '#f5c542') + star(R + 0.1, E - 0.5, '#f5c542') + px(L + 2.3, E + 0.4, R - L - 2.2, 0.4, '#f5c542'),
-    eyepatch: px(R - 0.1, E - 0.4, 2.6, 2.2, '#111') + px(1, E - 1.6, R - 1, 0.4, '#111') + px(R + 2.5, E - 0.4, 2, 0.4, '#111'),
-    goggles: px(1.2, E + 0.2, 11.6, 0.6, '#5a3a22') + `<g stroke="#8a8f98" stroke-width=".5" fill="#9be7c4" fill-opacity=".55">${px(L - 0.2, E - 0.5, 2.8, 2.4, '')}${px(R - 0.2, E - 0.5, 2.8, 2.4, '')}</g>`
-  }[glasses] || '';
-
-  const X = 5.5, T = (B.rows[0][0] === 1 ? 2 : B.rows[0][0]) + 1; // hat centre and the top of the body
-  s += {
-    none: '',
-    cap: px(X - 2.5, T - 1.6, 5, 1.9, '#2f6fed') + px(X + 1.5, T - 0.2, 4, 0.9, '#2356c4') + px(X - 0.5, T - 2, 1, 0.5, '#2356c4'),
-    beanie: px(X - 2.5, T - 2.2, 5, 1.8, '#1f9d6b') + px(X - 3, T - 0.6, 6, 1, '#167a52') + px(X - 0.5, T - 3.1, 1, 1, '#f4f4f4'),
-    tophat: px(X - 1.8, T - 4, 3.6, 3.4, '#1b1b1b') + px(X - 1.8, T - 1.4, 3.6, 0.6, '#e2475f') + px(X - 2.9, T - 0.6, 5.8, 0.9, '#1b1b1b'),
-    crown: px(X - 2.5, T - 1, 5, 1.1, '#f5c542') + px(X - 2.5, T - 2.1, 1, 1.1, '#f5c542') + px(X - 0.5, T - 2.5, 1, 1.5, '#f5c542') + px(X + 1.5, T - 2.1, 1, 1.1, '#f5c542') + px(X - 0.5, T - 0.8, 1, 0.7, '#e2475f'),
-    party: px(X - 2, T - 0.8, 4, 1, '#e84fa0') + px(X - 1.5, T - 1.8, 3, 1, '#f5c542') + px(X - 1, T - 2.8, 2, 1, '#e84fa0') + px(X - 0.5, T - 3.8, 1, 1, '#3fb6e8'),
-    headphones: px(2.2, T - 0.3, 9.6, 0.7, '#262626') + px(1.6, T + 0.2, 0.8, 2.5, '#262626') + px(11.6, T + 0.2, 0.8, 2.5, '#262626') + px(0.2, 5, 1.8, 2.6, '#262626') + px(12, 5, 1.8, 2.6, '#262626'),
-    halo: `<ellipse cx="${X + 3}" cy="${T - 1.6}" rx="2.8" ry=".8" fill="none" stroke="#8b93f5" stroke-width=".55"/>`,
-    wizard: px(X - 3, T - 0.6, 6.5, 0.9, '#5b3fc4') + px(X - 2, T - 1.6, 4.5, 1, '#6b4fe0') + px(X - 1.2, T - 2.6, 3, 1, '#6b4fe0') + px(X - 0.4, T - 3.6, 1.8, 1, '#6b4fe0') + px(X + 0.6, T - 4.3, 1.2, 0.8, '#6b4fe0') + px(X - 1, T - 1.4, 0.6, 0.6, '#f5c542') + px(X + 1.2, T - 2.4, 0.5, 0.5, '#f5c542'),
-    chef: px(X - 2.2, T - 1.2, 4.4, 1.4, '#f4f4f4') + px(X - 2.6, T - 3, 1.9, 1.9, '#f4f4f4') + px(X - 1, T - 3.5, 2, 2.4, '#f4f4f4') + px(X + 0.7, T - 3, 1.9, 1.9, '#f4f4f4') + px(X - 2.2, T - 0.2, 4.4, 0.4, '#c9ccd4'),
-    cowboy: px(X - 4, T - 0.4, 8, 0.9, '#8a5a2b') + px(X - 4.4, T - 0.9, 1, 0.7, '#8a5a2b') + px(X + 3.4, T - 0.9, 1, 0.7, '#8a5a2b') + px(X - 2, T - 2.6, 4, 2.3, '#a86d35') + px(X - 2, T - 1, 4, 0.5, '#5a3a22'),
-    bow: px(X + 1.5, T - 1.2, 1.6, 1.8, '#e84fa0') + px(X + 4, T - 1.2, 1.6, 1.8, '#e84fa0') + px(X + 3, T - 0.8, 1.1, 1.1, '#c23a84'),
-    flower: px(X + 2.6, T - 2.4, 1.1, 1.1, '#ff9fb5') + px(X + 1.5, T - 1.3, 1.1, 1.1, '#ff9fb5') + px(X + 3.7, T - 1.3, 1.1, 1.1, '#ff9fb5') + px(X + 2.6, T - 0.2, 1.1, 1.1, '#ff9fb5') + px(X + 2.6, T - 1.3, 1.1, 1.1, '#f5c542'),
-    horns: px(2.2, T - 1, 1.2, 1.2, '#e2475f') + px(1.6, T - 2.2, 1, 1.4, '#e2475f') + px(10.6, T - 1, 1.2, 1.2, '#e2475f') + px(11.4, T - 2.2, 1, 1.4, '#e2475f'),
-    antenna: px(X + 1.2, T - 3, 0.5, 3, ink) + px(X + 0.8, T - 4, 1.3, 1.3, '#48d6f0') + px(X + 1, T - 3.8, 0.4, 0.4, '#fff'),
-    santa: px(X - 2.6, T - 0.6, 5.6, 1.1, '#f4f4f4') + px(X - 2, T - 2, 4.4, 1.5, '#e2475f') + px(X - 0.6, T - 3, 3, 1.1, '#e2475f') + px(X + 2, T - 2.6, 1.1, 1.1, '#e2475f') + px(X + 2.8, T - 2.2, 1.1, 1.1, '#f4f4f4'),
-    sprout: px(X + 1.3, T - 2, 0.45, 2, '#1f9d6b') + px(X - 0.2, T - 2.8, 1.5, 0.9, '#3ccf8e') + px(X + 1.7, T - 3.3, 1.7, 1, '#3ccf8e')
-  }[hat] || '';
-
-  s += {
-    none: '',
-    bowtie: px(5.2, 8.9, 1.5, 1.2, '#e2475f') + px(7.3, 8.9, 1.5, 1.2, '#e2475f') + px(6.6, 9.1, 0.8, 0.8, '#b8324a'),
-    scarf: px(1.5, 8.6, 11, 1, '#f08a3c') + px(9, 9.4, 1.4, 2, '#f08a3c') + px(9, 10.9, 1.4, 0.4, '#c96a26') + px(3, 8.6, 0.5, 1, '#c96a26', ' opacity=".6"') + px(6, 8.6, 0.5, 1, '#c96a26', ' opacity=".6"'),
-    tie: px(6.4, 8.7, 1.2, 0.8, '#2f6fed') + px(6.2, 9.4, 1.6, 1.6, '#2f6fed') + px(6.6, 10.9, 0.8, 0.5, '#2f6fed'),
-    sparkles: star(11.2, 0.6, '#f5c542', 0.8) + star(0.4, 2.6, '#f5c542', 0.6) + px(12.6, 4.4, 0.5, 0.5, '#f5c542'),
-    hearts: heart(11.3, 1, '#e84fa0') + heart(0.5, 2.8, '#ff9fb5'),
-    badge: `<circle cx="10.2" cy="9.3" r="1.1" fill="#f5c542" stroke="${ink}" stroke-width=".3"/>` + px(9.9, 9, 0.6, 0.6, '#e2475f')
-  }[extra] || '';
-  return s;
-}
 function avatar(b, size = 36) {
   if (!b) b = { color: '#9aa3ad' };
   return `<span class="avatar" style="width:${size}px;height:${size}px;--c:${esc(b.color)};border-radius:${Math.round(size * 0.28)}px"><svg viewBox="0 0 14 14" width="${Math.round(size * 0.86)}" height="${Math.round(size * 0.86)}" shape-rendering="crispEdges" aria-hidden="true">${critter(b.color, outfit(b))}</svg></span>`;
@@ -503,7 +415,57 @@ function userName() {
 }
 
 // ---------- sidebar ----------
-let sideQuery = '';
+let sideQuery = '', chatsOnly = false;
+function workspaceNav(key) {
+  if (chatsOnly) return `<div class="ws-nav">
+    <button class="ws-link" data-act="nav-back" title="Back to workspace" aria-label="Back to workspace">${ICON.back}<span>Workspace</span></button>
+    <div class="ws-label ws-chats">Conversations<button data-act="new-room" title="New group chat" aria-label="New group chat">${ICON.plus}</button></div>
+  </div>`;
+  const { bots, routines } = S.data;
+  const unread = SIDE_ITEMS.filter(isUnread).length;
+  const busy = bots.filter(b => b.status.state !== 'idle').length;
+  const entry = (action, label, icon, count = 0, active = false, extra = '') =>
+    `<button class="ws-link" data-act="${action}" title="${label}" aria-label="${label}" ${active ? 'aria-current="page"' : ''} ${extra}>
+      ${icon}<span>${label}</span>${count ? `<small>${count}</small>` : ''}</button>`;
+  function branch(id, label, icon, html) {
+    const expanded = sideOpen.section === id;
+    return entry('nav-' + id, label, icon, 0, false, `aria-expanded="${expanded}" aria-controls="ws-${id}"`) +
+      `<div class="ws-children" id="ws-${id}" ${expanded ? '' : 'hidden'}>${expanded ? html() : ''}</div>`;
+  }
+  function botLinks(kind) {
+    return bots.map(b => {
+      const n = kind === 'routines' ? routines.filter(r => r.bot_id === b.id && r.enabled).length : 0;
+      return `<button data-nav-bot="${b.id}" data-tool="${kind}">${avatar(b,20)}<span>${esc(b.name)}</span>${n ? `<small>${n} active</small>` : ''}</button>`;
+    }).join('') || '<button data-act="new-bot">Create a bot</button>';
+  }
+  const team = svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.5 3.5 0 0 1 0 7m2 3q4 1 4 5"/>');
+  const tasks = svg('<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m8 12 3 3 5-6"/>');
+  const bolt = svg('<path d="M14 2 4 14h7l-1 8 10-12h-7z"/>');
+  const files = driveIsOpen();
+  return `<nav class="ws-nav" aria-label="Workspace">
+    ${entry('home','Home',ICON.home,0,!files && S.home === true)}
+    ${entry('dashboard','My Team',team,busy)}
+    ${entry('home-tasks','Tasks',tasks)}
+    ${entry('nav-chats','Conversations',TI.chat,unread,!files && !!key)}
+    <div class="ws-divider"></div>
+    ${branch('projects','Projects',ICON.folder,() =>
+      '<button data-act="new-shared-project">New shared project</button>' + sidebarProjects(key) + codeSidebar(key))}
+    ${entry('nav-code','Code',CODE_ICON,0,false,'data-code-mode')}
+    ${entry('docs','Documents',ICON.file,0,!files && S.home === 'documents')}
+    ${entry('drive','Files',TI.inbox,0,files)}
+    ${branch('automations','Automations',bolt,() =>
+      `<button data-ex-open="playbooks">Playbooks</button><button data-ex-open="handoffs">Hand-offs</button>
+       <div class="ws-label">Routines by bot</div>${botLinks('routines')}`)}
+    ${branch('memory','Memory',ICON.book,() =>
+      `<button data-ex-open="you">About you</button><button data-ex-open="facts">Team memory</button>
+       <div class="ws-label">Bot memory</div>${botLinks('memory')}`)}
+    
+  </nav>
+  <div class="ws-label ws-chats">Chats
+    <button data-act="new-room" aria-label="New group chat" title="New group chat">${ICON.plus}</button>
+  </div>`;
+}
+
 // Sidebar scrollbar: hidden until the cursor is over the list, then gone again a moment after it leaves.
 document.addEventListener('pointerover', (e) => {
   const l = e.target.closest?.('.side-list');
@@ -531,6 +493,7 @@ function renderSide() {
   const pending = d.approvals.length;
   for (const it of items) if (it.last && isActiveItem(it, key)) markSeen(it.key, it.last.at);
   SIDE_ITEMS = items;
+  const sideScroll = $('#side .side-list')?.scrollTop || 0;
   $('#side').innerHTML = `
     <div class="side-top">
       <label class="search">${ICON.search}<input id="side-search" placeholder="Search" title="Search chats and messages · Ctrl+K jumps anywhere" value="${esc(sideQuery)}" autocomplete="off"></label>
@@ -538,8 +501,7 @@ function renderSide() {
       <button class="icon-btn side-collapse" data-act="side-collapse" aria-label="Collapse sidebar" title="Collapse sidebar (${esc(kbLabel(kbGet('sidebar')))})">${ICON.sidebar}</button>
     </div>
     <div class="side-list">
-      ${sideQuery ? '' : `<button class="side-item side-home ${S.home ? 'active' : ''}" data-act="home"><span class="av-wrap"><span class="home-ico">${ICON.home}</span></span><span class="meta"><span class="row1"><span class="name">Home</span>${homeCount() ? `<span class="unread-badge">${homeCount()}</span>` : ''}</span><span class="sub">What your bots are up to</span></span></button>
-      <button class="side-item side-home side-files" data-act="drive"><span class="av-wrap"><span class="home-ico">${ICON.folder}</span></span><span class="meta"><span class="row1"><span class="name">Files</span></span><span class="sub">Everything you and your bots saved</span></span></button>`}
+      ${sideQuery ? '' : workspaceNav(key)}
       ${items.length ? sideSections(items).map(([g, list]) => (g ? `<div class="side-group-head" data-group="${g.id}"><span class="side-caret ${g.collapsed ? '' : 'open'}">${TI.chev}</span><span class="g-name">${esc(g.name)}</span><span class="g-count">${list.length}</span><span class="icon-btn g-edit" data-group-edit="${g.id}" role="button" aria-label="Edit group">${ICON.dots || '⋯'}</span></div><div class="side-group-body" ${g.collapsed && !sideQuery ? 'hidden' : ''}>` : '') + list.map((it) => `
         <button class="side-item ${isUnread(it) ? 'unread' : ''} ${key === it.key || (it.bot && S.current?.type === 'bot' && S.current.id === it.bot.id && !sideIsOpen(it.bot.id)) ? 'active' : ''}" data-open="${it.key}" data-key="${it.key}">
           <span class="av-wrap ${it.bot && S.data.moods?.[it.bot.id] ? 'mood-' + S.data.moods[it.bot.id] : ''}">${it.av}${it.state !== 'idle' ? `<span class="dot ${it.state}"></span>` : ''}</span>
@@ -548,17 +510,19 @@ function renderSide() {
             <span class="sub">${esc(it.last ? (it.last.author === 'user' ? 'You: ' : '') + it.last.text : it.fallback || 'Say hi')}</span>
           </span>
           ${it.bot ? `<span class="side-caret ${sideIsOpen(it.bot.id) ? 'open' : ''}" data-expand="${it.bot.id}" role="button" tabindex="0" aria-expanded="${sideIsOpen(it.bot.id)}" aria-label="Show ${esc(it.bot.name)}’s threads">${TI.chev}</span>` : ''}
-        </button>${it.bot && !sideQuery && sideIsOpen(it.bot.id) ? sideTree(it.bot, key) : ''}`).join('') + (g ? '</div>' : '')).join('') + (sideQuery ? '' : codeSidebar(key) + sharedProjects(key)) + (sideQuery ? '' : d.sideOrder ? '<button class="side-reset" data-act="side-recent">↺ Sort by recent activity</button>'
+        </button>${it.bot && !sideQuery && sideIsOpen(it.bot.id) ? sideTree(it.bot, key) : ''}`).join('') + (g ? '</div>' : '')).join('') + (sideQuery ? '' : d.sideOrder ? '<button class="side-reset" data-act="side-recent">↺ Sort by recent activity</button>'
           : items.length > 1 ? '<div class="side-hint">Tip: drag chats to arrange them</div>' : '')
         : sideQuery ? `<div class="side-empty">${cloudArt('sad')}No chats match</div>`
         : `<div class="side-empty">${cloudArt('calm')}No bots yet.<br><button class="link" data-act="market">Browse Connectors</button> or <button class="link" data-act="new-bot">make one</button>.</div>`}
     </div>
     ${sideQuery.length >= 2 ? `<div class="side-hits" id="side-hits"><div class="side-empty">Searching messages…</div></div>` : ''}
-    <div class="side-foot">
-      ${pending ? `<button class="foot-item" data-act="panel">${ICON.bell}<span>Approvals</span><span class="badge">${pending}</span></button>` : ''}
-      <div class="foot-row"><button class="foot-item" data-act="market">${ICON.grid}<span>Connectors</span></button><button class="foot-item" data-act="cc-plugins">${ICON.plug}<span>Plugins</span></button></div>
-      <button class="foot-item user" data-act="user-menu"><span class="initial">${esc(userName()[0])}</span><span>${esc(userName())}</span></button>
+    <div class="side-foot ws-foot">
+      ${pending ? `<button class="foot-item" aria-label="Approvals" title="Approvals" data-act="panel">${ICON.bell}<span>Approvals</span><span class="badge">${pending}</span></button>` : ''}
+      <div class="foot-row"><button class="foot-item" title="Connectors" aria-label="Connectors" data-act="market">${ICON.grid}<span>Connectors</span></button><button class="foot-item" title="Plugins" aria-label="Plugins" data-act="cc-plugins">${ICON.plug}<span>Plugins</span></button></div>
+      <div class="ws-account"><button class="foot-item user" data-act="user-menu" aria-label="Account menu"><span class="initial">${esc(userName()[0])}</span><span>${esc(userName())}</span></button>
+      <button class="foot-item ws-settings" data-act="pro-settings" title="Settings" aria-label="Settings">${ICON.gear}<span>Settings</span></button></div>
     </div>`;
+  const sl = $('#side .side-list'); if (sl) sl.scrollTop = sideScroll;
 }
 
 const _renderSide = renderSide;
@@ -587,7 +551,7 @@ function groupModal(g) {
   const chats = [...S.data.bots.map((b) => ['bot:' + b.id, avatar(b, 28), b.name]), ...S.data.rooms.map((r) => ['room:' + r.id, roomAvatar(r, 28), r.name])];
   const el = modal(`
     <div class="modal-head"><h2>${isNew ? 'New sidebar group' : 'Edit group'}</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
-    <label class="field">Name<input id="g-name" value="${esc(g.name)}" placeholder="Homelab"></label>
+    <label class="field">Name<input id="g-name" value="${esc(g.name)}" placeholder="Work"></label>
     <div class="field">Bots and chats<div class="picks">${chats.map(([k, av, name]) => `<label class="pick ${g.keys.includes(k) ? 'on' : ''}"><input type="checkbox" data-key="${k}" ${g.keys.includes(k) ? 'checked' : ''}>${av}<span>${esc(name)}${inOther.has(k) ? ` <span class="hint">(in ${esc(inOther.get(k))})</span>` : ''}</span></label>`).join('')}</div></div>
     <div class="modal-foot">
       ${isNew ? '' : '<button class="btn danger left" id="g-del">Delete group</button>'}
@@ -692,6 +656,23 @@ document.addEventListener('touchmove', (e) => {
 document.addEventListener('touchend', dragEnd);
 document.addEventListener('touchcancel', dragEnd);
 document.addEventListener('contextmenu', (e) => { if (drag?.touch) e.preventDefault(); }); // no long-press menu while holding
+
+// ---------- right-click a link: copy or open ----------
+document.addEventListener('contextmenu', (e) => {
+  const a = e.target.closest('a[href]');
+  if (!a || drag) return;
+  e.preventDefault(); e.stopImmediatePropagation(); // our link menu replaces the message menu
+  const href = a.href;
+  const el = menuAt(e.clientX, e.clientY, `
+    <div class="ctx-title"><span>${esc(href.length > 48 ? href.slice(0, 48) + '…' : href)}</span></div>
+    <button data-lk="copy">${ICON.check}<span>Copy link</span></button>
+    <button data-lk="open">${ICON.split}<span>Open link</span></button>`);
+  el.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-lk]'); if (!b) return;
+    closePopover();
+    if (b.dataset.lk === 'copy') copyText(href); else window.open(href, '_blank', 'noopener');
+  });
+});
 
 // ---------- right-click a bot in the sidebar ----------
 function menuAt(x, y, html) {
@@ -931,16 +912,21 @@ function describeTool(tool, input = {}) {
 let viewKey = '';
 function renderMain() {
   requestAnimationFrame(syncBotBtns);
+  if (!MODELS_ASKED) loadModels().then(() => renderMain()); // so the header can show the model's name
+  renderDock(); // the dock hides the bot you're already in
   const main = $('#main');
   // Switching chats (or to Home) fades the new view in; redraws of the same view don't.
-  const vk = S.current ? threadKey() : S.home ? 'home' : '';
+  const vk = S.current ? threadKey() : S.home === true ? 'home' : S.home || '';
   if (vk !== viewKey) { viewKey = vk; requestAnimationFrame(() => { main.classList.remove('view-in'); void main.offsetWidth; main.classList.add('view-in'); }); }
   if (CM.draft) { main.innerHTML = codeDraftMain(); attachAutocorrect($('#msg')); autosize($('#msg')); return; }
+  if (!S.current && S.home === 'documents' && !EMBED) return renderLibrary(main);
   if (!S.current && S.home && !EMBED) {
+    const scroll = $('.team-home', main)?.parentElement.scrollTop || 0;
     // Live updates redraw Home; keep what you were typing (and which bot) in the quick-ask box.
     const q = $('#home-q'), keep = q && { v: q.value, f: document.activeElement === q, s: q.selectionStart, bot: $('#home-bot')?.value };
-    main.innerHTML = renderHome(); digestCard();
-    if (keep) { const n = $('#home-q'); n.value = keep.v; $('#home-bot').value = keep.bot; if (keep.f) { n.focus(); n.setSelectionRange(keep.s, keep.s); } }
+    main.innerHTML = renderHome(); digestCard(); learnCard();
+    $('.thread.home', main).scrollTop = scroll;
+    if (keep && $('#home-q') && bot(keep.bot)) { const n = $('#home-q'); n.value = keep.v; $('#home-bot').value = keep.bot; if (keep.f) { n.focus(); n.setSelectionRange(keep.s, keep.s); } }
     return;
   }
   if (!S.current) {
@@ -974,15 +960,12 @@ function renderMain() {
       <div class="actions">
         ${EMBED || leaves().length > 1 ? paneBtns() : ''}
         ${isBot ? `
-          <label class="effort" title="Effort: higher is smarter but uses more of your plan">
-            <button class="effort-btn" data-act="effort-menu" aria-label="Effort" aria-haspopup="menu">${esc(EFFORTS.find(([v]) => v === b.effort)?.[1] || 'Medium')}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></button>
-          </label>
           <button class="icon-btn" data-act="new-thread" title="New thread" aria-label="New thread">${ICON.compose}</button>
           ${codeProject(threadKey()) ? BT_BTNS : ''}
-          <button class="icon-btn ph-hide" data-act="files" title="Files in this chat" aria-label="Files">${ICON.folder}</button>
+          <button class="icon-btn ph-hide" data-act="files" title="Files in this chat" aria-label="Files in this chat">${ICON.folder}</button>
           <button class="icon-btn ph-hide" data-act="info" title="Chat details: environment, context, connectors" aria-label="Chat details">${ICON.sidebar}</button>
           <button class="icon-btn" data-act="more-menu" title="More: voice, routines, browser, plugins, memory, artifacts, split, settings" aria-label="More">${ICON.dots}${nRoutines || artNew[threadKey()] ? '<i class="count dot"></i>' : ''}</button>`
-        : `<button class="icon-btn" data-act="files" title="Files in this chat" aria-label="Files">${ICON.folder}</button>
+        : `<button class="icon-btn" data-act="files" title="Files in this chat" aria-label="Files in this chat">${ICON.folder}</button>
            <button class="icon-btn" data-act="edit-room" title="Settings" aria-label="Settings">${ICON.gear}</button>`}
         <button class="icon-btn" data-act="panel" title="Activity" aria-label="Activity">${ICON.bell}${pending ? `<i class="count hot">${pending}</i>` : ''}</button>
       </div>
@@ -1032,7 +1015,7 @@ const sessionDraft = new Map();
 function autosize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(200, ta.scrollHeight) + 'px'; }
 
 function renderMessages() {
-  if (S.loadingThread) return '<div class="skel" aria-label="Loading"><i class="b"></i><i class="u"></i><i class="b w"></i><i class="u s"></i><i class="b"></i></div>';
+  if (S.loadingThread && !S.messages.length) return '<div class="skel" aria-label="Loading"><i class="b"></i><i class="u"></i><i class="b w"></i><i class="u s"></i><i class="b"></i></div>';
   if (!S.messages.length) {
     const isBot = S.current.type === 'bot';
     const b = isBot ? bot(S.current.id) : null;
@@ -1138,7 +1121,7 @@ document.addEventListener('contextmenu', (e) => {
   el.className = 'popover';
   el.innerHTML = `${inside ? `<button data-redact-sel>${ICON.lock}<span>Redact “${esc(sel.length > 24 ? sel.slice(0, 24) + '…' : sel)}”</span></button>` : ''}
     <button data-redact-all>${ICON.lock}<span>Redact whole message</span></button>
-    <button data-copy-msg>${ICON.check}<span>Copy</span></button>
+    <button data-copy-msg>${ICON.check}<span>${inside ? 'Copy selection' : 'Copy'}</span></button>
     ${(() => { const mm = S.messages.find((x) => x.id === id); let n = 0; try { n = JSON.parse(mm?.files || '[]').length; } catch {} return mm?.author === 'user' && n ? `<button data-file-del="${id}:all">${ICON.close}<span>Delete ${n > 1 ? `all ${n} files` : 'attached file'}</span></button>` : ''; })()}`;
   document.body.append(el);
   el.style.left = Math.max(8, Math.min(e.clientX, innerWidth - el.offsetWidth - 8)) + 'px';
@@ -1148,7 +1131,7 @@ document.addEventListener('contextmenu', (e) => {
     closePopover();
     const m = S.messages.find((x) => x.id === id);
     if (b.dataset.fileDel) return;
-    if (b.dataset.copyMsg !== undefined) { return toast(await clip(m?.body || '') ? 'Copied' : 'Couldn’t copy'); }
+    if (b.dataset.copyMsg !== undefined) { return toast(await clip(inside ? sel : m?.body || '') ? 'Copied' : 'Couldn’t copy'); }
     const text = b.dataset.redactSel !== undefined ? sel : '';
     if (!await askConfirm(text ? `Replace “${text.slice(0, 80)}” with [REDACTED] everywhere Nimbus stored it?` : 'Replace this whole message with [REDACTED]? It’s also removed from saved prompts and bot transcripts.', { ok: 'Redact' })) return;
     try {
@@ -1524,11 +1507,24 @@ function renderMessage(m, prev) {
 // While a bot works, the label cycles through cloud-themed phrases. The phrase is picked from the
 // elapsed time, so re-renders never make it jump, and every live trace stays in step.
 const WORK_PHRASES = ['Thinking', 'Gathering clouds', 'Connecting the dots', 'Drifting through ideas', 'Brewing a plan',
-  'Reading the sky', 'Condensing thoughts', 'Tinkering', 'Chasing a hunch', 'Weaving it together', 'Polishing', 'Almost there, probably'];
+  'Reading the sky', 'Condensing thoughts', 'Tinkering', 'Chasing a hunch', 'Weaving it together', 'Polishing', 'Almost there, probably',
+  // Blade Runner
+  'Enhancing 224 to 176', 'Running the Voight-Kampff test', 'Checking for replicants', 'Retiring stray bugs', 'Dreaming of electric sheep',
+  'Seeing attack ships off the shoulder of Orion', 'Watching C-beams glitter', 'More human than human', 'Cells interlinked', 'Searching the Tyrell archives',
+  // Ghost in the Shell
+  'Diving into the net', 'Checking for a ghost in the shell', 'Engaging thermoptic camo', 'Tracing the Puppet Master', 'The net is vast and infinite',
+  'Cyberbrain syncing', 'Section 9 on it', 'Ghost-hacking politely', 'Untangling the Laughing Man',
+  // Hackers
+  'Hacking the Gibson', 'Hack the planet!', 'Crashing and burning', 'Surfing the cyberdelia', 'Planting a worm (a friendly one)',
+  'Finding the garbage file', 'Mess with the best', 'Riding the information superhighway', 'Bypassing the da Vinci virus',
+  // Mr. Robot
+  'Hello, friend', 'Joining fsociety', 'Control is an illusion', 'Rooting the box', 'Decrypting Evil Corp', 'Running the exploit, quietly',
+  'Social-engineering the problem', 'Checking for Dark Army', 'Executing stage two'];
 const PHRASE_MS = 3500;
 // Clamped at 0: the server's clock can be ahead of this device's, which made the index negative ("undefined").
 const elapsedMs = (started) => Math.max(0, Date.now() - (Number(started) || Date.now()));
-const workPhrase = (started) => WORK_PHRASES[Math.floor(elapsedMs(started) / PHRASE_MS) % WORK_PHRASES.length];
+// Each run starts at its own spot in the list (from its start time), so you see different ones every time.
+const workPhrase = (started) => WORK_PHRASES[(Math.floor(elapsedMs(started) / PHRASE_MS) + Math.floor((Number(started) || 0) / 1000) * 7) % WORK_PHRASES.length];
 const fmtDur = (secs) => (secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s` : `${secs}s`);
 const LOADER = '<span class="loader" aria-hidden="true"><i></i><i></i><i></i></span>';
 
@@ -1553,6 +1549,12 @@ const baseName = (p) => String(p || '').replace(/[)"']+$/, '').split('/').filter
 const MCP_SAY = { send_message: 'Sent an email', create_draft: 'Drafted an email', search_threads: 'Searched email', get_thread: 'Read an email thread',
   get_message: 'Read an email', list_events: 'Checked the calendar', create_event: 'Added a calendar event', update_event: 'Updated a calendar event',
   delete_event: 'Removed a calendar event', suggest_time: 'Looked for free time', list_calendars: 'Listed calendars' };
+// "Bash(cmd)" rows: the wrapper stays muted, the command gets shell colors.
+function bashLine(t) {
+  const m = /^(\w+)\(([\s\S]*)\)$/.exec(t || '');
+  return m ? `<span class="step-tool">${m[1]}(</span>${highlight(m[2], 'sh')}<span class="step-tool">)</span>` : highlight(t || '', 'sh');
+}
+
 function friendlyStep(st) {
   const tool = st.tool || String(st.text).split('(')[0], arg = String(st.text).slice(tool.length + 1).replace(/\)…?$/, '');
   switch (tool) {
@@ -1597,20 +1599,28 @@ function renderTrace(m, prev) {
   const running = t.status === 'running';
   if (t.status === 'done' && !t.steps.length) return `<div data-mid="${m.id}" hidden></div>`;
   const secs = Math.round((t.ended ? Math.max(0, t.ended - t.started) : elapsedMs(t.started)) / 1000);
-  const dur = fmtDur(secs);
+  const interrupted = t.status === 'interrupted';
+  const dur = interrupted && !t.ended ? '' : fmtDur(secs);
   const mark = { done: '✓', waiting: '⏸', error: '✗', rejected: '✗', stopped: '■', running: '' };
   const waiting = running && t.steps.some((s) => s.state === 'waiting');
   const label = running ? (waiting ? 'Waiting for your approval' : t.source === 'auto-compact' || t.compacting ? '<span class="shimmer">Compacting the chat…</span>' : `<span class="shimmer" data-phrase>${workPhrase(t.started)}</span>`) :
-    t.status === 'done' ? `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}` : t.status === 'stopped' ? 'Stopped' : t.status === 'interrupted' ? 'Interrupted' : 'Run failed';
+    t.status === 'done' ? `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}` : t.status === 'stopped' ? 'Stopped' : interrupted ? (t.interruptedByRestart ? 'Interrupted by restart' : 'Interrupted') : 'Run failed';
   const open = running || openTraces.has(m.id);
   return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m, prev)}<details class="trace ${running ? 'live' : ''} ${waiting ? 'paused' : ''}" ${open ? 'open' : ''} data-started="${t.started}">
     <summary>${running ? LOADER : ICON.chevron}<span>${label}</span><span class="sp"><span data-dur>${dur}</span>${traceStats(t)}</span>${running ? `<button class="stop" data-stop="${m.run_id}">Stop</button>` : ''}</summary>
-    <div class="steps">
-      ${t.steps.map((s) => codeStepHtml(s, mark[s.state] ?? '', !codeProject(threadKey())) ?? `<div class="step"><span class="mark ${s.state}">${mark[s.state] ?? ''}</span><span><code class="step-raw no-i18n">${s.tool === 'Bash' ? highlight(s.text, 'sh') : esc(s.text)}</code></span></div>`).join('')}
+    ${t.interruptedByRestart ? '<p class="muted small">Nimbus restarted during this task. Check the steps below for completed work before resending your request.</p>' : ''}
+    <div class="steps"${open ? '' : ` data-lazy="${m.id}"`}>${open ? traceSteps(m, t) : ''}</div>
+  </details></div>`;
+}
+// A closed trace's steps (highlighted commands, diffs) are built only when it's opened: switching chats stays fast.
+function traceSteps(m, t = JSON.parse(m.body)) {
+  const running = t.status === 'running';
+  const mark = { done: '✓', waiting: '⏸', error: '✗', rejected: '✗', stopped: '■', running: '' };
+  return `
+      ${t.steps.map((s) => codeStepHtml(s, mark[s.state] ?? '', !codeProject(threadKey())) ?? `<div class="step"><span class="mark ${s.state}">${mark[s.state] ?? ''}</span><span><code class="step-raw no-i18n">${s.tool === 'Bash' ? bashLine(s.text) : esc(s.text)}</code></span></div>`).join('')}
       ${!running && t.steps.some((s) => s.tool === 'Bash' && s.cmd && s.state === 'done') ? `<div class="trace-tools"><button class="btn small" data-save-pb="${m.id}">${ICON.check} Save as playbook</button><span class="muted small">Rerun these commands later without Claude</span></div>` : ''}
       ${running && t.lastThought ? `<div class="thought">${esc(t.lastThought)}</div>` : ''}
-    </div>
-  </details></div>`;
+`;
 }
 const openTraces = new Set();
 
@@ -1654,8 +1664,10 @@ function renderApproval(m, b, prev) {
 
 // ---------- navigation ----------
 let openSeq = 0;
+const threadCache = new Map(); // thread key -> its messages when you last left it
 const liveBuf = new Map(); // id -> message (or a deletion) that arrived for the chat being loaded
 async function openThread(key) {
+  closeDrive();
   let [type, id] = key.split(':'), thread = null;
   if (type === 't') {
     const t = threadOf(key);
@@ -1671,7 +1683,9 @@ async function openThread(key) {
   history.replaceState(null, '', '#' + key);
   if (EMBED) parent.postMessage({ nimbusPane: 'key', id: EMBED, key }, location.origin); else paneMainKey(key);
   if (infoBot) { if (type === 'bot') { if (infoBot !== Number(id)) { $('#info').innerHTML = ''; openInfo({ id: Number(id) }); } } else closeInfo(); }
-  const seq = ++openSeq; S.loadingThread = true; S.messages = []; liveBuf.clear();
+  // The last chats you opened show at once from memory while the fresh copy loads.
+  if (prev && prev !== key && S.messages.length && !S.loadingThread) { threadCache.delete(prev); threadCache.set(prev, S.messages.slice(-PAGE)); if (threadCache.size > 12) threadCache.delete(threadCache.keys().next().value); }
+  const seq = ++openSeq; S.loadingThread = true; S.messages = (threadCache.get(key) || []).slice(); liveBuf.clear();
   $('#side').classList.remove('open'); $('#aside').classList.remove('open');
   renderSide(); renderMain();
   codeThreadOpened(key);
@@ -1720,8 +1734,30 @@ async function refreshState() {
   if (seq !== stateSeq) return;
   S.data = data;
   const focused = document.activeElement?.id === 'side-search';
-  renderSide(); renderAside();
+  renderSide(); renderAside(); renderDock();
+  if (S.home && !S.current && !CM.draft && $('.thread.home')) renderMain();
   if (focused) { const i = $('#side-search'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+}
+
+// Approvals waiting on you, on every screen: approve or reject from here without opening the bot's chat.
+// The chat keeps its own card too. "Open" goes to the thread that asked.
+function renderDock() {
+  const el = $('#dock'); if (!el) return;
+  // The bot you're already in shows its approval in the chat, so the dock skips it.
+  const here = S.current?.type === 'bot' ? S.current.id : null;
+  const all = (S.data?.approvals || []).filter((a) => a.bot_id !== here);
+  el.hidden = !all.length;
+  if (!all.length) { el.innerHTML = ''; return; }
+  const shown = all.slice(0, 3);
+  const cmd = (a) => (a.tool === 'Bash' ? a.input?.command : describeTool(a.tool, a.input)) || a.tool;
+  el.innerHTML = `<div class="dock-head">${ICON.lock}<b>Waiting on you</b><span class="badge">${all.length}</span></div>`
+    + shown.map((a) => `<div class="dock-item" data-dock="${a.id}">
+      <div class="dock-who">${avatar(bot(a.bot_id), 20)}<span>${esc(bot(a.bot_id)?.name || 'Bot')} wants to</span><button class="linkish" data-open="${esc(a.thread)}">Open</button></div>
+      <pre class="dock-cmd">${esc(String(cmd(a)).slice(0, 300))}</pre>
+      ${a.why ? `<div class="aa-why">⚠ ${esc(a.why)}</div>` : ''}
+      <div class="row"><button class="btn primary" data-approve="${a.id}">Approve</button><button class="btn" data-reject="${a.id}">Reject…</button></div>
+    </div>`).join('')
+    + (all.length > shown.length ? `<button class="linkish dock-more" data-open="${esc(shown[0].thread)}">${all.length - shown.length} more…</button>` : '');
 }
 
 // ---------- live updates ----------
@@ -1779,12 +1815,12 @@ function connect() {
   const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); if (S.current) updateHeaderBits(); }, 150); };
   for (const ev of ['bot_status', 'state_changed', 'approvals_changed']) es.addEventListener(ev, soon);
   es.addEventListener('docs_changed', () => { fileDocsChanged(); driveChanged(); });
-  es.addEventListener('handoff', (e) => officeHandoff(JSON.parse(e.data)));
   es.addEventListener('thread_reload', (e) => { if (JSON.parse(e.data).thread === threadKey()) openThread(threadKey()); });
-  es.addEventListener('extras', (e) => { const d = JSON.parse(e.data); if (S.home) digestCard(); if (d.what === 'watch') refreshState(); });
+  es.addEventListener('extras', (e) => { const d = JSON.parse(e.data); if (S.home) { digestCard(); learnCard(); } if (d.what === 'watch') refreshState(); });
   es.addEventListener('code_changed', (e) => { const d = JSON.parse(e.data); onCodeChanged(d.thread, d.file); });
   es.addEventListener('doc_changed', (e) => {
     const m = JSON.parse(e.data);
+    $('.lib-inner')?.dispatchEvent(new Event('library-change'));
     if (m.id !== DOC.id) return;
     if (m.deleted) return closeDoc();
     if (m.actor === 'you' && !m.comments) return; // our own edit: already reloaded
@@ -1987,17 +2023,20 @@ async function previewVoice(voice, name, btn) {
 }
 function botModal(b) {
   const isNew = !b;
-  b = b || { name: '', role: '', instructions: '', color: BOT_COLORS[S.data.bots.length % BOT_COLORS.length], shape: 'none/none', effort: 'medium', model: '',
+  b = b || { name: '', role: '', instructions: '', color: characters.cloud[1], shape: 'none/none/cloud/calm/none', effort: 'medium', model: '',
     approval_rules: ['Bash(git push*)', 'Bash(rm -rf*)', 'Bash(*gh pr merge*)', 'mcp__*send*', 'mcp__*delete*', 'mcp__*pay*', 'mcp__*create_event*'], allow_rules: [] };
   let color = b.color;
   const look = outfit(b);
+  let autoColor = color === characters[look.body][1], autoFace = look.face === characters[look.body][2];
   const el = modal(`
     <div class="modal-head"><h2>${isNew ? 'New bot' : 'Bot settings'}</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
-    <div class="bot-look"><div id="f-preview"></div>
+    <div class="bot-look"><div class="look-stage"><div id="f-preview"></div>
+        <button class="btn small" type="button" data-random>Surprise me</button>
+        <button class="link" type="button" data-original>Original look</button></div>
       <div class="look-pick">
         <div class="swatches">${BOT_COLORS.map((c) => `<button type="button" class="swatch" data-color="${c}" style="background:${c}" aria-pressed="${c === color}" aria-label="Color ${c}"></button>`).join('')}
           <label class="swatch custom" title="Pick any color" aria-pressed="${!BOT_COLORS.includes(color)}" style="${BOT_COLORS.includes(color) ? '' : `background:${esc(color)}`}"><input type="color" id="f-color" value="${esc(/^#[0-9a-f]{6}$/i.test(color) ? color : '#c9c2f0')}" aria-label="Custom color"></label>
-          <button type="button" class="btn small" data-random title="Random look">🎲 Surprise me</button></div>
+          </div>
         <div class="look-tabs" role="tablist">${LOOK_PARTS.map(([k, , label], i) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${i === 0}">${label}</button>`).join('')}</div>
         <div class="shapes" id="f-picks"></div>
       </div></div>
@@ -2005,13 +2044,17 @@ function botModal(b) {
     <label class="field">Role (one line)<input id="f-role" value="${esc(b.role)}" placeholder="Gets my inbox to zero and drafts replies"></label>
     <label class="field">Instructions<textarea id="f-instr" rows="6" placeholder="What this bot is for, how it should work, what tools or folders to use…">${esc(b.instructions)}</textarea></label>
     <div class="two">
+      <label class="field">Provider<select id="f-provider">${[['claude', 'Claude'], ['openai', 'OpenAI (ChatGPT plan)'], ['gemini', 'Gemini (Google plan)']].map(([v, l]) => `<option value="${v}" ${(b.provider || 'claude') === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">OpenAI and Gemini bots run on your ChatGPT or Google plan. Sign in first in Settings → Account.</span></label>
       <label class="field">Effort<select id="f-effort">${EFFORTS.map(([v, l]) => `<option value="${v}" ${b.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">Lower effort uses less of your plan.</span></label>
-      <label class="field">Model<select id="f-model"><option value="">Default</option>${b.model ? `<option value="${esc(b.model)}" selected>${esc(b.model)}</option>` : ''}</select><span class="hint" id="f-model-hint">Loading models on your plan…</span></label>
+      <label class="field">Model<span id="f-model-wrap"></span></label>
     </div>
     <div class="field">Voice<div class="voice-pick"><select id="f-voice"><option value="">Loading voices…</option></select><button type="button" class="btn small" id="f-voice-play">▶ Preview</button></div><span class="hint">Used for read aloud and voice chat.</span></div>
     <label class="toggle-row"><span class="p-icon" style="width:34px;height:34px;background:#2a3a6b">${ICON.monitor}</span>
       <span class="m-text"><b>Own computer</b><span>${S.data.computers ? 'Works on its own desktop on your computer VM, with its own browser and sign-ins.' : 'Set up the computer VM first in Server settings (see deploy/computer/README.md).'}</span></span>
       <input type="checkbox" class="switch" id="f-computer" ${b.computer ? 'checked' : ''} ${S.data.computers ? '' : 'disabled'}></label>
+    <label class="toggle-row"><span class="p-icon" style="width:34px;height:34px;background:#3a2f5b">${ICON.lock}</span>
+      <span class="m-text"><b>Run in the sandbox</b><span id="f-sandbox-hint">Checking the sandbox…</span></span>
+      <input type="checkbox" class="switch" id="f-sandbox" disabled></label>
     <details class="adv"><summary>Approval rules</summary>
       <label class="field">Ask me before (one rule per line)<textarea id="f-rules" class="code" rows="5">${esc(b.approval_rules.join('\n'))}</textarea>
         <span class="hint">Tool names with * wildcards. Bash(pattern) matches commands, e.g. Bash(git push*). Plugin tools start with mcp__.</span></label>
@@ -2023,23 +2066,31 @@ function botModal(b) {
       <button class="btn" data-close>Cancel</button>
       <button class="btn primary" id="f-save">${isNew ? 'Create bot' : 'Save'}</button>
     </div>`, { wide: true });
-  const preview = () => { $('#f-preview', el).innerHTML = avatar({ color, shape: lookShape(look) }, 84); };
+  const preview = () => { $('#f-preview', el).innerHTML = avatar({ color, shape: lookShape(look) }, 116) + '<strong>' + characters[look.body][0] + '</strong>'; };
   let tab = 'body';
   const setColor = (c) => {
     color = c;
+    $('#f-color', el).value = c;
     el.querySelectorAll('[data-color]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.color === c));
     const cu = $('.swatch.custom', el); cu.setAttribute('aria-pressed', !BOT_COLORS.includes(c)); cu.style.background = BOT_COLORS.includes(c) ? '' : c;
     preview(); drawPicks();
   };
-  // One row of choices for the selected tab; each shows the critter in the current color with that item.
   const drawPicks = () => {
     const [key, list] = LOOK_PARTS.find(([k]) => k === tab);
-    $('#f-picks', el).innerHTML = list.map((v) => `<button type="button" class="shape" data-part="${key}" data-val="${v}" aria-pressed="${look[key] === v}" title="${v}" aria-label="${key}: ${v}">
-      <svg viewBox="0 0 14 14" width="30" height="30" shape-rendering="crispEdges">${critter(color, { ...look, [key]: v })}</svg></button>`).join('');
+    const picks = $('#f-picks', el);
+    picks.dataset.category = key;
+    picks.innerHTML = list.map((v) => {
+      const preset = key === 'body' && characters[v];
+      const label = preset ? preset[0] : v === '3d' ? '3D' : v[0].toUpperCase() + v.slice(1);
+      const item = { ...look, [key]: v };
+      if (preset && autoFace) item.face = preset[2];
+      return `<button type="button" class="shape" data-part="${key}" data-val="${v}" aria-pressed="${look[key] === v}" title="${label}">
+        <svg viewBox="0 0 14 14" width="40" height="40" aria-hidden="true" shape-rendering="crispEdges">${critter(preset && autoColor ? preset[1] : color, item)}</svg><span>${label}</span></button>`;
+    }).join('');
   };
   preview();
-  // Fill the model dropdown with what your Claude plan offers; keep a saved model even if it's not listed.
-  api('/api/models').then((r) => {
+  // Claude bots pick from the models on the Claude plan; OpenAI and Gemini bots type the model name their CLI takes (empty = its default).
+  const loadClaudeModels = () => api('/api/models').then((r) => {
     const sel = $('#f-model', el), hint = $('#f-model-hint', el);
     if (!r?.ok) { hint.textContent = `Couldn’t load models (${r?.error || 'unknown error'}); Default is used.`; return; }
     const known = new Set(r.models.map((m) => m.id));
@@ -2048,18 +2099,61 @@ function botModal(b) {
     sel.value = b.model || '';
     hint.textContent = 'Models available on your Claude plan.';
   }).catch((e) => { $('#f-model-hint', el).textContent = `Couldn’t load models (${e.message}); Default is used.`; });
-  el.addEventListener('input', (e) => { if (e.target.id === 'f-color') setColor(e.target.value); });
+  const provField = (prov) => {
+    if (prov === 'claude') { $('#f-model-wrap', el).innerHTML = '<select id="f-model"><option value="">Default</option></select><span class="hint" id="f-model-hint">Loading models on your plan…</span>'; return loadClaudeModels(); }
+    // OpenAI and Gemini: the models your plan offers, as each CLI lists them (/api/providers/:id/models).
+    const same = prov === (b.provider || 'claude'); // a saved model belongs to the provider it was set for
+    const saved = same ? b.model || '' : '';
+    const plan = prov === 'openai' ? 'ChatGPT' : 'Google';
+    $('#f-model-wrap', el).innerHTML = `<select id="f-model"><option value="">Default</option>${saved ? `<option value="${esc(saved)}">${esc(saved)}</option>` : ''}</select><span class="hint" id="f-model-hint">Loading models on your ${plan} plan…</span>`;
+    $('#f-model', el).value = saved;
+    return api(`/api/providers/${prov}/models`).then((r) => {
+      const sel = $('#f-model', el), hint = $('#f-model-hint', el);
+      if (!sel || $('#f-provider', el).value !== prov) return; // switched provider while loading
+      if (!r?.ok) { hint.textContent = `Couldn’t load models (${r?.error || 'unknown error'}); Default is used.`; return; }
+      const known = new Set(r.models.map((m) => m.id));
+      sel.innerHTML = `<option value="">Default</option>${saved && !known.has(saved) ? `<option value="${esc(saved)}">${esc(saved)} (not listed)</option>` : ''}`
+        + r.models.map((m) => `<option value="${esc(m.id)}" title="${esc(m.description || '')}">${esc(m.name)}</option>`).join('');
+      sel.value = saved;
+      hint.textContent = `Models available on your ${plan} plan (${r.models.length}).`;
+    }).catch((e) => { $('#f-model-hint', el).textContent = `Couldn’t load models (${e.message}); Default is used.`; });
+  };
+  $('#f-provider', el).addEventListener('change', (e) => provField(e.target.value));
+  // The sandbox box: on = the bot only sees its own folder (sandbox.js). It edits Server settings → Bot sandbox.
+  let sbLoaded = false;
+  api('/api/sandbox').then((s) => {
+    const box = $('#f-sandbox', el), hint = $('#f-sandbox-hint', el);
+    box.checked = b.id ? s.bots.includes(b.id) : /\ball\b/.test(s.setting);
+    box.disabled = false; sbLoaded = true;
+    hint.textContent = s.works ? 'Sees only its own folder and Nimbus’s tools. Your keys, ~/.ssh, other bots and Nimbus’s data stay hidden.'
+      : 'bwrap doesn’t work on this server, so a bot set to the sandbox won’t run. See Server settings → Bot sandbox.';
+  }).catch((e) => { $('#f-sandbox-hint', el).textContent = `Couldn’t check the sandbox (${e.message}).`; });
+  provField(b.provider || 'claude');
+  el.addEventListener('input', (e) => { if (e.target.id === 'f-color') { autoColor = false; setColor(e.target.value); } });
   el.addEventListener('click', async (e) => {
     const sw = e.target.closest('[data-color]');
-    if (sw) setColor(sw.dataset.color);
+    if (sw) { autoColor = false; setColor(sw.dataset.color); }
     const tb = e.target.closest('[data-tab]');
     if (tb) { tab = tb.dataset.tab; el.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-selected', x === tb)); drawPicks(); }
     const pb = e.target.closest('[data-part]');
-    if (pb) { look[pb.dataset.part] = pb.dataset.val; preview(); drawPicks(); }
+    if (pb || e.target.closest('[data-original]')) {
+      if (!pb) {
+        autoColor = autoFace = true;
+        look.hat = look.glasses = look.extra = 'none';
+      } else {
+        look[pb.dataset.part] = pb.dataset.val;
+        if (pb.dataset.part === 'face') autoFace = false;
+      }
+      const [, tone, expression] = characters[look.body];
+      if (autoFace) look.face = expression;
+      setColor(autoColor ? tone : color);
+      if (pb) $('#f-picks [aria-pressed="true"]', el).focus({ preventScroll: true });
+    }
     if (e.target.closest('[data-random]')) {
       const any = (l) => l[Math.floor(Math.random() * l.length)];
       // Accessories are optional, so "none" comes up often enough to keep random bots readable.
       for (const [k, list] of LOOK_PARTS) look[k] = ['hat', 'glasses', 'extra'].includes(k) && Math.random() < 0.35 ? list[0] : any(list);
+      autoColor = autoFace = false;
       setColor(any(BOT_COLORS));
     }
     if (e.target.closest('[data-close]')) closeModal();
@@ -2068,7 +2162,7 @@ function botModal(b) {
     if (e.target.id === 'f-save') {
       const lines = (id) => $(id, el).value.split('\n').map((s) => s.trim()).filter(Boolean);
       const payload = { name: $('#f-name', el).value.trim(), role: $('#f-role', el).value.trim(), instructions: $('#f-instr', el).value, color, shape: lookShape(look),
-        effort: $('#f-effort', el).value, computer: $('#f-computer', el).checked, model: $('#f-model', el).value.trim(), approval_rules: lines('#f-rules'), allow_rules: lines('#f-allow') };
+        effort: $('#f-effort', el).value, provider: $('#f-provider', el).value, computer: $('#f-computer', el).checked, ...(sbLoaded ? { sandbox: $('#f-sandbox', el).checked } : {}), model: $('#f-model', el).value.trim(), approval_rules: lines('#f-rules'), allow_rules: lines('#f-allow') };
       if (!payload.name) return toast('Give the bot a name');
       try {
         const saved = isNew ? await api('/api/bots', { method: 'POST', body: payload }) : await api(`/api/bots/${b.id}`, { method: 'PATCH', body: payload });
@@ -2197,6 +2291,10 @@ async function memoryModal(b) {
 // ---------- live documents: public/docedit.js ----------
 initDocEditor();
 // ---------- events ----------
+// The Code workspace handles its own clicks before the main navigation listener.
+document.addEventListener('click', e => {
+  if (driveIsOpen() && e.target.closest('[data-code-mode], [data-cm-new], [data-code-thread], [data-code-exit]')) closeDrive();
+}, true);
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('button, [data-open]');
   if (!e.target.closest('.popover') && !t?.dataset.act?.endsWith('menu')) closePopover();
@@ -2206,6 +2304,11 @@ document.addEventListener('click', async (e) => {
   }
   if (t.closest('#modal-root')) return;
   const cur = S.current?.type === 'bot' ? bot(S.current.id) : null;
+  if (t.dataset.navBot) {
+    const target = bot(t.dataset.navBot);
+    if (target) return t.dataset.tool === 'memory' ? memoryModal(target) : routinesModal(target);
+    return;
+  }
   if (t.dataset.open) return paneOpen(t.dataset.open);
   if (t.dataset.projToggle) { const k = 'p' + t.dataset.projToggle; sideOpen[k] = !t.classList.contains('open'); saveSideOpen(); return renderSide(); }
   if (t.dataset.archToggle) { sideOpen['a' + t.dataset.archToggle] = !sideOpen['a' + t.dataset.archToggle]; saveSideOpen(); return renderSide(); }
@@ -2217,6 +2320,7 @@ document.addEventListener('click', async (e) => {
   }
   if (t.dataset.projThread) {
     e.stopPropagation(); const p = projectOf(Number(t.dataset.projThread)); if (!p) return;
+    if (p.owner_bot_id != null) return newThread(p.owner_bot_id, p.id);
     if (p.members.length === 1) return newThread(p.members[0], p.id);
     menuProject = p;
     return popover(t, p.members.filter((id) => bot(id)).map((id) => ['ptb:' + id, `With ${esc(bot(id).name)}`, avatar(bot(id), 18)]));
@@ -2278,10 +2382,31 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.stop) { e.preventDefault(); return api(`/api/runs/${t.dataset.stop}/stop`, { method: 'POST' }); }
   if (t.dataset.unattach) { attachments = attachments.filter((a) => a.key !== t.dataset.unattach); return drawAttachments(); }
   const act = t.dataset.act;
+  if (act === 'nav-chats' || act === 'nav-back') {
+    if (innerWidth > 760 && document.body.classList.contains('side-slim')) toggleSlim(false);
+    chatsOnly = act === 'nav-chats';
+    renderSide();
+    $('#side .side-list').scrollTop = 0;
+    $('#side [data-act="' + (chatsOnly ? 'nav-back' : 'nav-chats') + '"]').focus({ preventScroll:true });
+    return;
+  }
+  if (['nav-projects', 'nav-automations', 'nav-memory'].includes(act)) {
+    const id = act.slice(4);
+    const slim = innerWidth > 760 && document.body.classList.contains('side-slim');
+    if (slim) toggleSlim(false);
+    sideOpen.section = !slim && sideOpen.section === id ? null : id;
+    saveSideOpen();
+    renderSide();
+    const focus = $('#side [data-act="' + act + '"]');
+    focus.focus({ preventScroll: true });
+    focus.scrollIntoView({ block: 'nearest' });
+    return;
+  }
   if (act) closePopover();
   if (act?.startsWith('home-pick:')) { localStorage.homeBot = act.slice(10); const hbIn = $('#home-bot'); if (hbIn) { hbIn.value = act.slice(10); renderMain(); $('#home-q')?.focus(); } return; }
   switch (act) {
     case 'side-slim': return toggleSlim();
+    case 'dashboard': return dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal });
     case 'home-bots': e.stopPropagation(); return popover(t, S.data.bots.map((b) => ['home-pick:' + b.id, esc(b.name), avatar(b, 20)]));
     case 'new-menu': e.stopPropagation(); return popover(t, [...(cur ? [['new-thread', `New thread with ${esc(cur.name)}`, TI.chat]] : []), ['new-bot', 'New bot', ICON.plus], ['new-room', 'New group chat', ICON.compose], ['new-side-group', 'New sidebar group', ICON.folder], ['new-shared-project', 'New shared project', ICON.folder], ['new-code-project', 'New Nimbus Code project', CODE_ICON], ['market', 'Browse Connectors', ICON.grid]]);
     case 'more-menu': {
@@ -2296,6 +2421,7 @@ document.addEventListener('click', async (e) => {
         ...(innerWidth <= 760 ? [['files', 'Files in this chat', ICON.folder], ['info', 'Chat details', ICON.sidebar]] : [])]);
     }
     case 'later': return laterModal(threadKey(), $('#msg')?.value || '');
+    case 'home-tasks': return dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal, initial: 'Shared tasks' });
     case 'home': $('#side').classList.remove('open'); return openHome();
     case 'palette': return openPalette();
     case 'mark-all-read': SIDE_ITEMS.forEach((it) => it.last && markSeen(it.key, it.last.at)); renderSide(); return toast('All chats marked read', { type: 'ok' });
@@ -2303,17 +2429,17 @@ document.addEventListener('click', async (e) => {
     case 'pro-usage': return usagePage();
     case 'pro-status': return statusPage();
     case 'pro-new': return whatsNew();
+    case 'about-you': return youPage();
     case 'pro-tour': closeModal(); return setTimeout(() => tour(), 200);
     case 'pro-search': $('#side').classList.remove('open'); return searchPage();
     case 'home-ask': return homeAsk();
     case 'claude': return openSettings('claude'); // one settings place: opens as a section of Settings
-    case 'docs': return docsModal();
-    case 'office': return officePage();
+    case 'docs': $('#side').classList.remove('open'); return openHome('documents');
     case 'plan-toggle': S.planFirst = !S.planFirst; t.classList.toggle('on', S.planFirst); t.setAttribute('aria-pressed', S.planFirst); return toast(S.planFirst ? 'Plan first: the bot plans, you approve once, then it runs' : 'Plan first off', { ms: 2500 });
     case 'artifacts': return openArtifacts();
     case 'files': return openDrive({ view: 'chats', chat: threadKey() });
     case 'drive': $('#side').classList.remove('open'); return openDrive({ view: 'files' });
-    case 'user-menu': e.stopPropagation(); return popover(t, [['pro-settings', 'Settings', ICON.gear], ['pro-search', 'Search messages', ICON.globe], ['pro-new', `What’s new${document.body.classList.contains('has-new') ? ' •' : ''}`, ICON.book], ...(window.NimbusApp ? [['app-update', 'App: check for updates', ICON.download], ['app-server', 'App: server address', ICON.gear]] : []), ['logout', 'Log out', ICON.close]]);
+    case 'user-menu': e.stopPropagation(); return popover(t, [['pro-settings', 'Settings', ICON.gear], ['about-you', 'What Nimbus knows about you', ICON.book], ['pro-search', 'Search messages', ICON.globe], ['pro-new', `What’s new${document.body.classList.contains('has-new') ? ' •' : ''}`, ICON.book], ...(window.NimbusApp ? [['app-update', 'App: check for updates', ICON.download], ['app-server', 'App: server address', ICON.gear]] : []), ['logout', 'Log out', ICON.close]]);
     case 'new-bot': return botModal();
     case 'edit-bot': return botModal(cur);
     case 'new-room': return roomModal();
@@ -2330,9 +2456,9 @@ document.addEventListener('click', async (e) => {
     case 'dictate': return toggleDictation(t);
     case 'voice-mode': return voiceMode();
     case 'camera': return cameraModal();
-    case 'voice': { const b = bot(S.current?.id); return b && startVoice({ api, thread: threadKey(), botName: b.name, avatarHtml: avatar(b, 28), character: { svg: critter(b.color, outfit(b)), color: b.color, ...outfit(b) }, toast }); }
+    case 'voice': { const b = bot(S.current?.id); return b && startVoice({ api, thread: threadKey(), botName: b.name, avatarHtml: avatar(b, 28), character: { color: b.color, ...outfit(b) }, toast }); }
     case 'mfa': return openSettings('mfa'); // one settings place: opens as a section of Settings
-    case 'server': return openSettings('server'); // one settings place: opens as a section of Settings
+    case 'server': return openSettings('chats'); // the old Server settings page is now several Settings panes
     case 'log': return openSettings('log'); // one settings place: opens as a section of Settings
     case 'app-server': return window.NimbusApp?.changeServer();
     case 'app-update': return window.NimbusApp?.checkUpdate ? window.NimbusApp.checkUpdate() : toast('This version of the app can’t update itself yet: download it once from /nimbus.apk');
@@ -2365,6 +2491,29 @@ document.addEventListener('click', async (e) => {
     case 'new-code-project': return codeProjectModal();
     case 'code-pane': return toggleCodePane();
     case 'side-recent': S.data.sideOrder = null; renderSide(); return api('/api/side-order', { method: 'PUT', body: { order: null } });
+    case 'model-menu': {
+      e.stopPropagation(); closePopover();
+      const r = t.getBoundingClientRect(), el = document.createElement('div');
+      el.className = 'popover effort-pop model-pop';
+      el.innerHTML = '<div class="pop-hint">Loading models…</div>';
+      document.body.append(el);
+      const place = () => placePop(el, r);
+      place();
+      const models = await loadModels();
+      if (!el.isConnected) return;
+      if (!models) { el.innerHTML = '<div class="pop-hint">Couldn’t load models. Default is used.</div>'; return; }
+      el.innerHTML = [['', 'Default'], ...models.map((m) => [m.id, m.name])].map(([v, l]) => `<button data-model="${esc(v)}" aria-pressed="${(cur.model || '') === v}">${(cur.model || '') === v ? ICON.check : '<i></i>'}<span>${esc(l)}</span></button>`).join('')
+        + '<div class="pop-hint">Models available on your Claude plan.</div>';
+      place();
+      el.addEventListener('click', async (ev) => {
+        const o = ev.target.closest('[data-model]'); if (!o) return;
+        closePopover(); buzz(8);
+        await api(`/api/bots/${cur.id}`, { method: 'PATCH', body: { model: o.dataset.model } });
+        await refreshState(); renderMain();
+        toast(`${cur.name} now uses ${o.textContent.trim()}`);
+      });
+      return;
+    }
     case 'effort-menu': {
       e.stopPropagation(); closePopover();
       const r = t.getBoundingClientRect(), el = document.createElement('div');
@@ -2372,8 +2521,7 @@ document.addEventListener('click', async (e) => {
       el.innerHTML = EFFORTS.map(([v, l]) => `<button data-effort="${v}" aria-pressed="${cur.effort === v}">${cur.effort === v ? ICON.check : '<i></i>'}<span>${l}</span></button>`).join('')
         + '<div class="pop-hint">Lower effort uses less of your plan.</div>';
       document.body.append(el);
-      el.style.top = r.bottom + 6 + 'px';
-      el.style.left = Math.max(8, Math.min(r.right - el.offsetWidth, innerWidth - el.offsetWidth - 8)) + 'px';
+      placePop(el, r);
       el.addEventListener('click', async (ev) => {
         const o = ev.target.closest('[data-effort]'); if (!o) return;
         closePopover(); buzz(8);
@@ -2386,7 +2534,7 @@ document.addEventListener('click', async (e) => {
     case 'menu': e.stopPropagation(); if (innerWidth > 760) return setSideCollapsed(false); return $('#side').classList.toggle('open');
     case 'side-collapse': return setSideCollapsed(true);
     case 'shortcuts': return EMBED ? paneCmd('shortcuts') : shortcutsModal();
-    case 'panel': e.stopPropagation(); $('#side').classList.remove('open'); closeInfo(); return $('#aside').classList.toggle('open');
+    case 'panel': closeDrive(); e.stopPropagation(); $('#side').classList.remove('open'); closeInfo(); return $('#aside').classList.toggle('open');
     case 'browser': return BR.bot === S.current.id ? closeDoc() : openBrowser(S.current.id);
     case 'widgets': closeDoc(); closeInfo(); $('#aside').classList.remove('open'); return openWidgets(S.current.id);
     case 'info': e.stopPropagation(); return infoBot === cur?.id && $('#info').classList.contains('open') ? closeInfo() : cur && openInfo(cur);
@@ -2406,7 +2554,11 @@ document.addEventListener('change', async (e) => {
   toast(`${cur.name} will use ${e.target.selectedOptions[0].text.toLowerCase()} effort from the next task`);
 });
 document.addEventListener('toggle', (e) => {
-  if (e.target.matches?.('details.trace')) { const id = Number(e.target.closest('[data-mid]').dataset.mid); e.target.open ? openTraces.add(id) : openTraces.delete(id); }
+  if (e.target.matches?.('details.trace')) {
+    const id = Number(e.target.closest('[data-mid]').dataset.mid); e.target.open ? openTraces.add(id) : openTraces.delete(id);
+    const lazy = e.target.open && e.target.querySelector(':scope > .steps[data-lazy]'), m = lazy && S.messages.find((x) => x.id === id);
+    if (m) { lazy.innerHTML = traceSteps(m); lazy.removeAttribute('data-lazy'); }
+  }
 }, true);
 document.addEventListener('input', (e) => {
   if (e.target.id === 'msg') { autosize(e.target); slashHint(e.target.value); mentionHint(e.target); }
@@ -2494,7 +2646,8 @@ document.addEventListener('drop', (e) => {
 window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
   if (/^(bot|room|t):\d+$/.test(h) && h !== threadKey()) openThread(h);
-  else if (h === 'home' && !S.home) openHome();
+  else if (h === 'home' && S.home !== true) openHome();
+  else if (h === 'documents' && !EMBED) openHome(h);
   else if (h === 'files') openDrive();
 });
 
@@ -2718,10 +2871,11 @@ applyTheme();
   const first = Object.entries(S.data.last).sort((a, b) => b[1].at - a[1].at)[0]?.[0];
   if (/^(bot|room|t):\d+$/.test(hash)) openThread(hash);
   else if (hash === 'files' && !EMBED) { openHome(); openDrive({ view: 'files' }); }
+  else if (!EMBED && hash === 'documents') openHome(hash);
   else if (!EMBED && (hash === 'home' || !hash)) openHome();
   else if (hash === 'code' && !EMBED) newCodeThread();
   else if (EMBED) renderMain();
-  else if (/^doc:d_[0-9a-f]+$/.test(hash)) { if (first || S.data.bots[0]) await openThread(first || 'bot:' + S.data.bots[0].id); openDoc(hash.slice(4)); }
+  else if (/^doc:d_[0-9a-f]+$/.test(hash)) { openHome('documents'); openDoc(hash.slice(4)); }
   else if (matchMedia('(min-width: 761px)').matches && (first || S.data.bots[0])) openThread(first || 'bot:' + S.data.bots[0].id);
   else renderMain();
   connect();
@@ -2931,6 +3085,7 @@ function paneRemove(id) {
 }
 // Clicking a chat in the sidebar opens it in the focused pane.
 function paneOpen(key) {
+  closeDrive();
   if (EMBED || PN.focus === 'main' || !findLeaf(PN.focus)) return openThread(key);
   const l = findLeaf(PN.focus); l.key = key;
   const f = document.querySelector(`.pane-frame[data-pane="${l.id}"] iframe`);
@@ -3111,14 +3266,18 @@ function isUnread(it) {
   if (!(it.key in SEEN)) { SEEN[it.key] = it.last.at; return false; } // first visit on this device: nothing is "new"
   return it.last.at > SEEN[it.key];
 }
-const homeCount = () => (S.data?.approvals.length || 0) + SIDE_ITEMS.filter(isUnread).length;
+
 
 // ---------- Home ----------
-function openHome() {
+function openHome(page = 'home') {
+  chatsOnly = false;
+  closeDrive();
+  const section = page === 'documents' || page === 'documents' ? page : 'home';
   const prev = threadKey(); if (prev) sessionDraft.set(prev, $('#msg')?.value || '');
   if (BR.bot) closeDoc();
-  S.current = null; S.home = true; S.messages = []; CM.draft = null; setCodeMode(false);
-  history.replaceState(null, '', '#home');
+  if ($('#home-q')) S.homeDraft = $('#home-q').value;
+  S.current = null; S.home = section === 'home' ? true : section; S.messages = []; CM.draft = null; setCodeMode(false);
+  history.replaceState(null, '', '#' + section);
   if (!EMBED) paneMainKey?.('home');
   renderSide(); renderMain();
 }
@@ -3132,37 +3291,38 @@ function renderHome() {
   const card = (title, body, extra = '') => `<section class="home-card ${extra}"><h3>${title}</h3>${body}</section>`;
   const row = (key, av, top, sub, right = '') => `<button class="home-row" data-open="${esc(key)}">${av}<span class="hr-meta"><b>${top}</b><small>${sub}</small></span>${right}</button>`;
   const recent = SIDE_ITEMS.filter((it) => it.last).slice(0, 6);
-  // Empty cards fold into one line, so failures get the first screen.
-  const quiet = !working.length && !unread.length && !ranToday.length;
   const hb = bot(Number(localStorage.homeBot)) || d.bots[0];
   return `<header class="head"><button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button><b class="home-title">Home</b>
-      <div class="actions" style="margin-left:auto"><button class="btn small" data-act="palette" title="Jump anywhere">${ICON.search}<span>Jump to…</span><kbd>Ctrl K</kbd></button></div></header>
-    <div class="thread home"><div class="home-inner">
-      <h1 class="home-hi">${greeting()}${first ? ', ' + esc(first) : ''}.</h1>
-      <p class="home-sub">${working.length ? `${working.length} bot${working.length === 1 ? ' is' : 's are'} working` : 'All your bots are idle'}${d.approvals.length ? ` · <b>${d.approvals.length} waiting for you</b>` : ''}${unread.length ? ` · ${unread.length} unread` : ''}.</p>
-      <div class="bot-strip" role="list" aria-label="Your bots">${d.bots.map((b) => `<button role="listitem" class="bs-bot ${b.status.state}" data-open="bot:${b.id}" title="${esc(b.name)}: ${esc(b.status.state === 'idle' ? 'idle' : b.status.label || b.status.state)}">${avatar(b, 34)}<span>${esc(b.name.replace(/ (Manager|Assistant)$/, ''))}</span></button>`).join('')}</div>
-      <form class="home-ask" id="home-ask" autocomplete="off">
+      <div class="actions" style="margin-left:auto"><button class="btn small" data-act="dashboard">Dashboard</button><button class="btn small" data-act="palette" title="Jump anywhere">${ICON.search}<span>Jump to…</span><kbd>Ctrl K</kbd></button></div></header>
+    <div class="thread home"><div class="home-inner team-home">
+      <div class="home-welcome"><h1 class="home-hi">${greeting()}${first ? ', ' + esc(first) : ''}.</h1>
+      <p class="home-sub">${working.length ? `${working.length} bot${working.length === 1 ? ' is' : 's are'} working` : d.bots.length ? 'Your team is ready' : 'Create your first bot to get started'}${d.approvals.length ? ` · <b>${d.approvals.length} waiting for you</b>` : ''}${unread.length ? ` · ${unread.length} unread` : ''}.</p>
+      ${hb ? `<form class="home-ask" id="home-ask" autocomplete="off">
         <input type="hidden" id="home-bot" value="${hb ? hb.id : ''}">
         <button type="button" class="home-pickbot" data-act="home-bots" aria-label="Choose a bot">${hb ? avatar(hb, 24) + `<span>${esc(hb.name)}</span>` : 'Bot'} ${ICON.chevron}</button>
-        <input id="home-q" placeholder="Ask ${hb ? esc(hb.name) : 'a bot'} something…" aria-label="Message">
+        <input id="home-q" value="${esc(S.homeDraft || '')}" placeholder="Ask ${hb ? esc(hb.name) : 'a bot'}…" aria-label="Message">
         <button class="btn primary" data-act="home-ask" type="submit">Send</button>
-      </form>
+      </form>` : '<button class="btn primary" data-act="new-bot">Create a bot</button>'}
+      </div>
+      <div class="bot-strip" role="list" aria-label="Your bots">${d.bots.map((b) => `<button role="listitem" class="bs-bot ${b.status.state}" data-open="bot:${b.id}" title="${esc(b.name)}: ${esc(b.status.state === 'idle' ? 'idle' : b.status.label || b.status.state)}">${avatar(b, 34)}<span>${esc(b.name.replace(/ (Manager|Assistant)$/, ''))}</span></button>`).join('')}</div>
+      <div id="home-outage"></div>
       <div class="home-grid">
-        ${d.approvals.length ? card(`${ICON.lock} Needs you`, d.approvals.map((a) => row(a.thread, avatar(bot(a.bot_id), 30), esc(bot(a.bot_id)?.name || 'Bot'), esc(describeTool(a.tool, a.input)), `<span class="muted">${timeAgo(a.created_at)}</span>`)).join(''), 'urgent') : ''}
-        ${quiet ? `<p class="home-quiet wide">${cloudArt('sleep')}<span>All quiet: no one working, nothing unread, no routines yet today${d.upNext.length ? ` · next: ${whenNext(d.upNext[0].next)} · ${esc(bot(d.upNext[0].bot_id)?.name || '')}` : ''}.</span></p>` : ''}
-        <section class="home-card wide" id="home-digest"><h3>Since yesterday</h3>${SKEL}</section>
+        ${d.approvals.length ? card(`${ICON.lock} Needs you`, d.approvals.map((a) => row(a.thread, avatar(bot(a.bot_id), 30), esc(bot(a.bot_id)?.name || 'Bot'), esc(describeTool(a.tool, a.input)), `<span class="muted">${timeAgo(a.created_at)}</span>`)).join(''), 'urgent wide') : ''}
         ${working.length ? card('Working now', working.map((b) => row('bot:' + b.id, avatar(b, 30), esc(b.name), esc(b.status.label || 'Working…'), '<span class="dot working"></span>')).join('')) : ''}
         ${unread.length ? card('Unread', unread.map((it) => row(it.key, it.av, esc(it.name), esc(it.last.text), `<span class="muted">${stamp(it.last.at)}</span>`)).join('')) : ''}
-        ${quiet ? '' : card('Routines today', (ranToday.length ? ranToday.map((r) => row('bot:' + r.bot_id, avatar(bot(r.bot_id), 30), esc(bot(r.bot_id)?.name || 'Bot'), esc(r.prompt.slice(0, 80)), `<span class="muted">ran ${clock(r.last_run)}</span>`)).join('') : '<div class="muted">Nothing has run yet today.</div>')
+        <section class="home-card" id="home-goals"><h3>Shared objectives</h3>${SKEL}</section>
+        <section class="home-card" id="home-digest"><h3>Last 24 hours</h3>${SKEL}</section>
+        ${card('Routines', (ranToday.length ? ranToday.map((r) => row('bot:' + r.bot_id, avatar(bot(r.bot_id), 30), esc(bot(r.bot_id)?.name || 'Bot'), esc(r.prompt.slice(0, 80)), `<span class="muted">ran ${clock(r.last_run)}</span>`)).join('') : '<div class="muted">Nothing has run yet today.</div>')
           + (d.upNext.length ? `<div class="home-next">Next: ${d.upNext.slice(0, 3).map((r) => `<span>${whenNext(r.next)} · ${esc(bot(r.bot_id)?.name || '')}</span>`).join('')}</div>` : ''))}
-        ${card('Today', recent.map((it) => row(it.key, it.av, esc(it.name), esc((it.last.author === 'user' ? 'You: ' : '') + it.last.text), `<span class="muted">${stamp(it.last.at)}</span>`)).join('') || `<div class="empty-art">${cloudArt('calm')}<b>No chats yet</b><span>Ask a bot something above to get started.</span></div>`, 'wide timeline')}
+        <section class="home-card" id="home-learn"><h3>Learning this week</h3>${SKEL}</section>
+        ${card('Recent conversations', recent.map((it) => row(it.key, it.av, esc(it.name), esc((it.last.author === 'user' ? 'You: ' : '') + it.last.text), `<span class="muted">${stamp(it.last.at)}</span>`)).join('') || `<div class="empty-art">${cloudArt('calm')}<b>No chats yet</b><span>Ask a bot something above to get started.</span></div>`, 'wide timeline')}
       </div>
     </div></div>`;
 }
 async function homeAsk() {
   const id = Number($('#home-bot')?.value), text = $('#home-q')?.value.trim();
   if (!id || !text) return $('#home-q')?.focus();
-  try { await api(`/api/threads/${encodeURIComponent('bot:' + id)}/messages`, { method: 'POST', body: { text } }); openThread('bot:' + id); }
+  try { await api(`/api/threads/${encodeURIComponent('bot:' + id)}/messages`, { method: 'POST', body: { text } }); S.homeDraft = ''; openThread('bot:' + id); }
   catch (e) { toast(e.message, { type: 'bad', action: 'Retry', onAction: homeAsk, ms: 10000 }); }
 }
 document.addEventListener('submit', (e) => { if (e.target.id === 'home-ask') { e.preventDefault(); homeAsk(); } });
@@ -3190,8 +3350,8 @@ function paletteItems() {
   const cur = bot(S.current?.id);
   if (cur && S.current?.type === 'bot') out.push(['new-thread', `New thread with ${cur.name}`, 'Action', ICON.compose], ['routines', `${cur.name}’s routines`, 'Action', ICON.clock],
     ['memory', `${cur.name}’s memory`, 'Action', ICON.book], ['plugins', `${cur.name}’s plugins`, 'Action', ICON.plug], ['edit-bot', `${cur.name} settings`, 'Action', ICON.gear], ['voice', `Voice chat with ${cur.name}`, 'Action', ICON.voice]);
-  out.push(['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave], ['set:ipmap', 'IP map', 'Open', ICON.globe], ['set:logs', 'Search logs', 'Open', ICON.search], ['set:journal', 'Change journal', 'Open', ICON.clock],
-    ['appearance', 'Appearance and themes', 'Settings', ICON.gear], ['server', 'Server settings', 'Settings', ICON.monitor], ['log', 'Activity log', 'Open', ICON.clock],
+  out.push(['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave],
+    ['appearance', 'Appearance and themes', 'Settings', ICON.gear],  ['log', 'Activity log', 'Open', ICON.clock],
     ['market', 'Connectors', 'Open', ICON.grid], ['cc-plugins', 'Plugins & skills', 'Open', ICON.plug], ['shortcuts', 'Keyboard shortcuts', 'Help', ICON.keyboard], ['panel', 'Approvals and activity', 'Open', ICON.bell], ['side-slim', document.body.classList.contains('side-slim') ? 'Full sidebar' : 'Slim sidebar (icons only)', 'Action', ICON.sidebar]);
   return out;
 }
@@ -3225,7 +3385,7 @@ function openPalette() {
   const q = $('#pal-q');
   q.addEventListener('input', async () => {
     const v = q.value.trim().toLowerCase(), words = v.split(/\s+/).filter(Boolean);
-    // Fuzzy: every word matches as a substring, or its letters in order (e.g. "nmgr" -> Nimbus Manager).
+    // Fuzzy: every word matches as a substring, or its letters in order (e.g. "tmt" -> Team Tasks).
     const fz = (l, w) => { if (l.includes(w)) return 2; let j = 0; for (const ch of l) if (ch === w[j]) j++; return j === w.length ? 1 : 0; };
     shown = !v ? items : base.map((it) => [it, it[1].toLowerCase()]).map(([it, l]) => [it, words.reduce((sc, w) => sc && fz(l, w) ? sc + fz(l, w) : 0, 1) + (l.startsWith(words[0]) ? 3 : 0)])
       .filter(([, sc]) => sc > 0).sort((a, b) => b[1] - a[1]).map(([it]) => it);
@@ -3264,33 +3424,43 @@ new MutationObserver(() => applyAsideFilter()).observe(document.getElementById('
 
 // ---------- Settings: one window, every setting in it ----------
 const SET_NAV = [
-  ['General', [['language', 'Language', ICON.globe, () => languageModal()], ['notify', 'Notifications', ICON.bell, () => notifyPane()], ['shortcuts', 'Keyboard shortcuts', ICON.keyboard, () => shortcutsModal()]]],
-  ['Look', [['appearance', 'Appearance', ICON.gear, () => appearanceModal()]]],
-  ['Account', [['claude', 'Claude account', ICON.plug, () => claudeModal()], ['mfa', 'Two-factor sign-in', ICON.lock, () => mfaModal()]]],
-  ['Server', [['server', 'Server settings', ICON.monitor, () => serverModal()], ['status', 'System status', ICON.monitor, () => statusPage()], ['usage', 'Usage history', ICON.clock, () => usagePage()], ['log', 'Activity log', ICON.clock, () => activityLogModal()]]],
-  ['Tools', [['journal', 'Change journal', ICON.clock, () => journalPage()]]],
-  ['AI tools', [['autoapprove', 'Auto-approve', ICON.check, () => autoApprovePage()], ['dream', 'Self-review', ICON.book, () => dreamPage()], ['skills', 'Skills', ICON.box, () => skillsPage()], ['connectors', 'Custom connectors', ICON.plug, () => connectorsPage()]]],
-  ['Automation', [['routing', 'Model routing', ICON.plug, () => routingPage()], ['playbooks', 'Playbooks', ICON.check, () => playbooksPage()], ['handoffs', 'Hand-offs', ICON.plug, () => chainsPage()], ['facts', 'Team memory', ICON.book, () => factsPage()], ['budgets', 'Budgets', ICON.clock, () => budgetsPage()]]],
-  ['Help', [['new', 'What’s new', ICON.book, () => whatsNew()], ['docs', 'Documents', ICON.book, () => docsModal()], ['tour', 'Take the tour', ICON.home, () => { closeModal(true); setTimeout(() => tour(), 200); }]]],
+  ['Personal', [['language', 'Language', ICON.globe, () => languageModal()], ['notify', 'Notifications', ICON.bell, () => notifyPane()], ['shortcuts', 'Keyboard shortcuts', ICON.keyboard, () => shortcutsModal()], ['appearance', 'Appearance', ICON.gear, () => appearanceModal()]]],
+  ['Accounts', [['claude', 'Claude account', ICON.plug, () => claudeModal()], ['localmodel', 'Local model host', ICON.monitor, () => localModelModal()], ['openai', 'ChatGPT plan', ICON.plug, () => providerModal('openai')], ['gemini', 'Google plan (Gemini)', ICON.plug, () => providerModal('gemini')], ['mfa', 'Two-factor sign-in', ICON.lock, () => mfaModal()]]],
+  ['Bots', [['chats', 'Chats and limits', ICON.clock, () => serverModal('chats')], ['computers', 'Bot computers', ICON.monitor, () => serverModal('computers')], ['pc', 'Your PC', ICON.monitor, () => serverModal('pc')], ['autoapprove', 'Auto-approve', ICON.check, () => autoApprovePage()], ['dream', 'Self-review', ICON.book, () => dreamPage()], ['skills', 'Skills', ICON.box, () => skillsPage()], ['you', 'About you', ICON.book, () => youPage()], ['connectors', 'Custom connectors', ICON.plug, () => connectorsPage()]]],
+  ['Automation', [['watchdog', 'Watchdog', ICON.monitor, () => watchdogPage()], ['routing', 'Model routing', ICON.plug, () => routingPage()], ['journal', 'Change journal', ICON.clock, () => journalPage()], ['playbooks', 'Playbooks', ICON.check, () => playbooksPage()], ['handoffs', 'Hand-offs', ICON.plug, () => chainsPage()], ['facts', 'Team memory', ICON.book, () => factsPage()], ['budgets', 'Budgets', ICON.clock, () => budgetsPage()]]],
+  ['Server', [['memory', 'Memory and compaction', ICON.book, () => serverModal('memory')], ['security', 'Trusted bots and sandbox', ICON.lock, () => serverModal('security')], ['nbackup', 'Nimbus backup', ICON.box, () => serverModal('nbackup')], ['status', 'System status', ICON.monitor, () => statusPage()], ['usage', 'Usage history', ICON.clock, () => usagePage()], ['log', 'Activity log', ICON.clock, () => activityLogModal()]]],
+  ['Help', [['new', 'What’s new', ICON.book, () => whatsNew()], ['docs', 'Documents', ICON.book, () => { closeModal(true); openHome('documents'); }], ['tour', 'Take the tour', ICON.home, () => { closeModal(true); setTimeout(() => tour(), 200); }]]],
 ];
 function notifyPane() {
   const st = !('Notification' in window) ? 'This browser doesn’t support notifications.' : !window.isSecureContext ? 'Notifications need HTTPS (see the README).' : Notification.permission === 'granted' ? 'On: you get a notification when a bot needs approval.' : Notification.permission === 'denied' ? 'Blocked in this browser’s site settings.' : 'Off on this device.';
   const el = modal(`<h3>${ICON.bell} Notifications</h3><p class="muted">${st}</p>${'Notification' in window && window.isSecureContext && Notification.permission === 'default' ? '<div class="row"><button class="btn primary" id="np-on">Turn on</button></div>' : ''}`);
   el.querySelector('#np-on')?.addEventListener('click', () => Notification.requestPermission().then(() => notifyPane()));
 }
-function openSettings(key = localStorage.setKey || 'appearance', render = null) {
+function openSettings(key = (localStorage.setKey) || 'appearance', render = null) {
   closeModal(true);
   setTimeout(() => {
     const el = modal(`<div class="set-wrap"><nav class="set-nav" aria-label="Settings"><div class="set-title"><b>Settings</b><button class="icon-btn" data-set-close aria-label="Close">${ICON.close}</button></div>
-      ${SET_NAV.map(([g, items]) => `<small>${g}</small>${items.map(([k, l, ic]) => `<button data-set="${k}">${ic}<span>${l}</span></button>`).join('')}`).join('')}
+      <input class="set-find" id="set-find" type="search" placeholder="Find a setting" aria-label="Find a setting">
+      ${SET_NAV.map(([g, items]) => `<div class="set-group"><small>${g}</small>${items.map(([k, l, ic]) => `<button data-set="${k}">${ic}<span>${l}</span></button>`).join('')}</div>`).join('')}
       <button class="set-out" data-set-logout>${ICON.close}<span>Log out</span></button></nav><div class="set-body" id="set-body"></div></div>`, { wide: true, cls: 'set-modal' });
     const go = (k, fn = null) => {
-      const item = SET_NAV.flatMap(([, i]) => i).find((i) => i[0] === k) || SET_NAV[1][1][0];
-      if (item[0] !== 'office') localStorage.setKey = item[0];
+      const item = SET_NAV.flatMap(([, i]) => i).find((i) => i[0] === k) || SET_NAV[0][1][0];
+      if (!['hmap', 'office', 'docs'].includes(item[0])) localStorage.setKey = item[0];
       el.querySelectorAll('[data-set]').forEach((b) => b.classList.toggle('on', b.dataset.set === item[0]));
       MODAL_HOST = el.querySelector('#set-body'); MODAL_HOST.innerHTML = SKEL;
       (fn || item[3])();
     };
+    // Find: hides items and groups that don't match; Enter opens the first match.
+    const find = el.querySelector('#set-find');
+    find.addEventListener('input', () => {
+      const q = find.value.trim().toLowerCase();
+      el.querySelectorAll('.set-group').forEach((g) => {
+        let any = false;
+        g.querySelectorAll('[data-set]').forEach((btn) => { const hit = !q || btn.textContent.toLowerCase().includes(q); btn.hidden = !hit; any = any || hit; });
+        g.hidden = !any;
+      });
+    });
+    find.addEventListener('keydown', (e) => { if (e.key !== 'Enter') return; const first = el.querySelector('[data-set]:not([hidden])'); if (first) go(first.dataset.set); });
     el.addEventListener('click', async (e) => {
       const b = e.target.closest('[data-set]'); if (b) return go(b.dataset.set);
       if (e.target.closest('[data-set-close]')) return closeModal(true);

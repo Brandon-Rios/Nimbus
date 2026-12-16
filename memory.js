@@ -16,7 +16,7 @@ export function promoteMemory(dir, { cap = 40, minDays = 7, now = Date.now() } =
   const lines = fs.readFileSync(mem, 'utf8').split('\n');
   // When each line was first seen here. Lines seen for the first time count as added now.
   const first = {};
-  for (const l of lines) if (isItem(l)) first[key(l)] = seen[key(l)] ?? now;
+  for (const l of lines) if (isItem(l)) first[key(l)] = Number.isFinite(seen?.[key(l)]) ? seen[key(l)] : now;
   const items = lines.map((l, i) => ({ l, i })).filter((x) => isItem(x.l));
   const over = items.length - cap;
   let moved = 0;
@@ -30,7 +30,10 @@ export function promoteMemory(dir, { cap = 40, minDays = 7, now = Date.now() } =
       const drop = new Set(candidates.map((c) => c.i));
       if (!fs.existsSync(long)) fs.writeFileSync(long, '# Long-term memory\n\nOlder lessons. Not loaded every run: search it when you need something (grep).\n');
       const day = new Date(now).toISOString().slice(0, 10);
-      fs.appendFileSync(long, `\n## Moved ${day}\n${candidates.map((c) => c.l.trim()).join('\n')}\n`);
+      // A lesson can return to short-term memory or a sweep can be retried after an interruption.
+      const archived = new Set(fs.readFileSync(long, 'utf8').split('\n').filter(isItem).map(key));
+      const fresh = [...new Set(candidates.map(c => key(c.l)))].filter(line => !archived.has(line));
+      if (fresh.length) fs.appendFileSync(long, `\n## Moved ${day}\n${fresh.join('\n')}\n`);
       fs.writeFileSync(mem, lines.filter((_, i) => !drop.has(i)).join('\n'));
       moved = candidates.length;
     }

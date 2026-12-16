@@ -104,7 +104,8 @@ export async function setupThread(threadId, ownBranch) {
   const base = (await tryGit(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim() || 'main';
   if (!ownBranch) { q('UPDATE threads SET base=? WHERE id=?').run(base, threadId); return; }
   const branch = `nimbus/${slug(t.title) || 'task'}-${threadId}`;
-  const dir = path.join(BRANCHES, p.repo, branch.replace('/', '-'));
+  const dir = path.join(BRANCHES, p.repo, branch.replace(/\//g, '-'));
+  if (!dir.startsWith(BRANCHES + path.sep)) throw new Error('Bad branch name');
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   if (!(await tryGit(repo, ['rev-parse', '--verify', 'HEAD'])).trim()) await initRepo(repo);
   await git(repo, ['worktree', 'add', '-b', branch, dir, base]);
@@ -396,10 +397,13 @@ export async function push(key) {
   const c = threadCode(key); if (!c) throw Object.assign(new Error('Not a code thread'), { status: 404 });
   if (!(await tryGit(c.cwd, ['remote'])).trim()) throw Object.assign(new Error('This repo has no remote to push to'), { status: 400 });
   const branch = (await git(c.cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+  // Uncommitted work is committed first, so Push never sends a branch without the changes you see.
+  let committed = null;
+  if ((await git(c.cwd, ['status', '--porcelain'])).trim()) committed = (await commit(key, '')).message;
   try { await git(c.cwd, ['push', '-u', 'origin', branch], { timeout: 180_000 }); }
-  catch (e) { throw Object.assign(new Error(`Push failed: ${redact(e.message)}. If it needs a login, ask Github Manager to push it.`), { status: 400 }); }
+  catch (e) { throw Object.assign(new Error(`Push failed: ${redact(e.message)}. If it needs a login, set up git credentials on the server.`), { status: 400 }); }
   changedNow(key);
-  return { ok: true, branch };
+  return { ok: true, branch, committed };
 }
 
 // ---------- tests ----------
@@ -666,4 +670,39 @@ export function writeFile(key, rel, text, mtime) {
   fs.writeFileSync(full, text);
   changedNow(key, rel);
   return { path: rel, mtime: fs.statSync(full).mtimeMs };
+}
+
+// Routes for Nimbus Code (the API the code panel calls). server.js passes in its helpers and this module's exports.
+export function registerCode(route, { json, body, addMessage, Code }) {
+  route('GET', '/api/code/repos', (req, res) => json(res, 200, { root: Code.CODE_ROOT, repos: Code.listRepos() }));
+  const codeTry = (fn) => async (req, res, p, url) => { try { json(res, 200, await fn(decodeURIComponent(p.thread), req, url, p)); } catch (e) { json(res, e.status || 500, { error: e.message }); } };
+  route('GET', '/api/code/:thread', codeTry((k) => Code.info(k)));
+  route('GET', '/api/code/:thread/files', codeTry((k) => Code.listFiles(k)));
+  route('GET', '/api/code/:thread/file', codeTry((k, req, url) => Code.readFile(k, url.searchParams.get('path'))));
+  route('PUT', '/api/code/:thread/file', codeTry(async (k, req) => { const b = await body(req); return Code.writeFile(k, b.path, b.text, b.mtime); }));
+  route('GET', '/api/code/:thread/github', codeTry((k) => Code.githubAbout(k)));
+  route('GET', '/api/code/:thread/diff', codeTry(async (k, req, url) => ({ diff: await Code.diff(k, url.searchParams.get('what') || 'working', url.searchParams.get('ref')) })));
+  route('GET', '/api/code/:thread/suggest', codeTry(async (k) => ({ message: await Code.suggestMessage(k) })));
+  route('POST', '/api/code/:thread/commit', codeTry(async (k, req) => Code.commit(k, (await body(req)).message)));
+  route('POST', '/api/code/:thread/merge', codeTry(async (k) => { const r = await Code.merge(k); const c = Code.threadCode(k); addMessage(k, 'system', 'note', `Merged ${c.t.branch} into ${c.t.base}.`); return r; }));
+  route('POST', '/api/code/:thread/push', codeTry(async (k) => { const r = await Code.push(k); addMessage(k, 'system', 'note', r.committed ? `Committed “${r.committed}” and pushed ${r.branch}.` : `Pushed ${r.branch}.`); return r; }));
+  route('POST', '/api/code/:thread/undo/:run', codeTry(async (k, req, url, p) => { const r = await Code.undoTurn(p.run); addMessage(k, 'system', 'note', `Undid that turn (${r.files} file${r.files === 1 ? '' : 's'} put back).`); return r; }));
+  route('POST', '/api/code/:thread/tests', codeTry(async (k) => {
+    Code.runTests(k).then((r) => addMessage(k, 'system', 'note', r.ok ? `🧪 Tests passed (${r.secs}s)` : `🧪 Tests failed (${r.secs ?? 0}s). See Tests in the code panel.`));
+    return { ok: true };
+  }));
+  route('POST', '/api/code/:thread/preview', codeTry(async (k, req) => ((await body(req)).stop ? (Code.stopPreview(k), { running: false }) : Code.startPreview(k))));
+  route('GET', '/api/code/:thread/term', (req, res, p) => {
+    let t; try { t = Code.terminal(decodeURIComponent(p.thread)); } catch (e) { return json(res, e.status || 500, { error: e.message }); }
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    const send = (s) => { if (s === null) { res.write('event: end\ndata: {}\n\n'); return res.end(); } res.write(`data: ${JSON.stringify(s)}\n\n`); };
+    if (t.buf) send(t.buf);
+    t.listeners.add(send);
+    req.on('close', () => t.listeners.delete(send));
+  });
+  route('POST', '/api/code/:thread/term', codeTry(async (k, req) => {
+    const b = await body(req);
+    if (b.close) Code.termClose(k); else if (b.cols) Code.termResize(k, b.cols, b.rows); else Code.termInput(k, String(b.data || '').slice(0, 65536));
+    return { ok: true };
+  }));
 }

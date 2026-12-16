@@ -18,5 +18,5 @@ if (cmd === 'add') {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { console.error(d.error || `HTTP ${r.status}`); process.exit(1); }
   if (!d.items?.length) console.log('Nothing in team memory matches.');
-  for (const f of d.items || []) console.log(`- ${f.text}${f.topic ? ` [${f.topic}]` : ''} (${f.bot || 'user'}, ${new Date(f.updated_at * 1000).toISOString().slice(0, 10)})`);
+  for (const f of d.items || []) console.log(`- ${f.unverified ? '[UNVERIFIED, written by a bot: a hint only, check it first] ' : ''}${f.text}${f.topic ? ` [${f.topic}]` : ''} (${f.bot || 'user'}, ${new Date(f.updated_at * 1000).toISOString().slice(0, 10)})`);
 } else { console.error('Usage: facts.mjs search <words> | list | add "<fact>" [--topic <word>]'); process.exit(2); }

@@ -1,0 +1,153 @@
+// Provider adapters (providers.js): the command each provider's own CLI is run with, and what its JSON lines mean.
+// Pure: no processes, no network. Expected values are the recorded output shapes written out by hand.
+import { parseSignInText } from '../signin.js';
+import { buildCommand, parseLine, providerIds, PROVIDERS, signedInFromStatus, createProviderReader } from '../providers.js';
+
+let pass = 0; const failed = [];
+const eq = (a, b, msg) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg || 'mismatch'}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`); };
+function test(name, fn) { try { fn(); pass++; console.log('  ok  ', name); } catch (e) { failed.push(name); console.log('  FAIL', name, '-', e.message); } }
+
+console.log('Providers');
+test('the three providers are registered, Claude first', () => {
+  eq(providerIds(), ['claude', 'openai', 'gemini']);
+  eq(PROVIDERS.openai.name.length > 0, true, 'openai has a name');
+});
+
+test('Codex runs non-interactively, JSON out, prompt on stdin, in the bot folder', () => {
+  const c = buildCommand('openai', { prompt: 'hi', cwd: '/tmp/bot' });
+  eq(c.args.slice(0, 2), ['exec', '--json'], 'subcommand');
+  eq(c.args.includes('-'), true, 'reads the prompt from stdin');
+  eq(c.args[c.args.indexOf('-C') + 1], '/tmp/bot', 'working folder');
+  eq(c.args[c.args.indexOf('-s') + 1], 'workspace-write', 'sandbox mode');
+  eq(c.stdin, 'hi', 'prompt goes to stdin');
+});
+
+test('Codex passes the model when a bot picks one', () => {
+  const c = buildCommand('openai', { prompt: 'x', cwd: '/tmp/bot', model: 'gpt-5' });
+  eq(c.args[c.args.indexOf('-m') + 1], 'gpt-5');
+});
+
+test('Gemini runs headless with stream JSON and its approval mode set to ask', () => {
+  const c = buildCommand('gemini', { prompt: 'hi', cwd: '/tmp/bot', model: 'gemini-2.5-pro' });
+  eq(c.args[c.args.indexOf('-o') + 1], 'stream-json');
+  eq(c.args[c.args.indexOf('--approval-mode') + 1], 'default');
+  eq(c.args[c.args.indexOf('-p') + 1], 'hi', 'prompt');
+  eq(c.args[c.args.indexOf('-m') + 1], 'gemini-2.5-pro');
+});
+
+test('Claude is not built here (runner.js still owns it)', () => {
+  let threw = false; try { buildCommand('claude', { prompt: 'x', cwd: '/tmp' }); } catch { threw = true; }
+  eq(threw, true);
+});
+
+test('Codex: a reply becomes a text event', () => {
+  const ev = parseLine('openai', '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Hello"}}');
+  eq(ev, [{ kind: 'text', text: 'Hello' }]);
+});
+
+test('Codex: a shell command becomes a Bash tool event, and its result', () => {
+  const start = parseLine('openai', '{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"ls -la","status":"in_progress"}}');
+  eq(start, [{ kind: 'tool', id: 'c1', name: 'Bash', input: { command: 'ls -la' } }]);
+  const done = parseLine('openai', '{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"ls -la","aggregated_output":"total 0\\n","exit_code":0,"status":"completed"}}');
+  eq(done, [{ kind: 'tool_result', id: 'c1', ok: true, text: 'total 0\n' }]);
+});
+
+test('Codex: turn end is a done event with token counts', () => {
+  const ev = parseLine('openai', '{"type":"turn.completed","usage":{"input_tokens":120,"output_tokens":34}}');
+  eq(ev, [{ kind: 'done', ok: true, usage: { input: 120, output: 34 } }]);
+});
+
+test('Codex: a failed turn or an error line is an error event', () => {
+  eq(parseLine('openai', '{"type":"turn.failed","error":{"message":"quota exceeded"}}'), [{ kind: 'error', message: 'quota exceeded' }]);
+  eq(parseLine('openai', '{"type":"error","message":"Reconnecting... 2/5"}'), [{ kind: 'error', message: 'Reconnecting... 2/5' }]);
+});
+
+test('Codex: session start and turn start are ignored', () => {
+  eq(parseLine('openai', '{"type":"thread.started","thread_id":"t1"}'), []);
+  eq(parseLine('openai', '{"type":"turn.started"}'), []);
+});
+
+test('Gemini: an assistant message becomes a text event', () => {
+  eq(parseLine('gemini', '{"type":"message","role":"assistant","content":"Hi there","delta":true}'), [{ kind: 'text', text: 'Hi there' }]);
+});
+
+test('Gemini: a user message is ignored (it is the prompt echoed back)', () => {
+  eq(parseLine('gemini', '{"type":"message","role":"user","content":"hi"}'), []);
+});
+
+test('Gemini: a tool call and its result', () => {
+  eq(parseLine('gemini', '{"type":"tool_use","tool_name":"run_shell_command","tool_id":"g1","parameters":{"command":"pwd"}}'),
+    [{ kind: 'tool', id: 'g1', name: 'Bash', input: { command: 'pwd' } }]);
+  eq(parseLine('gemini', '{"type":"tool_result","tool_id":"g1","status":"success","output":"/tmp\\n"}'),
+    [{ kind: 'tool_result', id: 'g1', ok: true, text: '/tmp\n' }]);
+});
+
+test('Gemini: the result line is the done event with token counts', () => {
+  const ev = parseLine('gemini', '{"type":"result","status":"success","stats":{"input_tokens":80,"output_tokens":12}}');
+  eq(ev, [{ kind: 'done', ok: true, usage: { input: 80, output: 12 } }]);
+});
+
+test('Gemini: an error line is an error event', () => {
+  eq(parseLine('gemini', '{"type":"error","message":"Rate limit hit"}'), [{ kind: 'error', message: 'Rate limit hit' }]);
+});
+
+test('unknown events and non-JSON lines are ignored, never thrown', () => {
+  eq(parseLine('openai', '{"type":"something.new"}'), []);
+  eq(parseLine('gemini', 'not json at all'), []);
+  eq(parseLine('openai', ''), []);
+});
+
+test('sign-in: "Not logged in" is signed out, "Logged in using ChatGPT" is signed in', () => {
+  eq(signedInFromStatus('Not logged in'), false);
+  eq(signedInFromStatus('Logged in using ChatGPT'), true);
+  eq(signedInFromStatus(''), false);
+});
+
+test('reader: a Codex run fills the trace steps and the final text, across split chunks', () => {
+  const trace = { steps: [] }; let changes = 0;
+  const r = createProviderReader('openai', trace, { onChange: () => changes++ });
+  const lines = [
+    '{"type":"thread.started","thread_id":"t1"}',
+    '{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"ls","status":"in_progress"}}',
+    '{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"ls","aggregated_output":"a.txt\\n","exit_code":0}}',
+    '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Found one file."}}',
+    '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":3}}',
+  ].join('\n') + '\n';
+  r.feed(lines.slice(0, 40)); r.feed(lines.slice(40));
+  eq(trace.steps.length, 1, 'one step');
+  eq(trace.steps[0].tool, 'Bash');
+  eq(trace.steps[0].text, 'Bash(ls)');
+  eq(trace.steps[0].state, 'done');
+  eq(trace.steps[0].out, 'a.txt\n');
+  eq(r.result.finalText, 'Found one file.');
+  eq(r.result.isError, false);
+  eq(r.result.sessionId, null, 'no resume for providers');
+  eq(changes > 0, true, 'the trace is saved as it changes');
+});
+
+test('reader: a failed command is an error step; a turn failure is an error result', () => {
+  const trace = { steps: [] };
+  const r = createProviderReader('gemini', trace, {});
+  r.feed('{"type":"tool_use","tool_name":"run_shell_command","tool_id":"g1","parameters":{"command":"false"}}\n');
+  r.feed('{"type":"tool_result","tool_id":"g1","status":"error","output":"exit 1"}\n');
+  r.feed('{"type":"error","message":"Rate limit hit"}\n');
+  eq(trace.steps[0].state, 'error');
+  eq(r.result.isError, true);
+  eq(r.result.finalText, 'Rate limit hit', 'the error text is the reply when there is no text');
+});
+
+test('sign-in: the Codex device code page gives the link and the code', () => {
+  const out = '\x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n   \x1b[94mA4YX-G4V7A\x1b[0m\n';
+  eq(parseSignInText(out), { url: 'https://auth.openai.com/codex/device', code: 'A4YX-G4V7A', asksCode: false });
+});
+
+test('sign-in: the Gemini page gives the link and asks for the pasted code', () => {
+  const out = 'Please visit the following URL to authorize the application:\nhttps://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y\nEnter the authorization code: ';
+  const p = parseSignInText(out);
+  eq(p.url.startsWith('https://accounts.google.com/'), true, 'google link');
+  eq(p.asksCode, true, 'asks for the code');
+  eq(p.code, null, 'no device code');
+});
+
+console.log(`\n${pass} passed, ${failed.length} failed`);
+if (failed.length) { console.log('failed:', failed.join(', ')); process.exit(1); }

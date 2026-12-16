@@ -10,7 +10,7 @@ WorkingDirectory=/home/YOUR_USER/nimbus
 ExecStart=/usr/bin/node --no-warnings server.js
 Environment=PORT=8787
 Environment=HOST=0.0.0.0
-Environment=NIMBUS_ALLOWED_EMAILS=you@example.com
+Environment=NIMBUS_ALLOWED_EMAILS=you@gmail.com
 # Or/also: Environment=NIMBUS_PASSWORD=something-long
 Environment=TZ=America/New_York
 # Claude Code must be on PATH for this user (npm global bin)

@@ -38,6 +38,16 @@ promoteMemory(dir, { cap: 3, minDays: 7, now: later });       // records when th
 promoteMemory(dir, { cap: 3, minDays: 7, now: later + 9 * DAY }); // a week and a bit later they can move
 check('long-term file only grows', fs.readFileSync(longFile, 'utf8').length > before);
 
+const archive = () => fs.readFileSync(longFile, 'utf8');
+const prior = archive();
+write(['- lesson 0', '- lesson 0', '- repeated', '- repeated', '- keep [pin]']);
+promoteMemory(dir, { cap: 1, minDays: 0, now: later });
+check('archive skips known lessons and duplicates', archive().slice(prior.length).trim().split('\n').join('|') === '## Moved 1970-01-09|- repeated');
+const once = archive();
+write(['- repeated', '- keep [pin]']);
+promoteMemory(dir, { cap: 1, minDays: 0, now: later });
+check('retry adds no empty heading and preserves pinned lessons', archive() === once && items().join() === '- keep [pin]');
+
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(failed ? `\n${failed} failed` : '\nall memory checks passed');
 process.exit(failed ? 1 : 0);

@@ -254,6 +254,109 @@ function appearanceModal() {
 // ---------- the Claude account the bots use ----------
 // Either the server's own Claude Code login, or a token from `claude setup-token` pasted here (stored
 // encrypted; it takes priority). Handy for switching accounts without a terminal on the server.
+// ChatGPT (Codex CLI) and Google (Gemini CLI) plans: sign in from here, the CLI keeps the login (signin.js on the server).
+const PROVIDER_NAMES = { openai: 'ChatGPT plan (OpenAI)', gemini: 'Google plan (Gemini)' };
+export function providerModal(id) {
+  const el = modal(`<div class="modal-head"><h2>${PROVIDER_NAMES[id] || 'Provider'}</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><div class="prov-body"><p class="muted">Loading…</p></div>`);
+  const box = el.querySelector('.prov-body');
+  const api2 = (suffix = '', opts) => api(`/api/providers/${id}/signin${suffix}`, opts);
+  const note = id === 'openai'
+    ? 'Uses your ChatGPT plan through the Codex CLI. Bots set to OpenAI run in their own folder.'
+    : 'Uses your Google plan through the Gemini CLI. Bots set to Gemini run in their own folder.';
+  let timer = null, last = '';
+  // Gemini: one screen with every step. Step 2's box is live once the CLI asks for the code.
+  const geminiSteps = (s, ready) => `<ol class="steps-list">
+      <li><a class="btn primary" href="${esc(s.url || '#')}" target="_blank" rel="noopener"${s.url ? '' : ' aria-disabled="true"'}>Open Google sign-in ↗</a><br><span class="muted small">Opens in a new tab. Choose your Google account and allow access.</span></li>
+      <li>Google then shows an <strong>authorization code</strong>. Copy it and paste it here:
+        <div class="row" style="margin-top:6px"><input id="pv-code" autocomplete="off" placeholder="${ready ? 'Paste the authorization code' : 'Getting ready…'}" aria-label="Authorization code"${ready ? '' : ' disabled'}><button class="btn primary" data-act="send"${ready ? '' : ' disabled'}>Finish sign-in</button></div></li>
+      <li class="muted">That's it: this window shows ✅ when you're signed in.</li></ol>`;
+  function draw(s) {
+    // Only redraw when something changed, so a polled refresh never wipes a code being pasted.
+    const sig = JSON.stringify([s.signedIn, s.status, s.url, s.code, s.message]);
+    if (sig === last) return; last = sig;
+    if (s.signedIn && s.status !== 'starting' && s.status !== 'checking' && s.status !== 'waiting' && s.status !== 'code') {
+      box.innerHTML = `<p>✅ Signed in. Bots set to this provider can run.</p><p class="muted small">${note}</p><div class="row"><button class="btn ghost" data-act="again">Sign in again</button></div>`;
+      return;
+    }
+    let body = '';
+    if (s.status === 'waiting' && s.url) {
+      body = id === 'openai'
+        ? `<ol class="steps-list"><li>Open <a href="${esc(s.url)}" target="_blank" rel="noopener">the sign-in page</a> and sign in with your ChatGPT account.</li><li>Enter this code: <code class="prov-code">${esc(s.code || '…')}</code></li></ol><p class="muted small">Waiting for you to finish on that page…</p>`
+        : geminiSteps(s, false);
+    } else if (s.status === 'code') {
+      body = geminiSteps(s, true);
+    } else if (s.status === 'checking') {
+      body = '<p class="muted">Checking the code with Google…</p>';
+    } else if (s.status === 'starting') {
+      body = '<p class="muted">Starting the sign-in…</p>';
+    } else {
+      body = `${s.status === 'failed' ? `<p class="warn">Sign-in didn’t finish: ${esc(s.message)}</p><p class="muted small">Click Sign in to get a fresh link and code; each code works once.</p>` : '<p>Not signed in yet.</p>'}<div class="row"><button class="btn primary" data-act="start">Sign in</button></div>`;
+    }
+    box.innerHTML = body + `<p class="muted small">${note}</p>${s.status === 'idle' || s.status === 'done' || s.status === 'failed' ? '' : '<div class="row"><button class="btn ghost" data-act="cancel">Cancel</button></div>'}`;
+  }
+  async function load(call) {
+    try { draw(await call()); } catch (e) { box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+  }
+  const act = { start: () => api2('', { method: 'POST' }), again: () => api2('', { method: 'POST' }),
+    cancel: () => api2('', { method: 'DELETE' }),
+    send: () => { last = ''; return api2('/code', { method: 'POST', body: { code: el.querySelector('#pv-code')?.value || '' } }); } };
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'pv-code') load(act.send); });
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (b && act[b.dataset.act]) load(act[b.dataset.act]);
+  });
+  load(() => api2());
+  // Watch while the window is open: the login finishes in the other tab.
+  timer = setInterval(() => { if (!el.isConnected) return clearInterval(timer); load(() => api2()); }, 2500);
+}
+
+// Settings → Accounts → Local model host: an Anthropic-compatible server (e.g. PolyStrata) that runs bots instead of Claude.
+// The server finds hosts on this PC and the local network (localhost.js) and uses one only while it is up.
+function localModelModal() {
+  const el = modal(`<div class="modal-head"><h2>Local model host</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <p class="lm-status">Loading…</p>
+    <label class="field">Preferred host<input id="cl-local" placeholder="http://127.0.0.1:8080"></label>
+    <label class="check"><input type="checkbox" id="lm-auto"> Use any host found on the network when the preferred one is down</label>
+    <p class="muted small">Bots run on a local host only while it answers. When none is up they use your Claude account.</p>
+    <div class="row" style="justify-content:space-between;align-items:center"><strong>Found on your network</strong><button class="btn" data-scan>Scan network</button></div>
+    <div class="lm-hosts muted small">…</div>
+    <div class="modal-foot"><button class="btn left" data-clear>Clear preferred</button><button class="btn" data-close>Close</button><button class="btn primary" data-save>Save</button></div>`);
+  const input = $('#cl-local', el), auto = $('#lm-auto', el), st = $('.lm-status', el), list = $('.lm-hosts', el);
+  let polling = null;
+  function draw(s) {
+    st.innerHTML = s.active ? `✅ In use: <code>${esc(s.active)}</code>${s.active !== s.configured ? ' (found on the network)' : ''}`
+      : s.configured && s.configuredUp === false ? `⚠ <code>${esc(s.configured)}</code> isn't answering. Bots use Claude until it's back.`
+      : 'Off: bots use your Claude account.';
+    if (document.activeElement !== input) input.value = s.configured || '';
+    auto.checked = s.auto;
+    list.innerHTML = s.scanning ? 'Scanning this PC and your network… (about 20 seconds)'
+      : !s.hosts.length ? (s.scannedAt ? 'No local model hosts found.' : 'Not scanned yet.')
+      : s.hosts.map((h) => `<div class="row" style="justify-content:space-between;align-items:center;margin:4px 0"><span>${h.up ? '🟢' : '⚪'} <code>${esc(h.url)}</code> <span class="muted">${h.models.length} model${h.models.length === 1 ? '' : 's'}${h.models[0] ? ': ' + esc(h.models.slice(0, 3).join(', ')) : ''}</span></span>${h.url === s.configured ? '<span class="muted">Preferred</span>' : `<button class="btn ghost" data-use="${esc(h.url)}">Use</button>`}</div>`).join('');
+    clearTimeout(polling);
+    if (s.scanning) polling = setTimeout(load, 2000);
+  }
+  const load = () => api('/api/local-models').then(draw).catch((e) => { st.textContent = e.message; });
+  async function save(body, msg) {
+    try { await api('/api/settings', { method: 'PUT', body }); draw(await api('/api/local-models/check', { method: 'POST' })); if (msg) toast(msg); }
+    catch (err) { toast(err.message); }
+  }
+  async function doScan() {
+    list.textContent = 'Scanning this PC and your network… (about 20 seconds)';
+    try { draw(await api('/api/local-models/scan', { method: 'POST' })); } catch (err) { toast(err.message); }
+  }
+  el.addEventListener('click', (e) => {
+    if (e.target.closest('[data-close]')) { clearTimeout(polling); return closeModal(); }
+    const use = e.target.closest('[data-use]');
+    if (use) return save({ local_model_url: use.dataset.use }, 'Preferred host saved');
+    if (e.target.closest('[data-scan]')) return doScan();
+    if (e.target.closest('[data-clear]')) return save({ local_model_url: '' }, 'Preferred host cleared');
+    if (e.target.closest('[data-save]')) return save({ local_model_url: input.value.trim() }, 'Preferred host saved');
+  });
+  auto.addEventListener('change', () => save({ local_model_auto: auto.checked ? '1' : '0' }, auto.checked ? 'Auto-pick on' : 'Auto-pick off'));
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save({ local_model_url: input.value.trim() }, 'Preferred host saved'); });
+  load().then(() => api('/api/local-models').then((s) => { if (!s.scannedAt && !s.scanning) doScan(); }));
+}
+
 function claudeModal() {
   const c = S.data.claude || { mode: 'none' };
   const status = c.mode === 'token' ? `✅ Connected with a Claude token${c.at ? ` since ${new Date(c.at * 1000).toLocaleDateString()}` : ''}. All bots use this account.`
@@ -314,32 +417,53 @@ async function activityLogModal() {
 }
 
 // ---------- server settings ----------
-async function serverModal() {
+async function serverModal(part = 'computers') {
   let v;
   try { v = await api('/api/settings'); } catch (err) { return toast(err.message); }
+  if (part === 'security') api('/api/sandbox').then((sb) => { const h = document.getElementById('s-sandbox-status'); if (h) h.textContent = sb.works ? `✅ bwrap works (${sb.bwrap}). Bots set to the sandbox now: ${sb.bots.length ? sb.bots.map((i) => '#' + i).join(', ') : 'none'}.` : `⚠ bwrap doesn’t work here (${sb.bwrap}). Bots set to the sandbox won’t run.`; }).catch(() => {});
   const secret = (k) => `type="password" autocomplete="off" placeholder="${v[k] ? 'Saved · paste to replace' : ''}"`;
-  const el = modal(`<div class="modal-head"><h2>Server settings</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+  // One pane per part (see SET_NAV). Each field saves as soon as it changes: no Save button.
+  const PANE_COMPUTERS = `
     <h3>Bot computers</h3>
     <p class="muted">The VM that runs each bot’s own desktop. See deploy/computer/README.md to set it up.</p>
-    <label class="field">Agent URL<input id="s-agent_url" value="${esc(v.agent_url)}" placeholder="http://<computer-vm-ip>:8788"></label>
+    <label class="field">Agent URL<input id="s-agent_url" value="${esc(v.agent_url)}" placeholder="http://192.0.2.60:8788"></label>
     <label class="field">Agent token<input id="s-agent_token" ${secret('agent_token')}></label>
-    <label class="field">Callback URL<input id="s-callback_url" value="${esc(v.callback_url)}" placeholder="http://<this-server-ip>:8787"><span class="hint">How the VM reaches this Nimbus for approvals.</span></label>
+    <label class="field">Callback URL<input id="s-callback_url" value="${esc(v.callback_url)}" placeholder="http://192.0.2.160:8787"><span class="hint">How the VM reaches this Nimbus for approvals.</span></label>
+    <div class="update-box"><button class="btn small" data-test>Test computer VM</button></div>
     <div class="update-box"><button class="btn small" data-update>Update computers</button><span class="muted" id="upd-status">Rebuilds them with the latest Claude Code and Chromium. Files, browsers and sign-ins are kept; computers restart.</span></div>
-    <h3>Chats</h3>
-    <label class="field">Trusted proxies<input id="s-trusted_proxies" value="${esc(v.trusted_proxies || '')}" placeholder="192.168.1.2"><span class="hint">Reverse proxies in front of Nimbus (e.g. Nginx Proxy Manager). Their requests are counted by the real device’s address, so wrong passwords from one device don’t lock out everyone.</span></label>
-    <label class="field">Trusted bots<input id="s-trusted_bots" value="${esc(v.trusted_bots || '')}" placeholder="3"><span class="hint">Bot numbers allowed to read Nimbus’s private data and change its code (e.g. Nimbus Manager). Other bots can’t touch data/, .env or Nimbus’s files; their own folder, uploads and data/shared stay open.</span></label>
-    <label class="field">Bot sandbox<input id="s-sandbox" value="${esc(v.sandbox || '')}" placeholder="off"><span class="hint"><code>off</code>, <code>all</code>, bot numbers like <code>5,9</code>, or <code>all,-3</code> for every bot except #3. Sandboxed bots only see their own folder and Nimbus’s tools; the rest of the home folder (keys, ~/.ssh, other bots) is hidden. Needs bubblewrap: <code>apt install bubblewrap</code>. Bots on bot computers aren’t affected.</span></label>
+`;
+  const PANE_CHATS = `
     <label class="field">Threads at once per bot<select id="s-thread_limit">${['1', '2', '3'].map((n) => `<option value="${n}" ${String(v.thread_limit || '2') === n ? 'selected' : ''}>${n}${n === '1' ? ' (threads take turns)' : n === '2' ? ' (default)' : ''}</option>`).join('')}</select><span class="hint">Only your own messages use the extra slots. Routines and requests from other bots always take turns.</span></label>
     <label class="field">Usage guard (% of the 5-hour limit left)<input id="s-usage_guard_pct" type="number" min="0" max="90" value="${esc(v.usage_guard_pct || '15')}"><span class="hint">Below this much left, a bot’s threads take turns again to save your plan.</span></label>
     <label class="field">Auto-compact at (% of context)<input id="s-auto_compact_pct" type="number" min="0" max="95" value="${esc(v.auto_compact_pct || '20')}"><span class="hint">When a chat’s context passes this, Nimbus compacts it between messages. 0 turns it off. You can also type <code>/compact</code> in any chat.</span></label>
+`;
+  const PANE_MEMORY = `
     <label class="field">Short-term memory size (lines)<input id="s-memory_cap" type="number" min="5" max="200" value="${esc(v.memory_cap || '40')}"><span class="hint">Each bot’s MEMORY.md is loaded on every run, so keep it short. When it grows past this, its oldest unpinned lines move to LONG_MEMORY.md, which bots search when they need something. Lines ending in <code>[pin]</code> never move.</span></label>
     <label class="field">Keep new lines short-term for (days)<input id="s-memory_min_days" type="number" min="0" max="365" value="${esc(v.memory_min_days || '') || '7'}"><span class="hint">A line has to be at least this old before it can move to long-term memory, so recent lessons get used first. 0 means no wait.</span></label>
-    <div class="modal-foot"><button class="btn left" data-test>Test computer VM</button><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div>`);
-  const values = () => {
-    const out = {};
-    for (const k of Object.keys(v)) { const i = $('#s-' + k, el); if (!i) continue; out[k] = i.type === 'password' && !i.value ? (v[k] ? '__saved__' : '') : i.value; }
-    return out;
+`;
+  const PANE_SECURITY = `
+    <label class="field">Trusted proxies<input id="s-trusted_proxies" value="${esc(v.trusted_proxies || '')}" placeholder="192.0.2.40"><span class="hint">Reverse proxies in front of Nimbus (e.g. Nginx Proxy Manager). Their requests are counted by the real device’s address, so wrong passwords from one device don’t lock out everyone.</span></label>
+    <label class="field">Trusted bots<input id="s-trusted_bots" value="${esc(v.trusted_bots || '')}" placeholder="3"><span class="hint">Bot numbers allowed to read Nimbus’s private data and change its code (e.g. a manager bot). Other bots can’t touch data/, .env or Nimbus’s files; their own folder, uploads and data/shared stay open.</span></label>
+    <label class="field">Bot sandbox<input id="s-sandbox" value="${esc(v.sandbox || '')}" placeholder="off"><span class="hint"><code>off</code>, <code>all</code>, bot numbers like <code>5,9</code>, or <code>all,-3</code> for every bot except #3. Sandboxed bots only see their own folder and Nimbus’s tools; the rest of the home folder (keys, ~/.ssh, other bots) is hidden. Needs bubblewrap: <code>apt install bubblewrap</code>, or without root unpack Debian’s package into <code>~/opt/bubblewrap</code>. A bot set to the sandbox never runs without it. Bots on bot computers aren’t affected. Each bot’s settings also has a <b>Run in the sandbox</b> switch.</span><span class="hint" id="s-sandbox-status">Checking bwrap…</span></label>
+`;
+  const PANES = { computers: { title: 'Bot computers', html: PANE_COMPUTERS }, chats: { title: 'Chats and limits', html: PANE_CHATS }, memory: { title: 'Memory and compaction', html: PANE_MEMORY }, security: { title: 'Trusted bots and sandbox', html: PANE_SECURITY } };
+  const pane = PANES[part] || PANES.computers;
+  pane.html = pane.html.replace(/<h3>[^<]*<\/h3>/, ''); // the pane title above already says this
+  const el = modal(`<h3 class="pane-title">${pane.title} <span class="set-status" id="set-status" aria-live="polite"></span></h3>${pane.html}`);
+  const status = (t) => { const s = $('#set-status', el); if (s) s.textContent = t; };
+  const saveField = async (i) => {
+    const key = i.id.slice(2);
+    if (i.type === 'password' && !i.value) return; // an empty secret keeps the saved one
+    status('Saving…');
+    try { await api('/api/settings', { method: 'PUT', body: { [key]: i.value } }); status('✓ Saved'); }
+    catch (err) { status('✗ ' + err.message); }
   };
+  let typing = null;
+  el.addEventListener('change', (e) => { if (e.target.id?.startsWith('s-')) saveField(e.target); });
+  el.addEventListener('input', (e) => {
+    const i = e.target; if (!i.id?.startsWith('s-') || i.type === 'password') return;
+    clearTimeout(typing); status('…'); typing = setTimeout(() => saveField(i), 700);
+  });
   el.addEventListener('click', async (e) => {
     if (e.target.closest('[data-close]')) return closeModal();
     try {
@@ -354,18 +478,12 @@ async function serverModal() {
           if (u?.running) { st.textContent = 'Updating… ' + (u.log.trim().split('\n').pop() || ''); return setTimeout(poll, 4000); }
           btn.disabled = false;
           st.textContent = u?.ok ? '✓ Computers updated.' : '✗ Update failed: ' + (u?.log.trim().split('\n').pop() || 'unknown error');
-          compAt = 0;
         };
         st.textContent = 'Updating…'; return poll();
       }
       if (e.target.closest('[data-test]')) {
-        await api('/api/settings', { method: 'PUT', body: values() });
         const h = await api('/api/settings/test-agent', { method: 'POST' });
         return toast(h.ok ? 'Computer VM is reachable' : 'Computer VM answered, but isn’t healthy');
-      }
-      if (e.target.closest('[data-save]')) {
-        await api('/api/settings', { method: 'PUT', body: values() });
-        closeModal(); await refreshState(); toast('Settings saved');
       }
     } catch (err) { toast(err.message); }
   });
@@ -458,7 +576,8 @@ async function mfaModal() {
   const st = await api('/api/mfa');
   const head = `<div class="modal-head"><h2>Two-factor authentication</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>`;
   if (!st.available) {
-    const el = modal(`${head}<p>You’re signed in with the shared password. Authenticator codes are for email + password accounts (set NIMBUS_ALLOWED_EMAILS).</p><div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
+    const el = modal(`${head}<p>Two-factor isn’t available for this account.</p>
+      <p class="muted">Authenticator codes here are for email + password accounts.</p><div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
     return el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeModal(); });
   }
   if (st.enabled) {
@@ -520,4 +639,4 @@ async function decide(id, decision, extra = {}) {
   catch (e) { toast(e.message); }
 }
 
-export { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, decide, languageModal, marketModal, mfaModal, rejectModal, serverModal };
+export { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal };

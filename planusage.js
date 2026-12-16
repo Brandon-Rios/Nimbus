@@ -30,7 +30,17 @@ export async function getPlanUsage() {
 
 // Models the Claude login can use (the same OAuth token works with /v1/models), for the bot model picker.
 const modelCaches = new Map(); // token (or '') -> { at, data }
-export async function getModels(token = null) {
+// With a local model host set (Settings → Claude account), the picker lists that host's models instead (e.g. PolyStrata).
+async function localModels(url) {
+  try {
+    const r = await fetch(`${url}/v1/models?limit=100`, { headers: { 'x-api-key': 'local-model', 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`Local model list failed (${r.status})`);
+    const u = await r.json();
+    return { ok: true, models: (u.data || []).map((m) => ({ id: m.id, name: m.display_name || m.id })) };
+  } catch (e) { return { ok: false, error: e.message, models: [] }; }
+}
+export async function getModels(token = null, localUrl = '') {
+  if (localUrl) return localModels(localUrl);
   const key = token || '';
   const hit = modelCaches.get(key);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data;

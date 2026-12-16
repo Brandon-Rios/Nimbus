@@ -1,3 +1,4 @@
+import { critter } from './characters.js';
 // Voice mode: a hands-free spoken conversation with a bot, like the Claude app's voice chat.
 // The mic stays open; when you stop talking (about a second of quiet) the clip goes to whisper on the
 // server, the text is sent to the bot as a normal message (marked as voice, so it answers briefly), and
@@ -13,19 +14,20 @@ const mode = () => localStorage.voiceMode === 'bot' ? 'bot' : 'fast';
 export function voiceActive() { return !!V; }
 
 // The bot's own pixel character, big, with an animated mouth (follows the spoken audio) and eyelids.
-// Matches critter() in app.js: 14x14 grid, eyes at x 3.8 / 8.9 y 6, mouth around x 6.1-7.9 y 7.6-8.4.
 function character(c) {
   if (!c) return '<div class="voice-orb"><span></span></div>';
-  const ink = '#16204a', col = c.color || '#f4f6ff', rect = (x, y, w, h, f, cls = '') => `<rect ${cls ? `class="${cls}" ` : ''}x="${x}" y="${y}" width="${w}" height="${h}" fill="${f}"/>`;
-  const mouthY = c.face === 'mustache' ? 8.3 : 7.6;
-  const cover = c.face === 'mustache' ? '' : rect(5.9, 7.5, 2.2, 1.6, col, 'vc-cover');
-  const lids = c.glasses && c.glasses !== 'none' ? '' : `<g class="vc-lids">${rect(3.7, 5.9, 1.5, 1.7, col)}${rect(8.8, 5.9, 1.5, 1.7, col)}${rect(3.7, 6.6, 1.5, 0.4, ink)}${rect(8.8, 6.6, 1.5, 0.4, ink)}</g>`;
-  return `<div class="voice-char"><div class="vc-body"><svg viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true">${c.svg}
-    <g class="vc-mouth">${cover}${rect(6.2, mouthY, 1.6, 0.4, ink, 'vc-m')}${rect(6.5, mouthY + 0.2, 1, 0.2, '#e2475f', 'vc-t')}</g>${lids}</svg></div>
+  const svg = critter(c.color, c, (ink, skin, muzzle, eyes) => {
+    const rect = (x, y, w, h, f, cls = '') => `<rect class="${cls}" x="${x}" y="${y}" width="${w}" height="${h}" fill="${f}"/>`;
+    const mouthY = c.face === 'mustache' ? 8.3 : 7.6;
+    const cover = c.face === 'mustache' ? '' : rect(5.8, 7.5, 2.4, 1.7, muzzle, 'vc-cover');
+    const lids = c.glasses !== 'none' || ['calm','sleepy'].includes(c.face) ? '' : eyes(`<g class="vc-lids">${rect(3.7, 5.9, 1.5, 1.7, skin)}${rect(8.8, 5.9, 1.5, 1.7, skin)}${rect(3.7, 6.6, 1.5, 0.4, ink)}${rect(8.8, 6.6, 1.5, 0.4, ink)}</g>`);
+    return `<g class="vc-mouth">${cover}${rect(6.2, mouthY, 1.6, 0.4, ink, 'vc-m')}${rect(6.5, mouthY + 0.2, 1, 0.2, '#e2475f', 'vc-t')}</g>${lids}`;
+  });
+  return `<div class="voice-char"><div class="vc-body"><svg viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true">${svg}</svg></div>
     <div class="vc-dots"><i></i><i></i><i></i></div><div class="vc-shadow"></div></div>`;
 }
 
-// opts: { api, thread, botName, avatarHtml, character: { svg, color, face, glasses }, toast }
+// opts: { api, thread, botName, avatarHtml, character: { color, body, face, glasses, hat, extra }, toast }
 export async function startVoice(opts) {
   if (V) return;
   if (!window.isSecureContext) return opts.toast('Voice needs the HTTPS address (port 8443)');

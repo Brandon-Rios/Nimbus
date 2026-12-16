@@ -87,6 +87,7 @@ export const projectMembers = (id) => q('SELECT bot_id FROM project_members WHER
 export function canUseProject(projectId, botId) {
   const p = q('SELECT * FROM projects WHERE id=?').get(Number(projectId));
   if (!p) return false;
+  if (p.repo) return true; // Nimbus Code projects have no bot list: the coding agent and any @bot can work in them
   return p.owner_bot_id != null ? p.owner_bot_id === Number(botId) : projectMembers(p.id).includes(Number(botId));
 }
 export function createProject({ name, instructions = '', ownerBotId = null, members = [], repo = null, testCmd = '', previewCmd = '' }) {
@@ -163,4 +164,26 @@ export function threadContext(key, botId) {
   return `(Project "${p.name}"${p.owner_bot_id == null ? ', shared' : ''}${t.title ? `, thread "${t.title}"` : ''}. Project files: ${projectFolder(p.id)}`
     + (others.length ? `. Other bots in it: ${others.join(', ')}` : '') + ')\n'
     + (p.instructions.trim() ? `Project instructions:\n${p.instructions.trim()}\n` : '') + '\n';
+}
+
+// Routes for threads and projects. server.js passes in its response helpers (thOk, thTry) and Code.
+export function registerThreads(route, { json, body, broadcast, Code, thOk, thTry }) {
+  route('POST', '/api/threads', thTry(async (req, res) => {
+    const b = await body(req);
+    const key = createThread({ botId: b.botId, title: b.title || '', projectId: b.projectId ?? null });
+    try { await Code.setupThread(Number(key.slice(2)), b.ownBranch !== false); }
+    catch (e) { deleteThread(Number(key.slice(2))); throw new Error(`Couldn't make the branch: ${e.message}`); }
+    thOk(res, { key });
+  }));
+  route('PATCH', '/api/threads/:id', thTry(async (req, res, p) => { updateThread(p.id, await body(req)); thOk(res); }));
+  route('DELETE', '/api/threads/:id', thTry((req, res, p) => { deleteThread(p.id); thOk(res); }));
+  route('POST', '/api/projects', thTry(async (req, res) => {
+    const b = await body(req);
+    const repo = b.code ? await Code.setupRepo({ name: b.name, source: b.source, url: b.url, folder: b.folder }) : null;
+    thOk(res, { id: createProject({ name: b.name, instructions: b.instructions, ownerBotId: b.ownerBotId ?? null, members: b.members, repo, testCmd: b.testCmd, previewCmd: b.previewCmd }) });
+  }));
+  route('PATCH', '/api/projects/:id', thTry(async (req, res, p) => { updateProject(p.id, await body(req)); thOk(res); }));
+  route('DELETE', '/api/projects/:id', thTry((req, res, p) => { deleteProject(p.id); thOk(res); }));
+
+  route('POST', '/api/projects/:id/github', async (req, res, p) => { try { json(res, 200, await Code.connectGithub(p.id, (await body(req)).url)); } catch (e) { json(res, e.status || 500, { error: e.message }); } });
 }

@@ -184,7 +184,7 @@ async function problems(key) {
 // ---------- GitHub: pull request, checks, reviews, issues ----------
 async function slugOf(c) { const s = Code.ghSlug((await tryGit(c.repo, ['remote', 'get-url', 'origin'])).trim()); if (!s) throw err('Link this project to GitHub first (project settings)'); return s; }
 async function ghSend(method, pathname, body) {
-  const tok = await Code.ghToken(); if (!tok) throw err('No GitHub login on this server. Ask Github Manager to set up git credentials.');
+  const tok = await Code.ghToken(); if (!tok) throw err('No GitHub login on this server. Set up git credentials on the server.');
   const r = await fetch('https://api.github.com' + pathname, { method, headers: { accept: 'application/vnd.github+json', 'user-agent': 'Nimbus', authorization: 'Bearer ' + tok, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw err(`GitHub said ${r.status}: ${d.message || ''}${d.errors?.[0]?.message ? ' — ' + d.errors[0].message : ''}`, r.status);
@@ -289,6 +289,21 @@ export function registerCodeIde(route, { json, body, postToThread }) {
   route('POST', '/api/code2/:thread/pr/fix', T(async (k, req) => { const info = await prInfo(k); if (!info.pr) throw err('No pull request yet'); postToThread(k, fixMessage(info, (await body(req)).which)); return { ok: true }; }));
   route('GET', '/api/code2/:thread/issues', T((k) => issues(k)));
   route('POST', '/api/code2/:thread/issue-task', T(async (k, req) => { const b = await body(req); return issueTask(k, b.number, b.botId, postToThread); }));
+  // "Host this app": a new chat with the server bot about this project. It proposes a container on the
+  // LAN and waits for your OK on its approval card before creating anything.
+  route('POST', '/api/code2/:thread/host', T(async (k) => {
+    const c = need(k);
+    const key = TH.createThread({ botId: 4, title: `Host ${c.p.name}`.slice(0, 80) });
+    const preview = c.p.preview_cmd || '(not set: ask the Code agent to work out how to run it)';
+    postToThread(key, [
+      `Please host the Nimbus Code project "${c.p.name}" on its own container.`,
+      `Folder of the working branch: ${c.cwd}`,
+      `Preview command: ${preview}`,
+      'Access: LAN only (no public DNS record, no internet exposure).',
+      'Propose the container first (CT ID, hostname, IP, cores/RAM/disk, storage, the LAN URL and the preview command), then wait for my OK on your approval card. Create nothing before that. After it runs, reply with the URL and record the address in team memory.',
+    ].join('\n'));
+    return { key };
+  }));
   route('POST', '/api/code2/:thread/another', T(async (k, req) => another(k, (await body(req)).botId, postToThread)));
   route('GET', '/api/code2/:thread/compare', T(async (k) => { const o = getSetting('code_pair:' + k); return { a: await branchSummary(k), b: o ? await branchSummary(o) : null }; }));
   route('POST', '/api/code2/:thread/keep', T(async (k) => {

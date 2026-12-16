@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { db, q, DATA_DIR } from './db.js';
 
 db.exec(`
@@ -32,6 +33,50 @@ CREATE TABLE IF NOT EXISTS doc_comments (
   author TEXT NOT NULL, parent INTEGER, resolved INTEGER DEFAULT 0, created_at INTEGER DEFAULT (unixepoch())
 );
 `);
+
+// The library shares its organization across the workspace. Flags never modify a document revision.
+db.exec(`CREATE TABLE IF NOT EXISTS doc_library (
+  doc_id TEXT PRIMARY KEY, starred INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS doc_comment_status ON doc_comments(doc_id, resolved);
+CREATE INDEX IF NOT EXISTS doc_block_order ON doc_blocks(doc_id, pos);
+CREATE TRIGGER IF NOT EXISTS forget_doc_flags AFTER DELETE ON docs
+  BEGIN DELETE FROM doc_library WHERE doc_id=OLD.id; END;`);
+
+export function library(params) {
+  const view = params.get('view');
+  const search = (params.get('q') || '').trim().slice(0, 200);
+  const offset = Math.min(2147483647, Math.max(0, Math.floor(Number(params.get('offset')) || 0)));
+  const order = params.get('sort') === 'title' ? 'd.title COLLATE NOCASE' :
+    params.get('sort') === 'created' ? 'd.created_at DESC' : 'd.updated_at DESC';
+  const conditions = ['COALESCE(l.archived,0)=?'];
+  const args = [view === 'archive' ? 1 : 0];
+  if (view === 'starred') conditions.push('l.starred=1');
+  if (view === 'review') conditions.push('EXISTS (SELECT 1 FROM doc_comments WHERE doc_id=d.id AND resolved=0 AND parent IS NULL)');
+  if (view === 'bots') conditions.push('d.bot_id IS NOT NULL');
+  if (search) {
+    conditions.push(`(instr(lower(d.title),lower(?)) OR EXISTS
+      (SELECT 1 FROM doc_blocks WHERE doc_id=d.id AND instr(lower(md),lower(?))))`);
+    args.push(search, search);
+  }
+  const from = 'FROM docs d LEFT JOIN doc_library l ON l.doc_id=d.id WHERE ' + conditions.join(' AND ');
+  const total = q('SELECT COUNT(*) AS n ' + from).get(...args).n;
+  const items = q(`SELECT d.id, d.title, d.bot_id, d.thread, d.updated_at, d.rev,
+    COALESCE(l.starred,0) AS starred, COALESCE(l.archived,0) AS archived,
+    (SELECT COUNT(*) FROM doc_comments WHERE doc_id=d.id AND resolved=0 AND parent IS NULL) AS comments,
+    (SELECT substr(md,1,200) FROM doc_blocks WHERE doc_id=d.id AND md<>''
+      AND type NOT IN ('chart','image','tab','pending') ORDER BY pos LIMIT 1) AS preview
+    ${from} ORDER BY ${order}, d.rowid DESC LIMIT 24 OFFSET ?`).all(...args, offset);
+  return { items, total };
+}
+
+export function setLibraryFlag(id, field, value) {
+  if (!getDoc(id)) throw new DocError('not_found', 'No such document');
+  if (!['starred','archived'].includes(field) || typeof value !== 'boolean')
+    throw new DocError('bad_request', 'Choose a star or archive state.');
+  q(`INSERT INTO doc_library(doc_id,${field}) VALUES (?,?)
+    ON CONFLICT(doc_id) DO UPDATE SET ${field}=excluded.${field}`).run(id, Number(value));
+}
 
 // The type ends up as a CSS class in the editor: letters only.
 const blockType = (t) => (/^[a-z]{1,20}$/.test(String(t || '')) ? String(t) : 'paragraph');
@@ -354,8 +399,8 @@ export async function exportDoc(docId, format) {
     });
     if (format === 'docx') return { name: safe + '.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buf: fs.readFileSync(path.join(tmp, 'doc.docx')) };
     if (format === 'pdf') {
-      await run('soffice', [`-env:UserInstallation=file://${tmp}/lo`, '--headless', '--convert-to', 'pdf', '--outdir', tmp, path.join(tmp, 'doc.docx')]).catch(() => {
-        throw new DocError('unavailable', 'PDF export needs LibreOffice installed on the server');
+      await convertPdf(tmp).catch(e => {
+        throw new DocError('unavailable', /ENOENT/.test(e.message) ? 'PDF export needs LibreOffice installed on the server' : 'LibreOffice could not convert this document. Try downloading Word instead.');
       });
       return { name: safe + '.pdf', type: 'application/pdf', buf: fs.readFileSync(path.join(tmp, 'doc.pdf')) };
     }
@@ -383,3 +428,26 @@ export function saveImage(docId, buf, name = 'image.png') {
   return { url: `/api/docs/${docId}/img/${file}`, markdown: `![${path.basename(name, path.extname(name)).replace(/[\[\]]/g, '').slice(0, 80) || 'image'}](/api/docs/${docId}/img/${file})` };
 }
 
+
+// A Debian upgrade can leave a mismatched registry in /etc. Only retry a UNO
+// startup failure, using the packaged registry in a disposable export profile.
+async function convertPdf(tmp) {
+  const cmd = process.env.NIMBUS_SOFFICE || 'soffice';
+  const url = pathToFileURL(tmp).href;
+  const args = ['--headless', '--norestore', '--convert-to', 'pdf', '--outdir', tmp, 'doc.docx'];
+  try {
+    await run(cmd, ['-env:UserInstallation=' + url + '/lo', ...args], { cwd: tmp });
+  } catch (e) {
+    const dist = '/etc/libreoffice/registry/main.xcd.ucf-dist';
+    const source = '/usr/lib/libreoffice/share/registry';
+    if (!e.message.includes('com::sun::star::uno::RuntimeException') || !fs.existsSync(dist) || !fs.existsSync(source)) throw e;
+    const dir = path.join(tmp, 'registry');
+    fs.mkdirSync(dir);
+    for (const name of fs.readdirSync(source).filter(n => n.endsWith('.xcd'))) {
+      fs.symlinkSync(name === 'main.xcd' ? dist : path.join(source, name), path.join(dir, name));
+    }
+    const layers = `xcsxcu:${url}/registry res:${url}/registry user:!${url}/retry/user/registrymodifications.xcu`;
+    await run(cmd, ['-env:CONFIGURATION_LAYERS=' + layers, '-env:UserInstallation=' + url + '/retry', ...args], { cwd: tmp });
+  }
+  if (!fs.existsSync(path.join(tmp, 'doc.pdf'))) throw new Error('No PDF generated');
+}

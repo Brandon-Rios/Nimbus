@@ -189,6 +189,36 @@ html:not([data-skin]) .home-ask:focus-within { border-color: color-mix(in srgb, 
 .home-quiet { min-width: 0; }
 .home-quiet > span { min-width: 0; overflow-wrap: anywhere; }
 
+/* Polish: the active row is marked by its tint and weight alone (a coloured bar on a list item reads as a border-left). */
+html:not([data-skin]) .side-item::before { display: none; }
+/* Narrow screens: each Home stat sits on its own line, so the big numbers keep one baseline. */
+@media (max-width: 600px) {
+  #home-digest .dg-top { grid-template-columns: auto 1fr; }
+}
+
+/* Polish (phones): the default "General" name is dropped from the chat header so the bot name fits; settings
+   sections scroll sideways with a fade at the edge; toggle descriptions wrap instead of cutting off. */
+@media (max-width: 480px) {
+  .head .th-crumb .th-def { display: none; }
+}
+@media (max-width: 640px) {
+  html:not([data-skin]) .set-nav { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); scrollbar-width: none; }
+}
+html:not([data-skin]) .toggle-row .m-text span { white-space: normal; overflow: visible; text-overflow: clip; }
+
+/* Approvals dock: pending approvals on every screen (bottom right). */
+.dock { position: fixed; right: 16px; bottom: 16px; z-index: 60; width: min(340px, calc(100vw - 32px)); max-height: 60vh; overflow: auto;
+  background: var(--panel, var(--bg)); border: 1px solid var(--warn); border-radius: 12px; box-shadow: var(--sh-2); padding: 10px; display: grid; gap: 10px; }
+.dock[hidden] { display: none; }
+.dock-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.dock-head .badge { margin-left: auto; }
+.dock-item { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line, rgba(127,127,127,.2)); }
+.dock-who { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.dock-who .linkish { margin-left: auto; }
+.dock-cmd { margin: 0; max-height: 84px; overflow: hidden; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+.dock-more { justify-self: start; font-size: 13px; }
+@media (max-width: 600px) { .dock { left: 8px; right: 8px; bottom: 72px; width: auto; } }
+
 /* Polish: softer structure. Dividers are a faint wash, not a hard rule, and the big
    panels and list items change colour and position smoothly. Default theme only. */
 html:not([data-skin]) {

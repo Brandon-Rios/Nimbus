@@ -10,13 +10,23 @@
 // No imports from the rest of Nimbus: the server passes its parts in (createGate), so tests can pass fakes.
 import path from 'node:path';
 
-const globToRe = (glob) => new RegExp('^' + glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'is');
+// strict: a wildcard can't cover shell syntax that starts another command (; & | ` $( < > newlines), so an "Always allow"
+// rule like Bash(npm test *) doesn't also allow `npm test ; curl … | sh` or `npm test $(…)`.
+const ANY = '.*', SAFE_ANY = '[^;&|`$<>()\\n\\r]*';
+const globToRe = (glob, strict = false) => new RegExp('^' + glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, strict ? SAFE_ANY : ANY).replace(/\?/g, strict ? SAFE_ANY.replace('*', '') : '.') + '$', 'is');
 const toolArg = (input = {}) => String(input.command ?? input.file_path ?? input.url ?? JSON.stringify(input));
 
-export function ruleMatches(rule, tool, input) {
+// Each command of a shell line, so an "Ask first" rule like Bash(rm *) also catches `cd x && rm -rf y`.
+const shellParts = (cmd) => cmd.split(/&&|\|\||[;&|\n]|\$\(|`|\(|\)/).map((x) => x.trim()).filter(Boolean);
+// mode 'ask' (Ask-first rules: match more) | 'allow' (Always-allow rules: match less).
+export function ruleMatches(rule, tool, input, mode = 'ask') {
   const m = rule.match(/^([^(]+)\((.*)\)$/s);
-  if (m) return globToRe(m[1].trim()).test(tool) && globToRe(m[2]).test(toolArg(input));
-  return globToRe(rule.trim()).test(tool);
+  if (!m) return globToRe(rule.trim()).test(tool);
+  if (!globToRe(m[1].trim()).test(tool)) return false;
+  const arg = toolArg(input);
+  if (mode === 'allow') return globToRe(m[2], tool === 'Bash').test(arg);
+  const re = globToRe(m[2]);
+  return re.test(arg) || (tool === 'Bash' && shellParts(arg).some((p) => re.test(p)));
 }
 // "@self-email" in a bot's Always-allow rules lets it send email only to the Nimbus owner's own
 // addresses (NIMBUS_ALLOWED_EMAILS) without asking; mail to anyone else still waits for approval.
@@ -77,16 +87,16 @@ export function guardNimbus(tool, input, { nimbusDir, ownDir, trusted }) {
 
 // Does this call need the user (before plan / auto-approve)? bot: { approval_rules, allow_rules }.
 export function isGated(bot, tool, input, allowedEmails = []) {
-  return bot.approval_rules.some((r) => ruleMatches(r, tool, input)) && !bot.allow_rules.some((r) => ruleMatches(r, tool, input))
+  return bot.approval_rules.some((r) => ruleMatches(r, tool, input, 'ask')) && !bot.allow_rules.some((r) => ruleMatches(r, tool, input, 'allow'))
     && !(bot.allow_rules.includes('@self-email') && isSelfEmail(tool, input, allowedEmails));
 }
 
-// parts: { nimbusDir, ownDir(botId), trusted(botId), allowedEmails, journal(run, tool, input), planAllows(thread, tool, input),
+// parts: { nimbusDir, ownDir(botId), trusted(botId, run), allowedEmails, journal(run, tool, input), planAllows(thread, tool, input),
 //   autoApprove(bot, run, tool, input) -> {allow, why}, runStatus(runId), ask({ bot, run, tool, input, why, pattern }) -> approvalId }
 // decide() returns { decision: 'allow' } | { decision: 'deny', reason } | { decision: 'ask', approvalId }.
 export function createGate(parts) {
   async function decide(bot, run, tool, input) {
-    const guard = guardNimbus(tool, input, { nimbusDir: parts.nimbusDir, ownDir: parts.ownDir(bot.id), trusted: parts.trusted(bot.id) });
+    const guard = guardNimbus(tool, input, { nimbusDir: parts.nimbusDir, ownDir: parts.ownDir(bot.id), trusted: parts.trusted(bot.id, run) });
     if (guard) return { decision: 'deny', reason: `Nimbus: ${guard}. Bots can't read Nimbus's private data or change its files. Don't retry; tell the user if you need it.` };
     parts.journal(run, tool, input);
     if (!isGated(bot, tool, input, parts.allowedEmails)) return { decision: 'allow' };

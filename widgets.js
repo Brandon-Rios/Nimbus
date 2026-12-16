@@ -25,12 +25,14 @@ export async function widgetData(row) {
     if (fs.statSync(real).size > 256 * 1024) throw new Error('That file is too big (over 256 KB)');
     return readData(row.kind, fs.readFileSync(real, 'utf8'));
   }
+  // A widget refreshes on its own, so it may only use tools that just read: never one marked "changes" (start, reboot…).
+  if (loadTools(row.bot_id).find((t) => t.name === spec.source.name)?.changes) throw new Error('That tool changes things, so it can’t feed a widget');
   const r = await runTool(row.bot_id, spec.source.name, spec.source.args, redact);
   if (!r.ok) throw new Error(r.out.split('\n').slice(-2).join(' ').slice(0, 200) || 'The tool failed');
   return readData(row.kind, r.out);
 }
 
-export function registerWidgets(route, { json, body, hookAuth }) {
+export function registerWidgets(route, { json, body, hookAuth, hookRun }) {
   route('GET', '/api/widgets', (req, res, _p, url) => json(res, 200, { widgets: rowsOf(url.searchParams.get('bot')) }));
   route('POST', '/api/widgets/:id/pin', (req, res, p) => {
     const row = q('SELECT * FROM widgets WHERE id=?').get(Number(p.id));
@@ -61,7 +63,7 @@ export function registerWidgets(route, { json, body, hookAuth }) {
   route('POST', '/api/hook/widgets', async (req, res) => {
     if (!hookAuth(req)) return json(res, 403, { error: 'forbidden' });
     const b = await body(req);
-    const run = q('SELECT * FROM runs WHERE id=?').get(Number(b.runId));
+    const run = q('SELECT * FROM runs WHERE id=?').get(hookRun(req)); // the caller's own run, never a body field
     if (!run || run.status !== 'running') return json(res, 400, { error: 'Run this from inside a Nimbus bot run.' });
     const me = run.bot_id;
     try {

@@ -28,11 +28,13 @@ body { display: grid; place-items: center; min-height: 100dvh; padding: 16px; }
 <body>
 <form class="box" id="f">
   <img src="/nimbus.webp" alt="Nimbus" width="200" height="200" style="align-self:center;width:200px;height:200px;border-radius:14px;image-rendering:pixelated">
+  <div class="or" id="or" hidden>or</div>
   <div id="acct" hidden class="stack">
     <div class="seg tabs" role="tablist"><button type="button" data-mode="signin" aria-pressed="true">Sign in</button><button type="button" data-mode="signup" aria-pressed="false">Create account</button></div>
     <label class="field">Email<input id="email" type="email" autocomplete="email"></label>
     <label class="field">Password<input id="apw" type="password" autocomplete="current-password" minlength="8"></label>
     <label class="field" id="confirm-wrap" hidden>Confirm password<input id="apw2" type="password" autocomplete="new-password"></label>
+    <label class="field" id="code-wrap" hidden>Sign-up code <span class="hint-text">(from the owner; not needed for the first account)</span><input id="signup-code" autocomplete="off"></label>
     <button class="btn dark big" id="acct-go">Sign in</button>
   </div>
   <div id="pwbox" hidden class="stack">
@@ -56,6 +58,7 @@ function setMode(m) {
   mode = m;
   document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === m));
   $('confirm-wrap').hidden = m !== 'signup';
+  $('code-wrap').hidden = m !== 'signup';
   $('acct-go').textContent = m === 'signup' ? 'Create account' : 'Sign in';
   $('apw').autocomplete = m === 'signup' ? 'new-password' : 'current-password';
   $('err').textContent = '';
@@ -66,6 +69,7 @@ fetch('/api/auth-methods').then((r) => r.json()).then((m) => {
   $('acct').hidden = !m.accounts;
   // The shared password only shows when there are no personal accounts.
   $('pwbox').hidden = !m.password || m.accounts;
+  $('or').hidden = !(m.accounts && m.password);
 });
 $('f').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -78,7 +82,7 @@ $('f').addEventListener('submit', async (e) => {
     payload = { email: $('email').value, password: $('apw').value };
     if (mode === 'signup') {
       if ($('apw').value !== $('apw2').value) { err.textContent = 'Passwords don’t match'; return; }
-      url = '/api/signup';
+      url = '/api/signup'; payload.code = $('signup-code').value.trim();
     }
   } else payload = { password: $('pw').value };
   const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
@@ -90,12 +94,12 @@ $('f').addEventListener('submit', async (e) => {
 });
 function showMfa(t) {
   ticket = t;
-  for (const id of ['acct', 'pwbox']) $(id).dataset.was = $(id).hidden, $(id).hidden = true;
+  for (const id of ['or', 'acct', 'pwbox']) $(id).dataset.was = $(id).hidden, $(id).hidden = true;
   $('mfabox').hidden = false; $('code').value = ''; $('code').focus();
 }
 function hideMfa() {
   ticket = null;
-  for (const id of ['acct', 'pwbox']) $(id).hidden = $(id).dataset.was === 'true';
+  for (const id of ['or', 'acct', 'pwbox']) $(id).hidden = $(id).dataset.was === 'true';
   $('mfabox').hidden = true;
 }
 $('mfa-back').addEventListener('click', () => { hideMfa(); $('err').textContent = ''; });

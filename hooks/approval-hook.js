@@ -9,7 +9,8 @@ const token = process.env.NIMBUS_HOOK_TOKEN;
 
 let raw = '';
 process.stdin.on('data', (d) => (raw += d));
-process.stdin.on('end', main);
+// A crash must refuse the tool call: Claude Code treats a failed hook as no objection, which would skip approval.
+process.stdin.on('end', () => main().catch((e) => out('deny', 'Nimbus: the approval check failed (' + (e?.message || e) + '). Try again.')));
 
 function out(decision, reason) {
   process.stdout.write(JSON.stringify({
@@ -37,7 +38,7 @@ async function main() {
 
   let first;
   for (let i = 0; ; i++) {
-    try { first = await call('/api/hook/pretool', { runId, tool: input.tool_name, input: input.tool_input }); break; }
+    try { first = await call('/api/hook/pretool', { runId, tool: input.tool_name, input: input.tool_input, cwd: input.cwd }); break; }
     catch { if (i > 20) out('deny', 'Nimbus server unreachable, so the approval check failed. Try again later.'); await sleep(3000); }
   }
   if (first.decision === 'allow') process.exit(0); // not gated

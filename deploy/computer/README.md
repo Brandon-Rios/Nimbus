@@ -16,7 +16,7 @@ Nimbus (your PC) ──HTTP──▶ agent.mjs (VM :8788) ──docker──▶ 
 - **CPU / RAM / disk:** 4 cores, 8 GB RAM, 64 GB disk is enough for several bots.
   Each running desktop uses roughly 0.5–1 GB RAM while a bot is busy.
 - **Name:** `nimbus-computers`
-- Give it a fixed IP on your LAN (DHCP reservation), e.g. `192.168.1.50`.
+- Give it a fixed IP on your LAN (DHCP reservation), e.g. `192.0.2.60`.
 
 ## 2. Install Docker, Node and Claude Code on the VM
 
@@ -70,7 +70,7 @@ The last line should print `{"ok":true,"docker":"…"}`.
 Add to Nimbus's `.env` on your PC, then restart Nimbus:
 
 ```
-NIMBUS_AGENT_URL=http://192.168.1.50:8788
+NIMBUS_AGENT_URL=http://192.0.2.60:8788
 NIMBUS_AGENT_TOKEN=pick-a-long-random-string
 NIMBUS_CALLBACK_URL=http://<your-PC's-LAN-IP>:8787
 ```
@@ -80,7 +80,7 @@ actions, so the VM must be able to reach your PC on port 8787. On Windows, allow
 the firewall (PowerShell as admin):
 
 ```powershell
-New-NetFirewallRule -DisplayName "Nimbus 8787" -Direction Inbound -Protocol TCP -LocalPort 8787 -RemoteAddress 192.168.1.50 -Action Allow
+New-NetFirewallRule -DisplayName "Nimbus 8787" -Direction Inbound -Protocol TCP -LocalPort 8787 -RemoteAddress 192.0.2.60 -Action Allow
 ```
 
 ## 7. Use it
@@ -91,7 +91,7 @@ websites. The bot's next task runs on its computer.
 
 - **Storage:** each bot's home folder is a Docker volume (`nimbus-bot-<id>`), so files and
   sign-ins survive restarts. **Delete computer** in Nimbus erases it.
-- **Security:** keep ports 8788 and 3100+ reachable only from your LAN or VPN. Each
+- **Security:** keep ports 8788 and 3100+ reachable only from your LAN / Twingate. Each
   screen has its own password (shown in Nimbus). Bots can run anything inside their own
   container, but not on the VM or your other machines.
 - **Memory:** Nimbus sends the bot's instructions and memory in with each task and saves

@@ -1,11 +1,30 @@
 /* Files (public/drive.js). An Operate surface: dense, calm, every state drawn. Built on the design.css tokens. */
-#drive { position: fixed; inset: 0; z-index: 40; background: var(--bg); color: var(--text);
+#drive { position: relative; flex:1; min-width:0; z-index:6; container: files / inline-size;
+  margin:12px; border:1px solid var(--line); border-radius:18px; background: var(--bg); color: var(--text);
   --k-folder: color-mix(in srgb, var(--accent) 70%, var(--muted)); --k-pdf: #e5484d; --k-doc: #3e7bfa; --k-sheet: #1f9d55; --k-slides: #e38a14;
   --k-image: #8e5cf0; --k-video: #d6409f; --k-audio: #0f9f9a; --k-archive: #a07a4f; --k-code: #6b7a90; --k-web: #0b94c7; --k-text: var(--muted); --k-other: var(--muted); --k-chat: var(--accent);
   --row: 44px; --dv-sel: color-mix(in srgb, var(--accent) 16%, transparent); --dv-sel-line: color-mix(in srgb, var(--accent) 45%, transparent); }
 :root[data-theme="light"] #drive { --k-sheet: #188046; --k-slides: #c26a00; --k-pdf: #d1343a; }
 #drive[hidden] { display: none; }
-body.drive-open { overflow: hidden; }
+body.drive-open { overflow:hidden; }
+body.drive-open .app > :is(.aside,.codepane,.docpane,.code-resize,.dock) { display:none; }
+body.drive-open .panes { margin-right:0 !important; }
+#drive .dv { border-radius:inherit; overflow:hidden; }
+#drive .dv-search { min-width:0; }
+@media (min-width:1200px) {
+  .app > #drive { flex:0 0 clamp(360px, min(43vw, 100vw - var(--side-w, 280px) - 430px), 780px); margin-left:0; }
+  body.drive-open .team-home .home-grid { grid-template-columns:minmax(0,1fr); }
+  body.drive-open .home-ask { flex-wrap:wrap; }
+  body.drive-open .home-pickbot { flex-basis:100%; max-width:100%; }
+}
+@media (min-width:761px) and (max-width:1199px) {
+  body.drive-open .panes { display:none; }
+}
+@media (max-width:760px) {
+  body.drive-open .panes { visibility:hidden; }
+  body.drive-open #tabbar { display:flex; }
+  .app > #drive { position:fixed; inset:10px 7px calc(64px + env(safe-area-inset-bottom)); margin:0; }
+}
 #drive ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 #drive * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 
@@ -269,8 +288,8 @@ body.drive-open { overflow: hidden; }
 .side-files .home-ico { color: var(--k-folder, var(--accent)); }
 
 /* ---------- narrow screens ---------- */
-@media (max-width: 1100px) { .dv.with-info { grid-template-columns: 232px minmax(0, 1fr) 280px; } .dv-list.loc { grid-template-columns: minmax(0, 1fr) minmax(100px, 160px) 110px 80px 40px; } }
-@media (max-width: 760px) {
+@container files (max-width: 1100px) { .dv.with-info { grid-template-columns: 200px minmax(0, 1fr) 260px; } .dv-list.loc { grid-template-columns: minmax(0, 1fr) minmax(100px, 160px) 110px 80px 40px; } }
+@container files (max-width: 960px) {
   .dv, .dv.with-info { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .dv-nav { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3) 0; border-right: 0; border-bottom: 1px solid var(--line); padding-top: max(var(--s2), env(safe-area-inset-top)); }
   .dv-brand { margin: 0; flex: 1; }
@@ -291,16 +310,33 @@ body.drive-open { overflow: hidden; }
   .dv-head > [data-sort="updated"], .dv-head > span[role="columnheader"], .dv-list .dv-row > .dv-c:not(.num) { display: none; }
   .dv-list.chats { grid-template-columns: minmax(0, 1fr) 72px; }
   .dv-list.chats .dv-row > :nth-child(2), .dv-list.chats .dv-row > :nth-child(3) { display: none; }
-  #drive { --row: 52px; }
+  .dv { --row: 52px; }
   .dv-grid.files { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
   .dv-grid.folders { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
   .dv-selbar .btn span { display: none; }
-  .dv-info { position: fixed; left: 0; right: 0; bottom: 0; max-height: 70vh; z-index: 15; border: 0; border-radius: var(--r-xl) var(--r-xl) 0 0; box-shadow: var(--sh-3); transform: translateY(105%); transition: transform var(--med) var(--ease); }
+  .dv-info { position: absolute; left: 0; right: 0; bottom: 0; max-height: 70vh; z-index: 15; border: 0; border-radius: var(--r-xl) var(--r-xl) 0 0; box-shadow: var(--sh-3); transform: translateY(105%); transition: transform var(--med) var(--ease); }
   .dv.with-info .dv-info { transform: none; visibility: visible; }
+  .dv:not(.with-info) .dv-info { display:none; }
   .dv-lb-body { padding: 0 0 var(--s3); }
   .dv-lb-nav { display: none; }
   .dv-lb-acts .btn span { display: none; }
   .dv-lb-h > small { display: none; }
+}
+@media (max-width:760px) {
   .dv-tray { right: 12px; left: 12px; width: auto; bottom: max(12px, env(safe-area-inset-bottom)); }
 }
 @media (prefers-reduced-motion: reduce) { #drive *, .dv-tray { animation: none !important; transition: none !important; } }
+
+/* Keep all five file locations visible in a docked or phone-sized panel. */
+@container files (max-width: 605px) {
+  .dv-views { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); min-width:0; }
+  .dv-view { flex-direction:column; justify-content:center; gap:4px; height:50px; padding:3px 1px; font-size:11px; border-color:transparent; border-radius:10px; }
+  .dv-view span { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dv-view svg { width:17px; height:17px; }
+}
+@media (max-width:760px) {
+  body:has(#tabbar:not([hidden])) .dv-tray { bottom:calc(66px + env(safe-area-inset-bottom)); }
+}
+@container files (max-width:420px) {
+  .dv-views { grid-template-columns:1fr 1fr 1fr 1.3fr .85fr; gap:2px; }
+}

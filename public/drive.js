@@ -104,15 +104,17 @@ const fullWhen = (sec) => (sec ? new Date(sec * 1000).toLocaleString([], { dateS
 // ---------- open / close ----------
 export function openDrive(opts = {}) {
   if (!D.open) {
-    D.back = /^#(bot|room|t):\d+$/.test(location.hash) ? location.hash : '';
+    D.back = location.hash === '#files' ? '' : location.hash;
     if (location.hash !== '#files') history.pushState(null, '', '#files');
   }
   D.open = true;
   if (opts.view) { D.view = opts.view; D.folder = opts.folder ?? null; D.chat = opts.chat ?? null; D.q = ''; D.sel.clear(); }
   let root = $('#drive');
-  if (!root) { root = document.createElement('div'); root.id = 'drive'; root.setAttribute('role', 'application'); root.setAttribute('aria-label', 'Files'); document.body.append(root); shell(root); }
+  if (!root) { root = document.createElement('div'); root.id = 'drive'; root.setAttribute('role', 'application'); root.setAttribute('aria-label', 'Files'); $('.app').append(root); shell(root); }
   document.body.classList.add('drive-open');
   root.hidden = false;
+  X.renderSide();
+  root.querySelector('[data-dv="close"]').focus({ preventScroll:true });
   load();
   usage();
 }
@@ -122,6 +124,7 @@ export function closeDrive(fromHistory = false) {
   D.open = false; closeMenu(); closeLightbox();
   const root = $('#drive'); if (root) root.hidden = true;
   document.body.classList.remove('drive-open');
+  X.renderSide();
   if (!fromHistory && location.hash === '#files') history.replaceState(null, '', D.back || location.pathname);
 }
 export const driveIsOpen = () => D.open;
@@ -133,9 +136,9 @@ export function driveChanged() { if (!D.open) return; clearTimeout(changedT); ch
 function shell(root) {
   root.innerHTML = `<div class="dv">
     <nav class="dv-nav" aria-label="Files sections">
-      <div class="dv-brand"><button class="icon-btn" data-dv="close" title="Back to chats (Esc)" aria-label="Back to chats">${I.back}</button><b>Files</b></div>
+      <div class="dv-brand"><button class="icon-btn" data-dv="close" title="Close Files (Esc)" aria-label="Close Files">${I.back}</button><b>Files</b></div>
       <button class="btn primary dv-new" data-dv="new" aria-haspopup="menu">${I.plus}<span>New</span></button>
-      <div class="dv-views">${VIEWS.map(([v, n, ic]) => `<button class="dv-view" data-dvview="${v}" ${v === 'files' ? 'data-drop="root"' : ''}>${I[ic]}<span>${n}</span></button>`).join('')}</div>
+      <div class="dv-views">${VIEWS.map(([v, n, ic]) => `<button class="dv-view" title="${n}" aria-label="${n}" data-dvview="${v}" ${v === 'files' ? 'data-drop="root"' : ''}>${I[ic]}<span>${n}</span></button>`).join('')}</div>
       <div class="dv-store" aria-live="polite"></div>
     </nav>
     <section class="dv-main">
@@ -255,7 +258,7 @@ function skeleton() { return `<div class="dv-skel" aria-busy="true" aria-label="
 function emptyState() {
   if (D.q) return [I.search, `No files match “${esc(D.q)}”`, 'Check the spelling, or search for part of the name.'];
   return {
-    files: D.folder == null ? [I.folderUp, 'Your files live here', 'Drop files or folders anywhere on this page, or use New. Files from your chats are under From chats.', true]
+    files: D.folder == null ? [I.folderUp, 'Your files live here', 'Drop files or folders in this panel, or use New. Files from your chats are under From chats.', true]
       : [I.folder, 'This folder is empty', 'Drop files here, or use New to upload or make a folder.', true],
     recent: [I.clock, 'Nothing recent yet', 'Files you upload, open or change show up here.'],
     starred: [I.star, 'No starred files', 'Star a file or folder to keep it one click away.'],

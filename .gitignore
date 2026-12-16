@@ -3,15 +3,7 @@ data/
 node_modules/
 deploy/computer/agent.env
 public/nimbus.apk
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-__pycache__/
-public/nimbus-apk.json
-desktop/solo.zip
-desktop/bin/
-desktop/obj/
-desktop/out/
 public/NimbusSetup.exe
 public/NimbusSetup.json
+__pycache__/
+public/nimbus-apk.json

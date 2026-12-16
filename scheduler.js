@@ -4,6 +4,7 @@ import { q } from './db.js';
 import { runBot, addMessage } from './runner.js';
 import { getPlanUsage } from './planusage.js';
 import { builtIn } from './threads.js';
+import { record } from './trajectory.js';
 
 function fieldMatches(field, value, min, max) {
   return field.split(',').some((part) => {
@@ -62,6 +63,7 @@ export function startScheduler() {
     for (const r of due) {
       q('UPDATE routines SET last_run=unixepoch() WHERE id=?').run(r.id);
       if (fiveHour != null && fiveHour >= GUARD_PCT) {
+        record(null, 'routine_skip', { bot: r.bot_id, thread: builtIn(r.bot_id, 'routines'), routine: r.id, reason: `5-hour limit ${Math.round(fiveHour)}% used (guard ${GUARD_PCT}%)`, prompt: r.prompt });
         addMessage(builtIn(r.bot_id, 'routines'), 'system', 'note', `Skipped a scheduled routine: your Claude plan's 5-hour limit is ${Math.round(fiveHour)}% used (guardrail: ${GUARD_PCT}%).`);
         continue;
       }

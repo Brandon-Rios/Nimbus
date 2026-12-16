@@ -19,7 +19,7 @@ import javax.net.ssl.X509TrustManager;
  * certificate with that exact fingerprint is accepted (both in the WebView and in EventService).
  */
 final class Trust {
-    static final String DEFAULT_URL = "https://";
+    static final String DEFAULT_URL = "https://192.0.2.148:8443";
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("nimbus", Context.MODE_PRIVATE); }
 

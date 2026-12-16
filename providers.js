@@ -1,0 +1,205 @@
+// AI providers besides Claude. Each one is run through its own command-line tool, signed in with the user's
+// subscription (ChatGPT for OpenAI, Google for Gemini), the same way Claude Code runs on the Claude plan.
+// This file is pure: how to start each tool, and what each line of its JSON output means. runner.js does the running.
+// Claude is not here: runner.js still runs it exactly as before.
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { summarizeTool } from './stream.js';
+
+const HOME_OPT = path.join(os.homedir(), 'opt');
+// home: the folder under ~ each CLI keeps its login in; sandboxed bots get it writable (sandbox.js wrap homeRw).
+export const PROVIDERS = {
+  claude: { id: 'claude', name: 'Claude', bin: process.env.CLAUDE_BIN || 'claude' },
+  openai: { id: 'openai', name: 'OpenAI (ChatGPT plan)', home: '.codex', bin: process.env.CODEX_BIN || path.join(HOME_OPT, 'codex/node_modules/.bin/codex') },
+  gemini: { id: 'gemini', name: 'Gemini (Google plan)', home: '.gemini', bin: process.env.GEMINI_BIN || path.join(HOME_OPT, 'gemini-cli/node_modules/.bin/gemini') },
+};
+export const providerIds = () => Object.keys(PROVIDERS);
+
+// The command for one message. Codex reads the prompt from stdin; Gemini gets it as -p.
+// Codex sandboxes its commands to the bot's folder (workspace-write); Gemini asks before acting (approval-mode default).
+export function buildCommand(id, { prompt, cwd, model = '' }) {
+  const bin = PROVIDERS[id]?.bin;
+  if (id === 'openai') {
+    const args = ['exec', '--json', '--skip-git-repo-check', '-C', cwd, '-s', 'workspace-write'];
+    if (model) args.push('-m', model);
+    args.push('-');
+    return { cmd: bin, args, stdin: prompt };
+  }
+  if (id === 'gemini') {
+    const args = ['-p', prompt, '-o', 'stream-json', '--approval-mode', 'default'];
+    if (model) args.push('-m', model);
+    return { cmd: bin, args, stdin: null };
+  }
+  throw new Error(`No command for provider "${id}" here (Claude runs in runner.js)`);
+}
+
+// Turns one stdout line into zero or more events the runner understands:
+// text, tool, tool_result, done, error. Anything unknown or not JSON is dropped, so a new event type never crashes a run.
+export function parseLine(id, line) {
+  let j;
+  try { j = JSON.parse(line); } catch { return []; }
+  if (!j || typeof j !== 'object') return [];
+  if (id === 'openai') return parseCodex(j);
+  if (id === 'gemini') return parseGemini(j);
+  return [];
+}
+
+function parseCodex(j) {
+  const it = j.item || {};
+  switch (j.type) {
+    case 'item.completed':
+      if (it.type === 'agent_message') return [{ kind: 'text', text: String(it.text || '') }];
+      if (it.type === 'command_execution') return [{ kind: 'tool_result', id: it.id, ok: it.exit_code === 0, text: String(it.aggregated_output || '') }];
+      return [];
+    case 'item.started':
+      if (it.type === 'command_execution') return [{ kind: 'tool', id: it.id, name: 'Bash', input: { command: it.command } }];
+      return [];
+    case 'turn.completed':
+      return [{ kind: 'done', ok: true, usage: { input: j.usage?.input_tokens || 0, output: j.usage?.output_tokens || 0 } }];
+    case 'turn.failed':
+      return [{ kind: 'error', message: String(j.error?.message || 'The turn failed') }];
+    case 'error':
+      return [{ kind: 'error', message: String(j.message || 'Error') }];
+    default:
+      return [];
+  }
+}
+
+function parseGemini(j) {
+  switch (j.type) {
+    case 'message':
+      return j.role === 'assistant' ? [{ kind: 'text', text: String(j.content || '') }] : [];
+    case 'tool_use':
+      return [{ kind: 'tool', id: j.tool_id, name: j.tool_name === 'run_shell_command' ? 'Bash' : String(j.tool_name || 'Tool'), input: j.parameters || {} }];
+    case 'tool_result':
+      return [{ kind: 'tool_result', id: j.tool_id, ok: j.status === 'success', text: String(j.output || '') }];
+    case 'result':
+      return [{ kind: 'done', ok: j.status === 'success', usage: { input: j.stats?.input_tokens || 0, output: j.stats?.output_tokens || 0 } }];
+    case 'error':
+      return [{ kind: 'error', message: String(j.message || 'Error') }];
+    default:
+      return [];
+  }
+}
+
+// Reads one provider's stdout into a run's trace, with the same shape createStreamReader gives Claude runs:
+//   const r = createProviderReader('openai', trace, { onChange }); r.feed(chunk) ...; r.result -> { finalText, isError, ... }
+// Steps appear as the tools run, and their results land on them. Codex sends whole messages; Gemini streams pieces.
+export function createProviderReader(id, trace, { onChange = () => {} } = {}) {
+  const steps = new Map();
+  const texts = [], errors = [];
+  const result = { sessionId: null, finalText: null, isError: false, cost: null, compacted: null };
+  let buf = '';
+  const joiner = id === 'gemini' ? '' : '\n\n';
+  function apply(ev) {
+    if (ev.kind === 'text') {
+      texts.push(ev.text); trace.lastThought = ev.text.trim().slice(0, 300);
+      onChange();
+    } else if (ev.kind === 'tool') {
+      const step = { id: ev.id, tool: ev.name, text: summarizeTool(ev.name, ev.input), state: 'running' };
+      if (ev.name === 'Bash') step.cmd = ev.input.command;
+      steps.set(ev.id, step); trace.steps.push(step);
+      onChange();
+    } else if (ev.kind === 'tool_result') {
+      const step = steps.get(ev.id);
+      if (step) { step.state = ev.ok ? 'done' : 'error'; if (step.cmd) step.out = ev.text.slice(-1500); onChange(); }
+    } else if (ev.kind === 'error') {
+      result.isError = true; errors.push(ev.message);
+    } else if (ev.kind === 'done') {
+      if (!ev.ok) result.isError = true;
+    }
+    result.finalText = texts.join(joiner) || errors[errors.length - 1] || null;
+  }
+  return {
+    result,
+    feed(chunk) {
+      buf += String(chunk);
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        for (const ev of parseLine(id, line)) apply(ev);
+      }
+    },
+  };
+}
+
+// Reads the sign-in state from a tool's own status text. "Not logged in" must count as signed out.
+export function signedInFromStatus(text) {
+  const t = String(text || '');
+  return /logged in/i.test(t) && !/not logged in/i.test(t);
+}
+
+// Gemini keeps its Google login in its own folder; it counts once the OAuth file has a refresh token.
+export function geminiSignedIn() {
+  try { return !!JSON.parse(fs.readFileSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json'), 'utf8')).refresh_token; }
+  catch { return false; }
+}
+
+// Is this provider signed in? Asks the tool itself; null when there is no check for it yet.
+export function signedIn(id) {
+  const bin = PROVIDERS[id]?.bin;
+  if (id === 'openai') {
+    // Codex prints its status on stderr, even on success: read both streams.
+    const r = spawnSync(bin, ['login', 'status'], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
+    return signedInFromStatus(String(r.stdout || '') + String(r.stderr || ''));
+  }
+  if (id === 'gemini') return geminiSignedIn();
+  return null;
+}
+
+// ---------- models each plan offers (Settings → bot → Model) ----------
+// OpenAI: the catalog Codex fetches for your ChatGPT plan (`codex debug models`), the ones Codex lists in its own picker.
+export function parseCodexModels(json) {
+  const j = typeof json === 'string' ? JSON.parse(json) : json;
+  return (Array.isArray(j) ? j : j?.models || [])
+    .filter((m) => m?.slug && m.visibility !== 'hide')
+    .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
+    .map((m) => ({ id: m.slug, name: m.display_name || m.slug, description: m.description || '' }));
+}
+
+// Gemini: the CLI's own list of valid models (VALID_GEMINI_MODELS in its bundle), read from the installed version,
+// so a CLI update brings its new models. Names point at string constants or at other names.
+export function parseGeminiModels(src) {
+  const vars = new Map();
+  for (const m of String(src).matchAll(/^var ([A-Z0-9_]+) = (?:"([^"]+)"|([A-Z0-9_]+));$/gm)) if (!vars.has(m[1])) vars.set(m[1], m[2] ?? { ref: m[3] });
+  const resolve = (n, d = 0) => { const v = vars.get(n); return typeof v === 'string' ? v : v && d < 5 ? resolve(v.ref, d + 1) : null; };
+  const set = /var VALID_GEMINI_MODELS = [^\[]*\[([^\]]*)\]/.exec(String(src));
+  if (!set) return [];
+  const ids = [...new Set(set[1].split(',').map((s) => resolve(s.trim())).filter((v) => v && v !== 'none'))];
+  const rank = (id) => [/^gemini/.test(id) ? 0 : 1, -parseFloat((id.match(/(\d+(?:\.\d+)?)/) || [0, 0])[1]), /pro/.test(id) ? 0 : /lite/.test(id) ? 2 : 1, /preview/.test(id) ? 1 : 0];
+  const cmp = (a, b) => { const x = rank(a), y = rank(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]; return a.localeCompare(b); };
+  return [{ id: 'auto', name: 'Auto (Gemini picks per message)' }, ...ids.sort(cmp).map((id) => ({ id, name: id }))];
+}
+
+function geminiBundleSource() {
+  const dir = path.join(path.dirname(fs.realpathSync(PROVIDERS.gemini.bin)), '..', 'bundle');
+  const dirs = [dir, path.join(path.dirname(PROVIDERS.gemini.bin), '..', '@google', 'gemini-cli', 'bundle')];
+  for (const d of dirs) {
+    let files = [];
+    try { files = fs.readdirSync(d).filter((f) => f.endsWith('.js')); } catch { continue; }
+    for (const f of files) { const s = fs.readFileSync(path.join(d, f), 'utf8'); if (s.includes('var VALID_GEMINI_MODELS = ')) return s; }
+  }
+  return '';
+}
+
+const modelCache = new Map(); // id -> { at, data }
+export function providerModels(id) {
+  const hit = modelCache.get(id);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data;
+  let data;
+  try {
+    let models = [];
+    if (id === 'openai') {
+      const r = spawnSync(PROVIDERS.openai.bin, ['debug', 'models'], { encoding: 'utf8', timeout: 20000, maxBuffer: 16 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
+      if (r.status !== 0) throw new Error(String(r.stderr || r.error?.message || 'codex debug models failed').trim().split('\n').pop());
+      models = parseCodexModels(r.stdout);
+    } else if (id === 'gemini') models = parseGeminiModels(geminiBundleSource());
+    else throw new Error('No model list for this provider');
+    if (!models.length) throw new Error('The CLI listed no models');
+    data = { ok: true, models };
+  } catch (e) { data = { ok: false, error: e.message, models: [] }; }
+  if (data.ok) modelCache.set(id, { at: Date.now(), data });
+  return data;
+}

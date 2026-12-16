@@ -1,23 +1,33 @@
 // Runs bots: starts Claude Code for each message (one run at a time per chat, a few chats at once), streams its steps
 // into the chat as a live trace, handles approvals, queues, time and usage limits, and hand-offs between bots.
+import { recoverQueue, recoverTraces } from './recovery.js';
+import { roomContext } from './board.js';
+import { findMentions } from './mentions.js';
+export { findMentions };
 import { createStreamReader, toolText } from './stream.js';
+import { buildCommand, createProviderReader, PROVIDERS } from './providers.js';
+import { activeLocalUrl } from './localhost.js';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir } from './db.js';
+import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, VISIBLE_BOTS_SQL } from './db.js';
 import { installedSkills, matchSkills } from './skill-match.js';
+import { logProcedure, recallFor, pastMessages } from './learn.js';
 import { redact } from './redact.js';
 import { broadcast } from './events.js';
 import { PLUGINS } from './catalog.js';
-import { sandboxed, wrap, botEnv } from './sandbox.js';
+import { sandboxed, sandboxWanted, bwrapWorks, BWRAP, wrap, botEnv, sandboxAccess } from './sandbox.js';
 import { claudeEnv } from './claudeauth.js';
+import { DUMMY_PREFIX, claudeProxyPort } from './claudeproxy.js';
 import { getPlanUsage } from './planusage.js';
-import { threadContext } from './threads.js';
+import { threadContext, threadBot } from './threads.js';
 import * as Code from './code.js';
+import { expireApprovals } from './approvals.js';
+import { record, trajectoryTap, failReason } from './trajectory.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOOK = path.join(HERE, 'hooks', 'approval-hook.js');
@@ -62,7 +72,7 @@ const MAX_HANDOFF_DEPTH = 4;
 export const agentConfig = () => ({
   url: getSetting('agent_url', 'NIMBUS_AGENT_URL').replace(/\/+$/, ''),
   token: getSetting('agent_token', 'NIMBUS_AGENT_TOKEN'),
-  // How a bot's computer reaches this Nimbus server for approvals, e.g. http://192.168.1.20:8787
+  // How a bot's computer reaches this Nimbus server for approvals, e.g. http://192.0.2.20:8787
   callback: getSetting('callback_url', 'NIMBUS_CALLBACK_URL').replace(/\/+$/, '')
 });
 export const computersOn = () => { const c = agentConfig(); return !!(c.url && c.token && c.callback); };
@@ -130,6 +140,47 @@ function remoteRun(bot, dir, runId, args, prompt, env) {
 
 // Also sent over the LAN to bot computers, so it must be unguessable.
 export const HOOK_TOKEN = process.env.NIMBUS_HOOK_TOKEN || randomBytes(24).toString('hex');
+// Each run gets its own hook token: "<run id>.<HMAC of the run id under HOOK_TOKEN>". A bot can't present another run's
+// token, so it can't act as another bot (ask, memory, skills, widgets). The shared secret is never given to a bot.
+export const runToken = (runId) => `${runId}.${createHmac('sha256', HOOK_TOKEN).update(String(runId)).digest('hex')}`;
+// The run a hook call comes from, or null. The token must check out, and the call must come from this machine or the computer VM.
+export function hookRun(req) {
+  const m = /^(\d+)\.([0-9a-f]{64})$/.exec(String(req.headers['x-nimbus-hook'] || ''));
+  if (!m) return null;
+  if (!timingSafeEqual(Buffer.from(m[2], 'hex'), Buffer.from(runToken(m[1]).split('.')[1], 'hex'))) return null;
+  // A finished run's token stops working at once, not at the next restart.
+  if (!q("SELECT 1 FROM runs WHERE id=? AND status='running'").get(Number(m[1]))) return null;
+  const from = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+  if (['127.0.0.1', '::1'].includes(from)) return Number(m[1]);
+  try { return computersOn() && from === new URL(agentConfig().url).hostname ? Number(m[1]) : null; } catch { return null; }
+}
+
+// Attachments the prompt names (absolute paths in the uploads folder, as the chat gives them).
+export const attachmentPaths = (text) => [...String(text).matchAll(/(\/[^\s]*\/uploads\/[a-f0-9]{24}\/[^\n]+?) \(/g)].map((m) => m[1]);
+// Claude calls from a sandboxed run go through claudeproxy.js with this dummy token, so the real login never enters the box.
+// The /context check uses an id like "c<n>" and is live only while it runs.
+const claudeLive = new Set();
+export const claudeRunOf = (tok) => {
+  const m = /^(\d+|c\d+)\.([0-9a-f]{64})$/.exec(tok);
+  if (!m || !timingSafeEqual(Buffer.from(m[2], 'hex'), Buffer.from(runToken(m[1]).split('.')[1], 'hex'))) return false;
+  return /^\d+$/.test(m[1]) ? procs.has(Number(m[1])) : claudeLive.has(m[1]);
+};
+// Env for a boxed Claude process. No token or no proxy means no login at all (fails closed), never the real token.
+export function boxedAuthEnv(id) {
+  if (!claudeEnv().CLAUDE_CODE_OAUTH_TOKEN) return {};
+  const p = claudeProxyPort();
+  if (!p) return {};
+  return { ANTHROPIC_BASE_URL: `http://127.0.0.1:${p}`, CLAUDE_CODE_OAUTH_TOKEN: DUMMY_PREFIX + runToken(id) };
+}
+// Settings → Claude account → Local model host (e.g. PolyStrata on this PC at http://127.0.0.1:8080). When set, runs go to that
+// host instead of Anthropic, and no Claude token is sent. The base URL decides where requests go, so this holds for boxed runs too.
+export function modelEnv(id, inBox) {
+  const url = activeLocalUrl(); // localhost.js: only a host that is up right now, else Claude
+  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: 'local-model', CLAUDE_CODE_OAUTH_TOKEN: '' };
+  return inBox ? boxedAuthEnv(id) : claudeEnv();
+}
+export const holdBoxedAuth = (id) => claudeLive.add(String(id));
+export const releaseBoxedAuth = (id) => claudeLive.delete(String(id));
 
 const queues = new Map();      // 'botId|thread' -> promise chain (one run at a time per thread)
 const procs = new Map();       // runId -> child process
@@ -185,39 +236,10 @@ export function projectBots(projectId) {
 }
 // Every bot: a Nimbus Code thread can @mention any of them, not just the project's.
 export function allBots() {
-  return q('SELECT * FROM bots ORDER BY id').all().map(parseBot);
+  return q(VISIBLE_BOTS_SQL).all().map(parseBot);
 }
 export function roomMembers(roomId) {
   return q('SELECT b.* FROM bots b JOIN room_members m ON m.bot_id=b.id WHERE m.room_id=? ORDER BY b.id').all(roomId).map(parseBot);
-}
-
-export function findMentions(text, bots, excludeId = null) {
-  const lower = text.toLowerCase();
-  return bots.filter(b => {
-    if (b.id === excludeId) return false;
-    const full = '@' + b.name.toLowerCase();
-    const first = '@' + b.name.toLowerCase().split(/\s+/)[0];
-    return lower.includes(full) || new RegExp(first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(lower);
-  });
-}
-
-function roomContext(roomId, bot) {
-  const room = q('SELECT * FROM rooms WHERE id=?').get(roomId);
-  const members = roomMembers(roomId);
-  const lead = members.find(m => m.id === room.lead_bot_id);
-  const names = new Map(members.map(m => [String(m.id), m.name]));
-  const recent = q("SELECT * FROM messages WHERE thread=? AND kind='text' ORDER BY id DESC LIMIT 30").all('room:' + roomId).reverse();
-  const transcript = recent.map(m => `[${m.author === 'user' ? 'User' : names.get(m.author) || 'Bot'}]: ${m.body}`).join('\n');
-  return `You are in the group chat "#${room.name}".
-Goal of this chat: ${room.goal || '(none set)'}
-Members: ${members.map(m => `${m.name}${m.role ? ` (${m.role})` : ''}`).join(', ')}
-Lead: ${lead ? lead.name : 'none'}${lead && lead.id === bot.id ? ' — that is you. Break the work up and assign it.' : ''}
-${room.bots_can_talk ? 'To hand work to another bot, @mention them by full name in your reply with a clear ask, e.g. "@Dev Bot please build X". Only mention a bot when you need it to act.' : 'Other bots will not see mentions from you; talk to the user.'}
-Shared files for this chat live in ../../rooms/${roomId}/ (create it if needed).
-
-Recent messages:
-${transcript || '(none)'}
-`;
 }
 
 // Plugins the user switched on for this bot, as Claude Code MCP server configs.
@@ -255,8 +277,12 @@ function mcpServers(botId, remote = false) {
 export const isUserSource = (s) => s === 'user' || s === 'the user';
 // Smart routing (Settings → Server → Model routing): routines, watchdog wake-ups, hand-offs and requests from
 // other bots can run on a lighter model, and so can short plain questions from you. Off unless set.
-export function routedModel(bot, source, prompt) {
+export function routedModel(bot, source, prompt, thread = null) {
   if (source === 'auto-compact') return null;
+  // A local model host serves its own models: never swap in a Claude model name (the host would answer as "Haiku").
+  if (activeLocalUrl()) return null;
+  // Coding never drops to a lighter model: the Code agent and any bot working in a Nimbus Code thread keep their own.
+  if (bot.id === codeAgentId() || (thread && Code.threadCode(thread))) return null;
   // Default is Haiku for automatic runs and short plain questions; set the value to 'off' to stop routing.
   const auto = getSetting('route_auto') || 'haiku', short = getSetting('route_short') || 'haiku';
   if (auto === 'off' && !isUserSource(source)) return null;
@@ -275,14 +301,24 @@ export function runBot({ botId, thread, prompt, depth = 0, source = 'user', pare
   for (const g of runGuards) {
     const why = isUserSource(source) || source === 'auto-compact' ? null : g(botId, source);
     if (why) {
-      const r = q('INSERT INTO runs (bot_id, thread, prompt, status, parent_run, ended_at) VALUES (?,?,?,?,?,unixepoch())').run(botId, thread, redact(prompt), 'error', parentRun);
+      const r = q('INSERT INTO runs (bot_id, thread, prompt, status, parent_run, ended_at, source, fail_reason) VALUES (?,?,?,?,?,unixepoch(),?,?)').run(botId, thread, redact(prompt), 'error', parentRun, source, 'refused: ' + why);
+      record(r.lastInsertRowid, 'run_refused', { bot: botId, thread, source, reason: why, prompt });
       addMessage(thread, 'system', 'note', why);
       return Number(r.lastInsertRowid);
     }
   }
+  // A bot set to the sandbox never runs without it: if bwrap doesn't work here, refuse instead (runs on a bot computer aren't boxed).
+  const onComputer = computersOn() && !!q('SELECT computer FROM bots WHERE id=?').get(botId)?.computer;
+  if (!onComputer && sandboxWanted(botId) && !bwrapWorks()) {
+    const r = q('INSERT INTO runs (bot_id, thread, prompt, status, parent_run, ended_at, source, fail_reason) VALUES (?,?,?,?,?,unixepoch(),?,?)').run(botId, thread, redact(prompt), 'error', parentRun, source, 'refused: sandbox unavailable');
+    record(r.lastInsertRowid, 'run_refused', { bot: botId, thread, source, reason: 'sandbox unavailable', prompt });
+    addMessage(thread, 'system', 'note', `This bot is set to run in the sandbox, but bwrap (${BWRAP}) doesn’t work on this server, so it didn’t run. See Settings → Server settings → Bot sandbox.`);
+    return Number(r.lastInsertRowid);
+  }
   const busy = !!q("SELECT 1 FROM runs WHERE bot_id=? AND thread=? AND status IN ('running','queued')").get(botId, thread) || (active.get(botId) || 0) >= threadLimit();
-  const run = q('INSERT INTO runs (bot_id, thread, prompt, status, parent_run) VALUES (?,?,?,?,?)').run(botId, thread, redact(prompt), 'queued', parentRun);
+  const run = q('INSERT INTO runs (bot_id, thread, prompt, status, parent_run, source, quiet, depth) VALUES (?,?,?,?,?,?,?,?)').run(botId, thread, redact(prompt), 'queued', parentRun, source, quiet ? 1 : 0, depth);
   const runId = Number(run.lastInsertRowid);
+  record(runId, 'run_queued', { bot: botId, thread, source, parent: parentRun, depth, prompt });
   if (msgId) {
     const text = prompt.startsWith(msgText) ? msgText : '';
     pending.set(runId, { botId, thread, msgId, text, suffix: prompt.slice(text.length) });
@@ -375,7 +411,7 @@ export function editQueued(msgId, text) {
 }
 
 function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) {
-  return new Promise(async (resolve) => {
+  return new Promise(async (resolve) => { try {
     const bot = parseBot(q('SELECT * FROM bots WHERE id=?').get(botId));
     const runRow = q('SELECT status FROM runs WHERE id=?').get(runId);
     if (!bot || runRow?.status !== 'queued') return resolve(); // stopped, cancelled or merged into an earlier task
@@ -398,7 +434,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     const roomId = isRoom ? Number(thread.slice(5)) : null;
 
     let fullPrompt = prompt;
-    if (isRoom) fullPrompt = roomContext(roomId, bot) + `\nYour task now (from ${source}):\n${prompt}`;
+    if (isRoom) fullPrompt = roomContext(roomId, bot, roomMembers(roomId)) + `\nYour task now (from ${source}):\n${prompt}`;
     else if (source === 'schedule') fullPrompt = quiet
       ? `(Scheduled quiet check) ${prompt}\n\nThis is a quiet check: the user only wants to hear about problems. If everything is fine, reply with exactly ALL_CLEAR followed by one short line of key numbers (e.g. "ALL_CLEAR storage 41%, 11/11 guests up"). If anything needs attention, describe it normally and do not write ALL_CLEAR.`
       : `(Scheduled routine) ${prompt}`;
@@ -409,9 +445,17 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     // Thread and project context goes in once, when a conversation starts; resumed sessions already have it.
     if (!session && !isRoom && thread.startsWith('t:')) fullPrompt = threadContext(thread, botId) + fullPrompt;
     // Nimbus points the bot at the installed skills that fit what the user just asked (local match, no extra Claude call).
+    let skillHint = null;
     if (isUserSource(source) && !isRoom && getSetting('skill_match') !== '0') {
       const picks = matchSkills(prompt, installedSkills(path.join(botDir(botId), '.claude', 'skills')));
-      if (picks.length) fullPrompt = `(Skills that fit this message: ${picks.join(', ')}. Use them if they help.)\n` + fullPrompt;
+      if (picks.length) { fullPrompt = `(Skills that fit this message: ${picks.join(', ')}. Use them if they help.)\n` + fullPrompt; skillHint = picks; }
+    }
+    // Automatic recall: what in long-term memory, earlier work and past chats fits this message (local, no Claude call).
+    if (isUserSource(source) && !isRoom && getSetting('auto_recall') !== '0') {
+      const context = q(`SELECT substr(body,1,500) AS text FROM messages WHERE thread=? AND kind='text'
+        AND author='user' AND body<>? ORDER BY id DESC LIMIT 3`).all(thread, prompt).map(r => r.text).join(' ');
+      const hits = recallFor(botDir(botId), prompt, { context, extra: pastMessages(botId, prompt, 6, thread) });
+      if (hits.length) fullPrompt = `(Possibly relevant from your memory. Check before relying on them:\n${hits.map((h) => '- ' + h).join('\n')})\n` + fullPrompt;
     }
 
     // "/compact": ask Claude Code to summarize this chat's history so it takes far less room (memory and
@@ -429,6 +473,9 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     // Voice mode: the reply is spoken aloud, so keep it short and plain; 'fast' runs it on Haiku.
     if (voice) fullPrompt += '\n\n(Voice conversation: the user is speaking out loud and will hear your reply read aloud. Reply in one to three short, natural spoken sentences. No markdown, lists, tables, code or links unless they ask. You can still use tools when needed.)';
     const remote = !ct && computersOn() && !!bot.computer;
+    // OpenAI (Codex CLI) and Gemini (Gemini CLI) bots run their own tool instead of Claude Code.
+    const prov = bot.provider && bot.provider !== 'claude' ? bot.provider : null;
+    const pc = prov ? buildCommand(prov, { prompt: fullPrompt, cwd, model: bot.model || '' }) : null;
     const hookPath = remote ? '/opt/nimbus/approval-hook.js' : HOOK;
     const settings = {
       hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node "${hookPath}"`, timeout: 86400 }] }] }
@@ -439,13 +486,15 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       '--settings', JSON.stringify(settings)];
     const mcp = mcpServers(botId, remote);
     if (Object.keys(mcp).length) args.push('--mcp-config', JSON.stringify({ mcpServers: mcp }));
-    const routed = voice === 'fast' ? 'haiku' : routedModel(bot, source, prompt);
+    const routed = voice === 'fast' ? 'haiku' : routedModel(bot, source, prompt, thread);
     if (routed) args.push('--model', routed); else if (bot.model) args.push('--model', bot.model);
     if (session) args.push('--resume', session);
     if (ct) { args.push('--add-dir', ownDir); try { await Code.checkpointBefore(runId, thread); } catch (e) { console.error('checkpoint before run', runId, e.message); } }
 
     // Only if still queued: Stop pressed while the checkpoint was being taken wins.
     if (!q("UPDATE runs SET status='running', started_at=unixepoch(), effort=? WHERE id=? AND status='queued'").run(bot.effort, runId).changes) return resolve();
+    if (skillHint) record(runId, 'skill_hint', { skills: skillHint }); // autolearn.js: corrections after a skill was used
+    record(runId, 'run_start', { bot: botId, thread, model: routed || bot.model || null, effort: bot.effort, resume: session || null, boxed: !remote && sandboxed(botId), remote, prompt: fullPrompt });
     if (q("SELECT COUNT(*) AS n FROM runs WHERE bot_id=? AND status='running'").get(botId).n > 1) refreshStatus(botId);
     else setStatus(botId, 'working', isRoom ? 'Working in a group chat' : 'Working…');
 
@@ -460,15 +509,17 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     liveTraces.set(runId, { msgId: traceMsg.id, body: traceBody });
 
     let stderr = '';
-    const hookEnv = { NIMBUS_RUN_ID: String(runId), NIMBUS_HOOK_TOKEN: HOOK_TOKEN };
+    const hookEnv = { NIMBUS_RUN_ID: String(runId), NIMBUS_HOOK_TOKEN: runToken(runId) };
     // Local bots get only the environment they need (never the server's .env); sandboxed ones start inside bwrap (sandbox.js).
     const inBox = !remote && sandboxed(botId);
-    const [cmd, cmdArgs] = inBox ? wrap(CLAUDE_BIN, args, ownDir, { sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [CLAUDE_BIN, args];
+    // OpenAI and Gemini CLIs go in the same box, with their own login folder (~/.codex, ~/.gemini) writable.
+    const boxFiles = inBox ? attachmentPaths(fullPrompt) : [];
+    const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: PROVIDERS[prov].home ? [PROVIDERS[prov].home] : [], ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? wrap(CLAUDE_BIN, args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [CLAUDE_BIN, args];
     const child = remote
       ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...claudeEnv(), ...hookEnv, NIMBUS_URL: agentConfig().callback })
       : spawn(cmd, cmdArgs, {
         cwd,
-        env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...claudeEnv(), ...hookEnv, NIMBUS_URL: `http://127.0.0.1:${process.env.PORT || 8787}`, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox),
+        env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov ? {} : modelEnv(runId, inBox)), ...hookEnv, NIMBUS_URL: `http://127.0.0.1:${process.env.PORT || 8787}`, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox),
         stdio: ['pipe', 'pipe', 'pipe']
       });
     procs.set(runId, child);
@@ -480,7 +531,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
         : e.message;
     });
     child.stdin.on('error', () => {});
-    child.stdin.end(fullPrompt);
+    child.stdin.end(pc ? (pc.stdin ?? '') : fullPrompt);
 
     // The time limit counts working time only: time spent waiting for the user's approval doesn't count,
     // so a routine that needs an OK at 8:00 still finishes when it's approved at 9:30.
@@ -488,9 +539,9 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     runClocks.set(runId, clock);
     const killer = setInterval(() => {
       const waiting = clock.since ? Date.now() - clock.since : 0;
-      if (Date.now() - clock.start - clock.waited - waiting > RUN_TIMEOUT_MS) child.kill('SIGTERM');
+      if (Date.now() - clock.start - clock.waited - waiting > RUN_TIMEOUT_MS) { clock.timedOut = true; child.kill('SIGTERM'); }
     }, 15_000);
-    const reader = createStreamReader(traceBody, {
+    const reader = prov ? createProviderReader(prov, traceBody, { onChange: () => updateMessage(traceMsg.id, traceBody) }) : createStreamReader(traceBody, {
       onChange: () => updateMessage(traceMsg.id, traceBody),
       // Code threads keep before/after and commands; other chats keep before/after of edits for the diff view.
       stepExtra: (block) => (ct || /^(Edit|MultiEdit|Write|Bash)$/.test(block.name) ? codeStep(block.name, block.input, cwd) : null),
@@ -499,10 +550,13 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
         if (ct) Code.changedSoon(thread, step.file);
       },
     });
-    child.stdout.on('data', (chunk) => reader.feed(chunk));
+    const tap = prov ? null : trajectoryTap(runId);
+    child.stdout.on('data', (chunk) => { reader.feed(chunk); if (tap) try { tap.feed(String(chunk)); } catch {} });
     child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 8000) stderr = stderr.slice(-8000); });
 
-    child.on('close', (code) => {
+    // An error while finishing up must still free the queue (resolve), or every later message in this chat waits forever.
+    child.on('close', (code) => { try { onClose(code); } catch (e) { console.error('run finish', runId, e.stack || e); resolve(); } });
+    const onClose = (code) => {
       const { finalText, isError, cost, sessionId, compacted } = reader.result;
       clearInterval(killer); runClocks.delete(runId);
       procs.delete(runId);
@@ -514,12 +568,20 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       for (const s of traceBody.steps) if (s.state === 'running' || s.state === 'waiting') s.state = stopped ? 'stopped' : 'error';
       updateMessage(traceMsg.id, traceBody);
 
-      q('UPDATE runs SET status=?, ended_at=unixepoch(), cost_usd=?, session_id=? WHERE id=?').run(traceBody.status, cost, sessionId, runId);
+      // Dead-letter: a failed run keeps a plain reason (timeout, rate_limit, rejected, crashed) for the list and Retry.
+      const failed = traceBody.status === 'error';
+      const why = failed ? failReason({ timedOut: clock.timedOut, stderr, reply: finalText || '', code, rejected: !!q("SELECT 1 FROM approvals WHERE run_id=? AND status='rejected'").get(runId) }) : null;
+      q('UPDATE runs SET status=?, ended_at=unixepoch(), cost_usd=?, session_id=?, fail_reason=? WHERE id=?').run(traceBody.status, cost, sessionId, why, runId);
+      if (failed) record(runId, 'error', { reason: why, exit: code, stderr: stderr.trim().split('\n').slice(-6).join('\n') });
+      record(runId, 'run_end', { status: traceBody.status, exit: code, cost, reason: why, steps: traceBody.steps.length });
+      // Good multi-step work is remembered so the weekly review can turn repeats into skill drafts (learn.js).
+      if (traceBody.status === 'done' && isUserSource(source) && !isRoom) { try { logProcedure(botDir(botId), { thread, prompt, steps: traceBody.steps }); } catch (e) { console.error('procedure log', e.message); } }
       if (sessionId && !isRoom && source !== 'schedule') {
         q('INSERT INTO sessions (bot_id, thread, session_id) VALUES (?,?,?) ON CONFLICT(bot_id, thread) DO UPDATE SET session_id=excluded.session_id').run(botId, thread, sessionId);
       }
       // Cancel any approval still waiting from this run.
-      q("UPDATE approvals SET status='expired', decided_at=unixepoch() WHERE run_id=? AND status='pending'").run(runId);
+      for (const a of q("SELECT id, tool FROM approvals WHERE run_id=? AND status='pending'").all(runId)) record(runId, 'approval_expired', { approval: a.id, tool: a.tool, bot: botId, thread, decision: 'expired', reason: stopped ? 'run stopped' : 'run ended' });
+      expireApprovals(runId);
       broadcast('approvals_changed', {});
 
       const fmtK = (n) => (n >= 1000 ? Math.round(n / 1000) + 'k' : String(n));
@@ -555,9 +617,16 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       // Nimbus Code: a card with what this turn changed (View diff, Undo, Commit), then hand-offs to other bots in the project.
       if (ct) {
         Code.checkpointAfter(runId).then((ch) => { if (ch) addMessage(thread, botId, 'changes', ch, runId); Code.changedNow(thread); }).catch(() => {});
+        // A bot you @mentioned in a coding-agent session: its answer goes back to the agent, which carries on with the task.
+        const agent = codeAgentId();
+        if (msg.kind === 'text' && depth === 0 && botId !== agent && isUserSource(source) && threadBot(thread) === agent) {
+          record(runId, 'handoff', { bot: botId, to: agent, thread, kind: 'code-helper' });
+          runBot({ botId: agent, thread, depth: 1, source: bot.name, parentRun: runId,
+            prompt: `${bot.name} (one of the user's Nimbus bots, @mentioned to help) said:\n\n${reply}\n\nCarry on with the user's task using this help. If there is nothing for you to do, say so in one line.` });
+        }
         if (msg.kind === 'text' && depth < MAX_HANDOFF_DEPTH) {
           const members = allBots();
-          for (const target of findMentions(reply, members, botId)) runBot({ botId: target.id, thread, prompt: `${bot.name} said: ${reply}`, depth: depth + 1, source: bot.name });
+          for (const target of findMentions(reply, members, botId)) { record(runId, 'handoff', { bot: botId, to: target.id, thread, kind: 'mention', depth: depth + 1 }); runBot({ botId: target.id, thread, prompt: `${bot.name} said: ${reply}`, depth: depth + 1, source: bot.name, parentRun: runId }); }
         }
       }
       // Group chat handoffs: bots @mentioning other bots wakes them up.
@@ -565,13 +634,22 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
         const room = q('SELECT * FROM rooms WHERE id=?').get(roomId);
         if (room?.bots_can_talk) {
           for (const target of findMentions(reply, roomMembers(roomId), botId)) {
-            runBot({ botId: target.id, thread, prompt: `${bot.name} said: ${reply}`, depth: depth + 1, source: bot.name });
+            record(runId, 'handoff', { bot: botId, to: target.id, thread, kind: 'group', depth: depth + 1 });
+            runBot({ botId: target.id, thread, prompt: `${bot.name} said: ${reply}`, depth: depth + 1, source: bot.name, parentRun: runId });
           }
         }
       }
       resolve();
-    });
-  });
+    };
+  } catch (e) {
+    // Something failed before Claude Code started (a missing folder, a bad setting): fail this run, free the queue.
+    console.error('run start', runId, e.stack || e);
+    if (!procs.has(runId)) {
+      q("UPDATE runs SET status='error', ended_at=unixepoch(), fail_reason=? WHERE id=? AND status IN ('queued','running')").run('crashed: ' + String(e.message || e).slice(0, 200), runId);
+      try { addMessage(thread, 'system', 'error', `Couldn’t start this task: ${e.message || e}`); } catch {}
+    }
+    resolve();
+  } });
 }
 
 export function stopRun(runId) {
@@ -585,24 +663,13 @@ export function stopRun(runId) {
 
 // On boot, anything left "running" from a previous process is dead.
 export function recoverRuns() {
-  // Chat messages that were waiting their turn go back in the queue, in order; everything else was cut off.
-  const waiting = q("SELECT id, queue_json FROM runs WHERE status='queued' AND queue_json IS NOT NULL ORDER BY id").all();
-  q("UPDATE runs SET status='interrupted' WHERE status IN ('running','queued') AND id NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify(waiting.map((r) => r.id)));
-  q('UPDATE messages SET queued=0 WHERE queued=1').run();
-  for (const r of waiting) {
-    let p; try { p = JSON.parse(r.queue_json); } catch { continue; }
-    if (!p?.msgId || !q('SELECT 1 FROM messages WHERE id=?').get(p.msgId)) { q("UPDATE runs SET status='interrupted' WHERE id=?").run(r.id); continue; }
-    pending.set(r.id, p);
-    q('UPDATE messages SET queued=1 WHERE id=?').run(p.msgId);
+  const jobs = recoverQueue();
+  expireApprovals();
+  recoverTraces();
+  for (const { runId, entry: p } of jobs) {
+    pending.set(runId, p);
     setStatus(p.botId, 'queued', 'Queued');
-    enqueue({ runId: r.id, botId: p.botId, thread: p.thread, prompt: p.text + p.suffix, depth: 0, source: 'user', quiet: false });
-  }
-  q("UPDATE approvals SET status='expired' WHERE status='pending'").run();
-  for (const m of q("SELECT * FROM messages WHERE kind='trace' AND body LIKE '%\"status\":\"running\"%'").all()) {
-    const body = JSON.parse(m.body);
-    body.status = 'interrupted';
-    for (const s of body.steps) if (s.state === 'running' || s.state === 'waiting') s.state = 'error';
-    q('UPDATE messages SET body=? WHERE id=?').run(JSON.stringify(body), m.id);
+    enqueue({ runId, botId: p.botId, thread: p.thread, prompt: p.text + p.suffix, depth: 0, source: 'user', quiet: false });
   }
 }
 
@@ -645,8 +712,11 @@ export function contextReport(botId, thread, extraEnv = {}) {
     if (Object.keys(mcp).length) args.push('--mcp-config', JSON.stringify({ mcpServers: mcp }));
     if (bot.model) args.push('--model', bot.model);
     const inBox = sandboxed(botId);
-    const [cmd, cmdArgs] = inBox ? wrap(CLAUDE_BIN, args, cwd, { sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN }) : [CLAUDE_BIN, args];
-    const child = spawn(cmd, cmdArgs, { cwd, env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...claudeEnv(), ...extraEnv }, cwd, inBox), stdio: ['ignore', 'pipe', 'pipe'] });
+    const [cmd, cmdArgs] = inBox ? wrap(CLAUDE_BIN, args, cwd, { homeRo: sandboxAccess(botId), sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN }) : [CLAUDE_BIN, args];
+    const ctxId = `c${Date.now()}`;
+    if (inBox) holdBoxedAuth(ctxId);
+    const child = spawn(cmd, cmdArgs, { cwd, env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...modelEnv(ctxId, inBox), ...extraEnv }, cwd, inBox), stdio: ['ignore', 'pipe', 'pipe'] });
+    child.on('close', () => releaseBoxedAuth(ctxId));
     let out = '', err = '';
     const timer = setTimeout(() => child.kill(), 60_000);
     child.stdout.on('data', (d) => { out += d; });

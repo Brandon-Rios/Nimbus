@@ -44,20 +44,26 @@ export function codeModeSide(key) {
   const busy = new Set(X.S.data.busyThreads || []);
   const q = CM.q.toLowerCase();
   const all = codeThreads().filter((x) => !q || (x.t.title || '').toLowerCase().includes(q) || x.p.name.toLowerCase().includes(q));
-  const row = (x) => { const b = X.bot(x.t.bot_id); const w = busy.has(x.k); return `<button class="cm-row ${key === x.k ? 'active' : ''}" data-open="${x.k}">
-      <span class="cm-top"><span class="cm-proj"><i class="cm-badge">${X.esc(initials(x.p.name))}</i>${X.esc(x.p.name)}</span>${w ? '<span class="cm-st"><i class="code-dot working"></i>Working</span>' : `<span class="cm-time">${ago(x.at)}</span>`}</span>
+  const asks = new Set((X.S.data.approvals || []).map((a) => a.thread));
+  // Session status: needs you (an approval waits), working, failed (last run errored), or how long ago.
+  const pill = (x) => asks.has(x.k) ? '<span class="cm-st need"><i class="code-dot need"></i>Needs you</span>'
+    : busy.has(x.k) ? '<span class="cm-st"><i class="code-dot working"></i>Working</span>'
+    : X.S.data.lastRun?.[x.k] === 'error' ? '<span class="cm-st fail"><i class="code-dot fail"></i>Failed</span>'
+    : `<span class="cm-time">${ago(x.at)}</span>`;
+  const row = (x) => { const b = X.bot(x.t.bot_id); return `<button class="cm-row ${key === x.k ? 'active' : ''}" data-open="${x.k}">
+      <span class="cm-top"><span class="cm-proj"><i class="cm-badge">${X.esc(initials(x.p.name))}</i>${X.esc(x.p.name)}</span>${pill(x)}</span>
       <span class="cm-title">${X.esc(x.t.title || 'New thread')}</span>
       <span class="cm-sub"><span class="mono">${BRANCH_ICON}${X.esc(x.t.branch || x.t.base || 'main')}</span>${b ? X.avatar(b, 14) : ''}</span></button>`; };
-  const working = all.filter((x) => busy.has(x.k));
+  const working = all.filter((x) => busy.has(x.k) || asks.has(x.k));
   const ps = codeProjects().filter((p) => !q || p.name.toLowerCase().includes(q) || all.some((x) => x.p.id === p.id));
   return `<div class="cm-side">
     <div class="cm-head"><button class="icon-btn" data-code-exit title="Back to Nimbus" aria-label="Back to Nimbus">${X.ICON.chevron}</button>${CODE_ICON}<b>Nimbus Code</b>
-      <button class="icon-btn" data-code-new title="New project" aria-label="New project">${X.ICON.folder || X.ICON.plus}</button><button class="icon-btn" data-cm-new title="New thread" aria-label="New thread">${X.ICON.compose}</button></div>
+      <button class="icon-btn" data-code-new title="New project" aria-label="New project">${X.ICON.folder || X.ICON.plus}</button><button class="icon-btn" data-cm-new title="New session" aria-label="New session">${X.ICON.compose}</button></div>
     <label class="cm-search">${X.ICON.search || ''}<input id="cm-q" placeholder="Search" value="${X.esc(CM.q)}"></label>
     <div class="cm-list">
       ${codeProjects().length ? '' : `<div class="cm-empty"><p>Start by adding a project: a new repo, a GitHub clone or a folder in ~/code.</p><button class="btn primary" data-code-new>${X.ICON.plus} New project</button></div>`}
       ${working.length ? `<div class="cm-sec">Working <i>${working.length}</i></div>${working.map(row).join('')}` : ''}
-      ${ps.map((p) => { const mine = all.filter((x) => x.p.id === p.id && !busy.has(x.k)); const open = X.sideOpen['cm' + p.id] !== false;
+      ${ps.map((p) => { const mine = all.filter((x) => x.p.id === p.id && !busy.has(x.k) && !asks.has(x.k)); const open = X.sideOpen['cm' + p.id] !== false;
         return `<div class="cm-pgroup"><div class="cm-prow"><button data-cm-fold="${p.id}" class="${open ? 'open' : ''}">${X.TI.chev}<i class="cm-badge">${X.esc(initials(p.name))}</i><span>${X.esc(p.name)}</span></button><button class="icon-btn" data-cm-new="${p.id}" title="New thread in ${X.esc(p.name)}" aria-label="New thread">${X.ICON.plus}</button><button class="icon-btn" data-code-menu="${p.id}" aria-label="Project options">${X.TI.dots}</button></div>
           ${open ? (mine.length ? mine.map(row).join('') : '<div class="cm-none">No threads yet</div>') : ''}</div>`; }).join('')}
     </div>
@@ -76,30 +82,28 @@ export function newCodeThread(projectId) {
   const ps = codeProjects(); if (!ps.length) return codeProjectModal();
   const p = ps.find((x) => x.id === projectId) || ps.find((x) => x.id === CM.draft?.project) || ps.find((x) => x.id === codeProject(X.threadKey())?.p.id) || ps[0];
   closeCodePane(); setCodeMode(true);
-  CM.draft = { project: p.id, bot: X.S.data.bots[0]?.id, own: true };
+  CM.draft = { project: p.id, bot: X.S.data.codeAgent?.id, own: true };
   X.S.current = null; history.replaceState(null, '', '#code');
   X.renderSide(); X.renderMain();
   document.getElementById('msg')?.focus();
 }
 export function codeDraftMain() {
   const d = CM.draft, ps = codeProjects(), p = ps.find((x) => x.id === d.project) || ps[0];
-  const bots = X.S.data.bots;
-  if (!bots.some((b) => b.id === d.bot)) d.bot = bots[0]?.id;
-  return `<header class="head"><button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${X.ICON.menu}</button><span class="cm-crumb"><i class="cm-badge">${X.esc(initials(p.name))}</i>${X.esc(p.name)} <span class="muted">/</span> <b>New thread</b></span></header>
-    <div class="thread"><div class="cm-hello"><h2>What should we build?</h2><p class="muted">${X.esc(p.name)} · @ any bot to get help</p></div></div>
+  d.bot = X.S.data.codeAgent?.id;
+  return `<header class="head"><button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${X.ICON.menu}</button><span class="cm-crumb"><i class="cm-badge">${X.esc(initials(p.name))}</i>${X.esc(p.name)} <span class="muted">/</span> <b>New session</b></span></header>
+    <div class="thread"><div class="cm-hello"><h2>What should we build?</h2><p class="muted">The coding agent works on ${X.esc(p.name)} in its own branch. Type @ to bring in one of your bots.</p></div></div>
     <div class="composer cm-composer"><form id="composer">
       <label for="msg" class="sr">Message</label>
-      <textarea id="msg" rows="2" placeholder="Ask anything · @ any bot to hand it work"></textarea>
+      <textarea id="msg" rows="2" placeholder="Describe a task · @ a bot for help"></textarea>
       <div class="cm-bar">
         <select id="cm-proj" title="Project">${ps.map((x) => `<option value="${x.id}" ${x.id === p.id ? 'selected' : ''}>${X.esc(x.name)}</option>`).join('')}</select>
-        <select id="cm-bot" title="Bot">${bots.map((b) => `<option value="${b.id}" ${b.id === d.bot ? 'selected' : ''}>${X.esc(b.name)}</option>`).join('')}</select>
         <label class="cm-own" title="A separate branch and folder for this thread, merged when you're happy"><input type="checkbox" id="cm-own" ${d.own ? 'checked' : ''}>${BRANCH_ICON} Own branch</label>
         <button class="send" aria-label="Send">${X.ICON.send}</button>
       </div></form></div>`;
 }
 export async function codeDraftSend() {
   const ta = document.getElementById('msg'), text = ta.value.trim(), d = CM.draft;
-  if (!text || !d?.bot) return X.toast(d?.bot ? 'Type a message' : 'Add a bot to the project first');
+  if (!text || !d?.bot) return X.toast(d?.bot ? 'Type a message' : 'The coding agent isn’t ready. Reload the page.');
   const btn = document.querySelector('.cm-composer .send'); btn.disabled = true;
   try {
     const { key } = await X.api('/api/threads', { method: 'POST', body: { botId: d.bot, projectId: d.project, title: text.replace(/\s+/g, ' ').slice(0, 60), ownBranch: d.own } });
@@ -110,7 +114,6 @@ export async function codeDraftSend() {
 document.addEventListener('change', (e) => {
   if (!CM.draft) return;
   if (e.target.id === 'cm-proj') { CM.draft.project = Number(e.target.value); const v = document.getElementById('msg').value; X.renderMain(); document.getElementById('msg').value = v; }
-  if (e.target.id === 'cm-bot') CM.draft.bot = Number(e.target.value);
   if (e.target.id === 'cm-own') CM.draft.own = e.target.checked;
 });
 document.addEventListener('input', (e) => { if (e.target.id === 'cm-q') { CM.q = e.target.value; const pos = e.target.selectionStart; X.renderSide(); const i = document.getElementById('cm-q'); i.focus(); i.setSelectionRange(pos, pos); } });
@@ -441,7 +444,7 @@ function tabBody(i, tab = CP.tab) {
       return `<p class="muted"><span class="shimmer">Starting ${X.esc(pv.why)}…</span></p><code class="mono small">${X.esc(pv.dir ? `cd ${pv.dir} && ` : '')}${X.esc(pv.cmd)}</code><div class="cp-row"><button class="btn primary small" data-cp="preview-start">Start preview</button></div>`;
     }
     const url = `${location.protocol}//${location.hostname}:${pv.proxyPort}/`;
-    return `<p class="muted small cp-why">Running ${X.esc(pv.why || 'the app')} · reloads when files change</p><div class="cp-row"><code class="mono" title="${X.esc(pv.cmd)}">${X.esc(pv.cmd)}</code><button class="btn small" data-cp="preview-reload">Reload</button><a class="btn small" href="${url}" target="_blank" rel="noopener">Open ↗</a><button class="btn small" data-cp="preview-stop">Stop</button></div>
+    return `<p class="muted small cp-why">Running ${X.esc(pv.why || 'the app')} · reloads when files change</p><div class="cp-row"><code class="mono" title="${X.esc(pv.cmd)}">${X.esc(pv.cmd)}</code><button class="btn small" data-cp="preview-reload">Reload</button><a class="btn small" href="${url}" target="_blank" rel="noopener">Open ↗</a><button class="btn small" data-cp="preview-stop">Stop</button><button class="btn small" data-cp="host" title="Ask the server bot for a container on your LAN. It waits for your OK before creating anything.">Host this app</button></div>
       <iframe class="cp-frame" src="${url}" title="App preview"></iframe><details class="cp-log"><summary>Output</summary><pre class="cp-out">${X.esc(pv.out)}</pre></details>`;
   }
   if (tab === 'terminal') return '<div class="cp-term"></div><p class="hint">A shell in this task’s folder, running as the Nimbus user.</p>';
@@ -719,8 +722,8 @@ document.addEventListener('click', async (e) => {
       X.toast(`Merged into ${CP.info.base}`); return loadCode();
     }
     if (a === 'push') {
-      if (!confirm(`Push ${CP.info.branch} to ${CP.info.remote}?`)) return;
-      t.disabled = true; await X.api(`/api/code/${enc(k)}/push`, { method: 'POST', body: {} }); X.toast('Pushed'); return loadCode();
+      if (!confirm(`${CP.info.changes?.length ? `Commit the ${CP.info.changes.length} changed file${CP.info.changes.length > 1 ? 's' : ''} and push` : 'Push'} ${CP.info.branch} to ${CP.info.remote}?`)) return;
+      t.disabled = true; const r2 = await X.api(`/api/code/${enc(k)}/push`, { method: 'POST', body: {} }); X.toast(r2.committed ? `Committed and pushed` : 'Pushed'); return loadCode();
     }
     if (a === 'tests') { await X.api(`/api/code/${enc(k)}/tests`, { method: 'POST', body: {} }); return loadCode(); }
     if (a === 'send-fail') {
@@ -730,6 +733,11 @@ document.addEventListener('click', async (e) => {
       return;
     }
     if (a === 'preview-start') { t.disabled = true; t.textContent = 'Starting…'; return startPreviewNow(); }
+    if (a === 'host') {
+      t.disabled = true;
+      const r = await X.api(`/api/code2/${enc(k)}/host`, { method: 'POST', body: {} });
+      X.toast('Asked the server bot. Approve the container when its card shows up.'); t.disabled = false; return X.openThread(r.key);
+    }
     if (a === 'preview-settings') return codeProjectModal(X.S.data.projects.find((x) => x.id === CP.info.project.id));
     if (a === 'preview-ask') { await X.api(`/api/threads/${enc(k)}/messages`, { method: 'POST', body: { text: 'Work out how to run this project locally for a preview (install what it needs inside the project only). The app must listen on 127.0.0.1 and the port in $PORT. Then tell me the exact command, from the repo root, so I can put it in the project\'s Preview command.' } }); return X.toast('Asked the bot'); }
     if (a === 'preview-stop') { await X.api(`/api/code/${enc(k)}/preview`, { method: 'POST', body: { stop: true } }); return loadCode(); }

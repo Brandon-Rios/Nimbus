@@ -150,7 +150,7 @@ async function blameModal(k, file) {
   try {
     const d = await api(k, `/blame?path=${enc(file)}`); let prev = '';
     el.querySelector('.c2-blame').innerHTML = `<table class="c2-bt">${d.lines.map((l, n) => { const same = l.sha === prev; prev = l.sha;
-      return `<tr class="${same ? '' : 'top'}"><td class="who" title="${X.esc(l.summary || '')}">${same ? '' : `<code>${l.sha}</code> ${X.esc((l.author || '').split(' ')[0])} · ${l.at ? ago(l.at) : ''}`}</td><td class="ln">${n + 1}</td><td class="code">${X.esc(l.text)}</td></tr>`; }).join('')}</table>`;
+      return `<tr class="${same ? '' : 'top'}"><td class="who" title="${X.esc(l.summary || '')}">${same ? '' : `<code>${X.esc(l.sha || '')}</code> ${X.esc((l.author || '').split(' ')[0])} · ${l.at ? ago(l.at) : ''}`}</td><td class="ln">${n + 1}</td><td class="code">${X.esc(l.text)}</td></tr>`; }).join('')}</table>`;
   } catch (err) { el.querySelector('.c2-blame').innerHTML = `<p class="muted">${X.esc(err.message)}</p>`; }
 }
 

@@ -57,22 +57,92 @@ export function memoryButton(m) {
     <button class="btn primary small" data-mem-add="${m.id}">Add to memory</button></div>`;
 }
 
+// Line diff (longest common subsequence) of an old and new skill, as rows marked + / −. Small inputs only.
+function diffHtml(a, b) {
+  const x = a.split('\n').slice(0, 200), y = b.split('\n').slice(0, 200), n = x.length, m = y.length;
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const rows = []; let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { rows.push(['', x[i]]); i++; j++; }
+    else if (j < m && (i >= n || L[i][j + 1] > L[i + 1][j])) rows.push(['add', y[j++]]);
+    else rows.push(['del', x[i++]]);
+  }
+  return `<pre class="lr-diff">${rows.map(([k, t]) => `<span class="${k}">${k === 'add' ? '+ ' : k === 'del' ? '− ' : '  '}${X.esc(t)}</span>`).join('')}</pre>`;
+}
+
+// ---------- About you (what Nimbus learned about the user) ----------
+const CAT = { preference: 'Preferences', style: 'How you like replies', rule: 'Standing rules', context: 'Your setup and context', personal: 'About you' };
+export async function youPage() {
+  const el = page('What Nimbus knows about you', 'Short facts Nimbus picked up from your messages (preferences, rules, your setup). Confirmed ones go into every bot’s instructions as “About the user”; new ones wait for you here. Passwords, keys and tokens are never kept.');
+  const draw = async () => {
+    let d, L; try { [d, L] = await Promise.all([X.api('/api/profile'), X.api('/api/learn/settings')]); } catch (e) { return fail(e); }
+    const pend = d.items.filter((f) => f.status === 'pending');
+    const row = (f) => `<div class="ex-row lr-fact${f.status === 'pending' ? ' lr-pending' : ''}" data-fact="${f.id}"><span class="ex-grow"><b class="lr-text">${X.esc(f.text)}</b>
+        ${f.conflict ? `<small style="color:var(--warn)">Possible conflict with “${X.esc(f.conflict)}”. Edit or remove the outdated fact.</small>` : ''}
+        <small>${f.status === 'pending' ? '<span class="aa-why">New · not used yet</span>' : ''}${f.hits > 1 ? `seen ${f.hits} times · ` : ''}${ago(f.last_seen)}${f.source && f.source !== 'you' ? ` · <button class="link" data-f-thread="${X.esc(f.source)}">from this chat</button>` : f.source === 'you' ? ' · added by you' : ''}</small></span>
+      <span class="lr-acts">${f.status === 'pending' ? `<button class="btn small primary" data-f-ok="${f.id}">Confirm</button>` : ''}<button class="btn small" data-f-edit="${f.id}">Edit</button><button class="btn small ghost" data-f-del="${f.id}">${f.status === 'pending' ? 'Not right' : 'Forget'}</button></span></div>`;
+    el.querySelector('.ex-main').innerHTML = `<div class="lr-wrap"><div class="lr-bar"><label class="ex-check"><input type="checkbox" class="switch" id="lr-user" ${L.user_learn ? 'checked' : ''}> Learn from my messages</label>
+        <label class="lr-cap">Haiku calls a day <input type="number" min="0" max="100" id="lr-user-cap" value="${L.user_learn_daily}"></label>
+        <label class="ex-check"><input type="checkbox" class="switch" id="lr-auto" ${L.user_learn_auto_confirm ? 'checked' : ''}> Use new facts without asking</label><span class="small muted">${L.today.user} used today</span></div>
+      ${pend.length ? `<p class="lr-count">${pend.length} new fact${pend.length === 1 ? '' : 's'} to check${pend.length > 1 && !pend.some(f => f.conflict) ? ' <button class="btn small" data-f-all>Confirm all</button>' : ''}</p>` : ''}
+      ${d.categories.map((c) => { const fs = d.items.filter((f) => f.category === c); return fs.length ? `<h3 class="ex-h">${CAT[c] || c}</h3><div class="ex-list">${fs.map(row).join('')}</div>` : ''; }).join('') || '<div class="ex-list"><p class="muted">Nothing yet. Tell a bot how you like things done (“I prefer short replies”, “never restart Plex in the evening”) and it shows up here.</p></div>'}
+      <form class="ex-form" id="lr-add"><h3 class="ex-h">Add a fact yourself</h3><div class="ex-quick"><label class="ex-grow">Fact<input name="text" maxlength="200" placeholder="Prefers metric units" required></label>
+        <label>Kind<select name="category">${d.categories.map((c) => `<option value="${c}">${CAT[c] || c}</option>`).join('')}</select></label><button class="btn primary">Add</button></div></form></div>`;
+    el._items = d.items;
+  };
+  const patch = (id, body) => X.api(`/api/profile/${id}`, { method: 'PATCH', body });
+  el.addEventListener('click', async (e) => {
+    const t = e.target, okB = t.closest('[data-f-ok]'), del = t.closest('[data-f-del]'), ed = t.closest('[data-f-edit]'), th = t.closest('[data-f-thread]');
+    try {
+      if (th) { X.closeModal(); return X.openThread(th.dataset.fThread); }
+      if (t.closest('[data-f-all]')) { for (const f of el._items.filter((x) => x.status === 'pending')) await patch(f.id, { status: 'confirmed' }); X.toast('Confirmed: bots use them from their next task', { type: 'success' }); return draw(); }
+      if (okB) { await patch(okB.dataset.fOk, { status: 'confirmed' }); X.toast('Confirmed: bots use it from their next task', { type: 'success' }); return draw(); }
+      if (del) { await X.api(`/api/profile/${del.dataset.fDel}`, { method: 'DELETE', body: {} }); X.toast('Forgotten: it won’t be learned again', { type: 'success' }); return draw(); }
+      if (ed) {
+        const f = el._items.find((x) => String(x.id) === ed.dataset.fEdit);
+        const v = prompt('Edit this fact', f.text); if (!v || !v.trim() || v.trim() === f.text) return;
+        await patch(f.id, { text: v.trim(), status: 'confirmed' }); X.toast('Saved', { type: 'success' }); return draw();
+      }
+    } catch (err) { fail(err); }
+  });
+  el.addEventListener('change', async (e) => {
+    const id = e.target.id;
+    const b = id === 'lr-user' ? { user_learn: e.target.checked } : id === 'lr-user-cap' ? { user_learn_daily: Number(e.target.value) } : id === 'lr-auto' ? { user_learn_auto_confirm: e.target.checked } : null;
+    if (b) try { await X.api('/api/learn/settings', { method: 'PUT', body: b }); X.toast('Saved', { type: 'success' }); } catch (err) { fail(err); }
+  });
+  el.addEventListener('submit', async (e) => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+    try { await X.api('/api/profile', { method: 'POST', body: f }); X.toast('Added: bots use it from their next task', { type: 'success' }); draw(); } catch (err) { fail(err); }
+  });
+  draw();
+}
+
 // ---------- Skills ----------
 export async function skillsPage() {
   const el = page('Skills', 'Step-by-step how-tos every bot loads (Claude Code skills). A bot uses one when its description fits the job. Bots can save new ones after they solve something; you can edit or remove any.');
   const draw = async () => {
     let d; try { d = await X.api('/api/extras/skills'); } catch (e) { return fail(e); }
-    el.querySelector('.ex-main').innerHTML = `<div class="ex-btns"><button class="btn primary small" data-sk-new>New skill</button></div>
-      <div class="ex-list">${d.items.map((s) => `<div class="ex-row"><span class="ex-grow"><b>${X.esc(s.name)} <span class="muted">· by ${X.esc(s.byName)} · ${ago(s.updated)}</span>${s.pending ? ' <span class="aa-why">Waiting for your OK · only its author has it</span>' : ''}</b><small>${X.esc(s.description)}</small></span>
-        ${s.pending ? `<button class="btn small primary" data-sk-ok="${X.esc(s.name)}">Share with all bots</button>` : ''}<button class="btn small" data-sk-edit="${X.esc(s.name)}">${s.pending ? 'Review' : 'Edit'}</button><button class="btn small ghost" data-sk-del="${X.esc(s.name)}">Remove</button></div>`).join('') || '<p class="muted">No skills yet.</p>'}</div>
-      <div id="sk-form"></div>`;
+    let L = {}; try { L = await X.api('/api/learn/settings'); } catch {}
+    const items = [...d.items].sort((a, b) => (!!b.proposal - !!a.proposal) || (!!b.pending - !!a.pending) || a.name.localeCompare(b.name));
+    const from = (s, t, r) => t ? `<button class="link lr-from" data-sk-thread="${X.esc(t)}">${r ? 'drafted from' : 'from'} this chat</button>` : '';
+    const why = { 'many-steps': 'a long task', corrected: 'your correction', fixed: 'a fix it found', 'corrected after use': 'your correction after it was used' };
+    el.querySelector('.ex-main').innerHTML = `<div class="lr-wrap"><div class="lr-bar"><label class="ex-check"><input type="checkbox" class="switch" id="lr-skill" ${L.skill_learn ? 'checked' : ''}> Draft skills from work</label>
+        <label class="lr-cap">Haiku calls a day <input type="number" min="0" max="100" id="lr-skill-cap" value="${L.skill_learn_daily ?? 5}"></label>
+        <span class="small muted">${L.today?.skills ?? 0} used today</span><span class="ex-grow"></span><button class="btn primary small" data-sk-new>New skill</button></div>
+      <p class="small muted lr-note">After a long task, a correction, or a fix a bot found itself, a quick Haiku check may draft a skill. Drafts reach no bot until you share them.</p>
+      <div class="ex-list">${items.map((s) => `<div class="ex-row lr-skill${s.pending || s.proposal ? ' lr-pending' : ''}"><span class="ex-grow"><b>${X.esc(s.name)} <span class="muted">· ${s.auto ? 'drafted automatically' : 'by ' + X.esc(s.byName)} · ${ago(s.updated)}</span>${s.pending ? ` <span class="aa-why">${s.auto ? 'Draft · no bot has it yet' : 'Waiting for your OK · only its author has it'}</span>` : ''}</b><small>${X.esc(s.description)}${s.auto && s.reason ? ` · from ${why[s.reason] || X.esc(s.reason)}` : ''} ${from(s, s.thread, s.auto)}</small>
+        ${s.proposal ? `<div class="lr-prop"><div class="lr-prop-h"><b>Suggested update</b><span class="muted small">from ${X.esc(why[s.proposal.reason] || s.proposal.reason || 'a bot')} · ${ago(s.proposal.at)}</span>${from(s, s.proposal.thread, false)}</div>${diffHtml(`description: ${s.description}\n\n${s.body}`, `description: ${s.proposal.description || s.description}\n\n${s.proposal.body}`)}
+          <div class="ex-btns"><button class="btn small ghost" data-sk-prop-no="${X.esc(s.name)}">Reject</button><button class="btn small primary" data-sk-prop-ok="${X.esc(s.name)}">Accept update</button></div></div>` : ''}</span>
+        <span class="lr-acts">${s.pending ? `<button class="btn small primary" data-sk-ok="${X.esc(s.name)}">Share with all bots</button>` : ''}${s.by && !s.auto ? `<button class="btn small" data-sk-rev="${X.esc(s.name)}">Ask ${X.esc(s.byName)} to revise</button>` : ''}<button class="btn small" data-sk-edit="${X.esc(s.name)}">${s.pending ? 'Review' : 'Edit'}</button><button class="btn small ghost" data-sk-del="${X.esc(s.name)}">Remove</button></span></div>`).join('') || '<p class="muted">No skills yet.</p>'}</div>
+      <div id="sk-form"></div></div>`;
     el._items = d.items;
   };
   const form = (s = {}) => {
     const box = el.querySelector('#sk-form');
     box.innerHTML = `<form class="ex-form" id="sk-f"><h3 class="ex-h">${s.name ? 'Edit ' + X.esc(s.name) : 'New skill'}</h3>
       <label>Name<input name="name" value="${X.esc(s.name || '')}" placeholder="restart-immich" pattern="[a-z0-9][a-z0-9-]{1,48}" ${s.name ? 'readonly' : ''} required></label>
-      <label>When to use it (bots read this to decide)<input name="description" value="${X.esc(s.description || '')}" placeholder="Use when Immich photos won’t load or the Immich container is down" required></label>
+      <label>When to use it (bots read this to decide)<input name="description" value="${X.esc(s.description || '')}" placeholder="Use when Plex photos won’t load or the Plex container is down" required></label>
       <label>Steps (Markdown)<textarea name="body" rows="12" required>${X.esc(s.body || '')}</textarea></label>
       <div class="ex-btns"><button class="btn primary">Save</button><button type="button" class="btn ghost" data-sk-cancel>Cancel</button></div></form>`;
     box.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -81,12 +151,30 @@ export async function skillsPage() {
     if (e.target.closest('[data-sk-new]')) return form();
     if (e.target.closest('[data-sk-cancel]')) return (el.querySelector('#sk-form').innerHTML = '');
     const ed = e.target.closest('[data-sk-edit]'); if (ed) return form(el._items.find((s) => s.name === ed.dataset.skEdit));
+    const th = e.target.closest('[data-sk-thread]'); if (th) { X.closeModal(); return X.openThread(th.dataset.skThread); }
+    const pOk = e.target.closest('[data-sk-prop-ok]'), pNo = e.target.closest('[data-sk-prop-no]');
+    if (pOk || pNo) {
+      const n = encodeURIComponent((pOk || pNo).dataset[pOk ? 'skPropOk' : 'skPropNo']);
+      try { await X.api(`/api/extras/skills/${n}/proposal`, { method: pOk ? 'POST' : 'DELETE', body: {} }); X.toast(pOk ? 'Updated: every bot has the new version from its next task' : 'Suggestion dropped', { type: 'success' }); draw(); } catch (err) { fail(err); }
+      return;
+    }
+    const rev = e.target.closest('[data-sk-rev]');
+    if (rev) {
+      const what = prompt(`What should change in ${rev.dataset.skRev}? The bot writes a new version and it waits for your OK.`);
+      if (!what || !what.trim()) return;
+      try { await X.api(`/api/extras/skills/${encodeURIComponent(rev.dataset.skRev)}/revise`, { method: 'POST', body: { feedback: what.trim() } }); X.toast('Revision started: you will see it in the bot’s Routines chat', { type: 'success' }); } catch (err) { fail(err); }
+      return;
+    }
     const del = e.target.closest('[data-sk-del]');
     const ok = e.target.closest('[data-sk-ok]');
     if (ok) { try { await X.api(`/api/extras/skills/${ok.dataset.skOk}/approve`, { method: 'POST', body: {} }); X.toast('Shared: every bot has it from its next task', { type: 'success' }); draw(); } catch (err) { fail(err); } return; }
     if (del && confirm(`Remove the skill ${del.dataset.skDel}? Bots stop using it from their next task (a copy is kept in data/shared/skills/.trash).`)) {
       try { await X.api(`/api/extras/skills/${del.dataset.skDel}`, { method: 'DELETE' }); draw(); } catch (err) { fail(err); }
     }
+  });
+  el.addEventListener('change', async (e) => {
+    const k = e.target.id === 'lr-skill' ? { skill_learn: e.target.checked } : e.target.id === 'lr-skill-cap' ? { skill_learn_daily: Number(e.target.value) } : null;
+    if (k) try { await X.api('/api/learn/settings', { method: 'PUT', body: k }); X.toast('Saved', { type: 'success' }); } catch (err) { fail(err); }
   });
   el.addEventListener('submit', async (e) => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
@@ -106,7 +194,7 @@ export async function connectorsPage() {
       <form class="ex-form" id="cn-f"><h3 class="ex-h">Add a connector</h3>
         <label>Name<input name="name" placeholder="Home Assistant" required></label>
         <div class="cn-kind"><label><input type="radio" name="kind" value="url" checked> URL</label><label><input type="radio" name="kind" value="command"> Command</label></div>
-        <div data-k="url"><label>Server URL<input name="url" placeholder="http://192.168.1.50:8123/api/mcp"></label>
+        <div data-k="url"><label>Server URL<input name="url" placeholder="http://192.0.2.50:8123/api/mcp"></label>
           <label>Headers, one per line (kept on the server, never shown to bots)<textarea name="headers" rows="2" placeholder="Authorization: Bearer <long-lived token>"></textarea></label>
           <label class="ex-check"><input type="checkbox" name="sse"> Old-style SSE server</label></div>
         <div data-k="command" hidden><label>Command<input name="command" placeholder="npx -y @modelcontextprotocol/server-memory"></label>

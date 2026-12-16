@@ -71,10 +71,11 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError err) { handleSsl(h, err); }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                // Our own server stays in the app; other links open in the phone's browser.
+                // Our own server stays in the app; other links (docs, Google sign-in pages, etc.) open in the browser,
+                // except Google sign-in, which must finish in the app so the session cookie lands here.
                 Uri u = r.getUrl(), base = Uri.parse(Trust.serverUrl(MainActivity.this));
                 String host = u.getHost() == null ? "" : u.getHost();
-                if (host.equals(base.getHost())) return false;
+                if (host.equals(base.getHost()) || host.equals("accounts.google.com")) return false;
                 startActivity(new Intent(Intent.ACTION_VIEW, u));
                 return true;
             }

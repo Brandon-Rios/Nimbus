@@ -1,6 +1,7 @@
 // Nimbus smoke tests: start a throwaway server on an empty data folder and check the core API (login, lockout,
 // hooks, chats, uploads, file delete, redact, skills, settings, security headers). No Claude calls, so no usage.
 // Run: npm test   (uses port 8795 and a temp folder, both removed afterwards)
+import { createHmac } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,11 +9,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+// Hook calls carry the run's own token: "<run id>.<HMAC of the run id under the hook secret>" (runner.js runToken).
+const tok = (run) => ({ 'x-nimbus-hook': `${run}.${createHmac('sha256', HOOK).update(String(run)).digest('hex')}` });
 const PORT = 8795, BASE = `http://127.0.0.1:${PORT}`, PW = 'pw-test-' + process.pid, HOOK = 'hook-test-' + process.pid;
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-test-'));
 const srv = spawn(process.execPath, ['--no-warnings', 'server.js'], {
   cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(PORT), NIMBUS_HTTPS_PORT: '0', NIMBUS_DATA: DATA, NIMBUS_PASSWORD: PW, NIMBUS_HOOK_TOKEN: HOOK, NIMBUS_TRUSTED_PROXIES: '' },
+  env: { PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(PORT), NIMBUS_HTTPS_PORT: '0', NIMBUS_DATA: DATA, NIMBUS_PASSWORD: PW, NIMBUS_HOOK_TOKEN: HOOK, NIMBUS_TRUSTED_PROXIES: '127.0.0.1' },
 });
 let log = ''; srv.stdout.on('data', (d) => { log += d; }); srv.stderr.on('data', (d) => { log += d; });
 
@@ -57,11 +60,11 @@ async function main() {
   await test('static files can’t escape public/', async () => { const r = await req('GET', '/../server.js'); ok(!/registerFiles/.test(r.text), 'leaked server.js'); });
   await test('hooks refuse a wrong token', async () => eq((await req('POST', '/api/hook/pretool', {}, { 'x-nimbus-hook': 'wrong' })).status, 403));
   await test('skills hook needs a running bot', async () => {
-    eq((await req('GET', '/api/hook/skill?run=999', undefined, { 'x-nimbus-hook': HOOK })).status, 403, 'no run');
+    eq((await req('GET', '/api/hook/skill?run=999', undefined, tok(999))).status, 403, 'no run');
     const bot = (await req('POST', '/api/bots', { name: 'Hook Bot' })).json.id;
     const run = Number(db.prepare("INSERT INTO runs (bot_id, thread, status) VALUES (?, ?, 'running')").run(bot, 'bot:' + bot).lastInsertRowid);
-    eq((await req('GET', `/api/hook/skill?run=${run}`, undefined, { 'x-nimbus-hook': HOOK })).status, 200, 'running run');
-    const s = await req('POST', `/api/hook/skill?run=${run}`, { name: 'test-skill', description: 'Use in tests', body: 'Step 1' }, { 'x-nimbus-hook': HOOK });
+    eq((await req('GET', `/api/hook/skill?run=${run}`, undefined, tok(run))).status, 200, 'running run');
+    const s = await req('POST', `/api/hook/skill?run=${run}`, { name: 'test-skill', description: 'Use in tests', body: 'Step 1' }, tok(run));
     eq(s.status, 200, 'save');
     const list = (await req('GET', '/api/extras/skills')).json.items; ok(list.find((x) => x.name === 'test-skill')?.pending, 'bot skill waits for OK');
     ok(fs.existsSync(path.join(DATA, 'bots', String(bot), '.claude', 'skills', 'test-skill')), 'author has it');
@@ -69,7 +72,56 @@ async function main() {
     await req('POST', '/api/extras/skills/test-skill/approve', {});
     ok(fs.existsSync(path.join(DATA, 'bots', String(other), '.claude', 'skills', 'test-skill')), 'shared after OK');
     db.prepare("UPDATE runs SET status='done' WHERE id=?").run(run);
-    eq((await req('GET', `/api/hook/skill?run=${run}`, undefined, { 'x-nimbus-hook': HOOK })).status, 403, 'finished run');
+    eq((await req('GET', `/api/hook/skill?run=${run}`, undefined, tok(run))).status, 403, 'finished run');
+  });
+  await test('skill revision: only bot-written skills, and a change is needed', async () => {
+    eq((await req('POST', '/api/extras/skills/no-such-skill/revise', { feedback: 'shorter' })).status, 404, 'missing');
+    eq((await req('POST', '/api/extras/skills/test-skill/revise', { feedback: '' })).status, 400, 'no change text');
+    eq((await req('PUT', '/api/extras/skills/user-skill', { description: 'Use by hand', body: 'Step 1' })).status, 200, 'user skill');
+    eq((await req('POST', '/api/extras/skills/user-skill/revise', { feedback: 'shorter' })).status, 400, 'not a bot skill');
+  });
+  await test('learning summary is a list (empty on a new install)', async () => {
+    const r = await req('GET', '/api/extras/learning'); eq(r.status, 200, 'status'); ok(Array.isArray(r.json.items), 'items');
+  });
+  await test('Nimbus Code has a built-in coding agent that stays out of the bot list', async () => {
+    const st = (await req('GET', '/api/state')).json;
+    ok(st.codeAgent?.id, 'agent in state'); eq(st.codeAgent.name, 'Code', 'agent name');
+    ok(!st.bots.some((b) => b.id === st.codeAgent.id), 'not in the bot list');
+    eq((await req('GET', '/api/state')).json.codeAgent.id, st.codeAgent.id, 'one agent, made once');
+    const asker = (await req('POST', '/api/bots', { name: 'Asker' })).json.id;
+    const run = Number(db.prepare("INSERT INTO runs (bot_id, thread, status) VALUES (?, ?, 'running')").run(asker, 'bot:' + asker).lastInsertRowid);
+    eq((await req('POST', '/api/hook/ask', { fromRun: run, to: '#' + st.codeAgent.id, text: 'hi', wait: false }, tok(run))).status, 404, 'bots can’t message it');
+    db.prepare("UPDATE runs SET status='done' WHERE id=?").run(run);
+  });
+  await test('approval: the hook waits and wakes on the decision, a second decision is refused', async () => {
+    db.prepare("INSERT OR IGNORE INTO runs (id, bot_id, thread, status) VALUES (999003, 1, 'bot:1', 'running')").run(); // hook tokens only work for running runs
+    const id = Number(db.prepare("INSERT INTO approvals (run_id, bot_id, thread, tool, input) VALUES (999003, 1, 'bot:1', 'Bash', '{\"command\":\"ls\"}')").run().lastInsertRowid);
+    const waiting = req('GET', `/api/hook/approval/${id}`, undefined, tok(999003));
+    await new Promise((r) => setTimeout(r, 200));
+    eq((await req('POST', `/api/approvals/${id}`, { decision: 'approve' })).status, 200, 'decide');
+    eq((await waiting).json.status, 'approved', 'hook woke with the decision');
+    eq((await req('POST', `/api/approvals/${id}`, { decision: 'reject' })).status, 409, 'second decision refused');
+  });
+  await test('routes moved into modules still answer: projects, threads and Nimbus Code', async () => {
+    const pr = await req('POST', '/api/projects', { name: 'Route check', members: [1] });
+    eq(pr.status, 200, 'create project');
+    eq((await req('PATCH', `/api/projects/${pr.json.id}`, { name: 'Route check 2' })).status, 200, 'rename project');
+    eq((await req('DELETE', `/api/projects/${pr.json.id}`, {})).status, 200, 'delete project');
+    eq((await req('GET', '/api/code/repos')).status, 200, 'code repos list');
+  });
+  await test('team memory: a bot-written fact reads as unverified until the user verifies it', async () => {
+    const add = await req('POST', '/api/hook/facts', { text: 'test fact zebra', topic: 't' }, tok(999003));
+    eq(add.status, 200, 'add');
+    const find = async () => (await req('GET', '/api/hook/facts?q=zebra', undefined, tok(999003))).json.items.find((f) => f.id === add.json.id);
+    eq((await find()).unverified, true, 'bot fact');
+    eq((await req('PATCH', `/api/extras/facts/${add.json.id}`, { verified: 1 })).status, 200, 'verify');
+    eq((await find()).unverified, false, 'after verify');
+  });
+  await test('sandbox access: the server data can\'t be opened to a bot, the SSH folder can', async () => {
+    eq((await req('PUT', '/api/settings', { sandbox_access: JSON.stringify({ 4: ['~/nimbus/data/nimbus.db'] }) })).status, 400, 'database');
+    eq((await req('PUT', '/api/settings', { sandbox_access: JSON.stringify({ 4: ['~/.claude/.credentials.json'] }) })).status, 400, 'claude login');
+    eq((await req('PUT', '/api/settings', { sandbox_access: '{bad' })).status, 400, 'bad json');
+    eq((await req('PUT', '/api/settings', { sandbox_access: JSON.stringify({ 4: ['~/.ssh'] }) })).status, 200, 'ssh');
   });
   await test('bot web pages are served sandboxed', async () => {
     const f = await upload('page.html', Buffer.from('<script>1</script>').toString('base64'), 'text/html');
@@ -206,8 +258,51 @@ async function main() {
   });
   await test('widgets: list is empty for a bot with none', async () => { const r = await req('GET', '/api/widgets?bot=1'); eq(r.status, 200); eq(r.json.widgets.length, 0); });
   await test('widgets: pinning a missing widget is a 404', async () => eq((await req('POST', '/api/widgets/999/pin', {})).status, 404));
-  await test('widgets: bots must be in a run to propose one', async () => eq((await req('POST', '/api/hook/widgets', { runId: 1, action: 'list' }, { 'x-nimbus-hook': HOOK })).status, 400));
+  await test('widgets: bots must be in a running run to propose one', async () => eq((await req('POST', '/api/hook/widgets', { runId: 1, action: 'list' }, tok(1))).status, 403));
   await test('widgets: the bot hook needs the hook token', async () => eq((await req('POST', '/api/hook/widgets', { runId: 1, action: 'list' })).status, 403));
+  // Locks out 127.0.0.1 itself, so it runs last among the login tests.
+  await test('X-Forwarded-For is ignored unless the sender is a trusted proxy', async () => {
+    eq((await req('PUT', '/api/settings', { trusted_proxies: '192.0.2.1' })).status, 200, 'set proxies');
+    for (let i = 0; i < 8; i++) await req('POST', '/api/login', { password: 'bad' }, { 'x-forwarded-for': '10.6.6.6' });
+    eq((await req('POST', '/api/login', { password: PW }, { 'x-forwarded-for': '10.6.6.5' })).status, 429, 'spoofed address dodged the lockout');
+  });
+  await test('document library searches past the original 200 rows, sorts and paginates', async () => {
+    const d = (await req('POST', '/api/docs', {title:'A library test', markdown:'One unusual phrase: Jasmine 12%'})).json;
+    const insert = db.prepare("INSERT INTO docs(id,title,updated_at,bot_id) VALUES (?,?,unixepoch()+1,1)");
+    for (let i = 0; i < 205; i++) insert.run('library_fixture_'+i, 'Report '+i);
+    const list = async query => (await req('GET', '/api/docs?library=1&'+query)).json;
+    eq((await req('GET', '/api/docs')).json.length, 200);
+    const matches = await list('q=jasmine%2012%25');
+    eq(matches.total, 1);
+    eq(matches.items[0].id, d.id);
+    ok(matches.items[0].preview.includes('Jasmine'), 'text preview');
+    const page = await list('view=bots&offset=192');
+    eq(page.total, 205); eq(page.items.length, 13);
+    eq((await list('sort=title')).items[0].id, d.id);
+    db.prepare("DELETE FROM docs WHERE id GLOB 'library_fixture_*'").run();
+  });
+  await test('document stars, comments and reversible archive leave content and history intact', async () => {
+    const d = (await req('POST', '/api/docs', {title:'Review draft', markdown:'Keep this paragraph.'})).json;
+    const url = '/api/docs/' + d.id;
+    const flag = (field,value) => req('PATCH', url+'/library', { field, value });
+    const contains = async view => (await req('GET', '/api/docs?library=1&view='+view)).json.items.some(i => i.id === d.id);
+    eq((await flag('title',true)).status, 400);
+    eq((await flag('starred',true)).status, 200);
+    ok(await contains('starred'), 'star');
+    const comment = (await req('POST', url+'/comments', {body:'Review this'})).json;
+    ok(await contains('review'), 'open comment');
+    await req('POST', url+'/comments/'+comment.id+'/resolve', {});
+    ok(!await contains('review'), 'resolved comment');
+    await flag('archived',true);
+    ok(await contains('archive') && !await contains('all'), 'archived');
+    await flag('archived',false);
+    ok(await contains('starred'), 'star preserved');
+    const restored = (await req('GET', url)).json;
+    eq(restored.rev, d.rev); eq(restored.blocks[0].md, 'Keep this paragraph.');
+    eq((await req('GET', url+'/export/md')).status, 200);
+    await req('DELETE', url, {});
+    eq(db.prepare('SELECT count(*) n FROM doc_library WHERE doc_id=?').get(d.id).n, 0);
+  });
   await test('sign out ends the session', async () => {
     await req('POST', '/api/logout', {}); eq((await req('GET', '/api/state')).status, 401);
   });

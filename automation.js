@@ -1,7 +1,8 @@
-// Automation that runs on the server without Claude: playbooks (saved fixes), the watchdog,
+// Automation that runs on the server without Claude: playbooks (saved fixes), the homelab watchdog,
 // the morning digest, shared team memory, hand-off rules between bots, scheduled messages,
 // weekly budgets per bot and a read-only status page. Claude is only called when a rule says so.
 import crypto from 'node:crypto';
+import { record } from './trajectory.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import https from 'node:https';
@@ -9,7 +10,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { botEnv } from './sandbox.js';
 import { db, q, getSetting, setSetting, botDir } from './db.js';
-import { runBot, addMessage, runGuards, afterRun, HOOK_TOKEN } from './runner.js';
+import { runBot, addMessage, runGuards, afterRun, hookRun } from './runner.js';
 import { broadcast } from './events.js';
 import { builtIn } from './threads.js';
 
@@ -24,6 +25,9 @@ CREATE TABLE IF NOT EXISTS team_facts (id INTEGER PRIMARY KEY AUTOINCREMENT, tex
 CREATE TABLE IF NOT EXISTS chains (id INTEGER PRIMARY KEY AUTOINCREMENT, from_bot INTEGER NOT NULL, match TEXT DEFAULT '', to_bot INTEGER NOT NULL, note TEXT DEFAULT '', enabled INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS scheduled (id INTEGER PRIMARY KEY AUTOINCREMENT, thread TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, done INTEGER DEFAULT 0, created_at INTEGER DEFAULT (unixepoch()));
 `);
+// Bot-written facts start unverified until the user marks them checked (team memory is shared, so a bot could plant one).
+try { db.exec('ALTER TABLE team_facts ADD COLUMN verified INTEGER DEFAULT 0'); } catch { /* already there */ }
+
 const now = () => Math.floor(Date.now() / 1000);
 const botName = (id) => q('SELECT name FROM bots WHERE id=?').get(Number(id))?.name || 'Bot';
 const general = (id) => 'bot:' + Number(id);
@@ -121,11 +125,12 @@ async function sweepOne(id) {
   else if (down && w.wake) runBot({ botId: w.bot_id, thread: general(w.bot_id), source: 'watchdog',
     prompt: `Nimbus watchdog: "${w.name}" (${w.kind} ${w.target}) stopped answering: ${r.detail}. Find out why and fix it if it's safe; otherwise tell the user what you found. Reply briefly.` });
 }
-// First start: a couple of checks every install has; add your own services in Watchdog.
+// First start: watch the internet and this server's disk.
 function seed() {
   if (q('SELECT COUNT(*) AS n FROM watches').get().n || getSetting('watch_seeded')) return;
   setSetting('watch_seeded', '1');
-  for (const [n, k, t] of [['Internet', 'tcp', '1.1.1.1:443'], ['Nimbus disk', 'disk', '/:90']]) q('INSERT INTO watches (name, kind, target, bot_id) VALUES (?,?,?,?)').run(n, k, t, null);
+  const list = [['Internet', 'tcp', '1.1.1.1:443', null], ['Disk', 'disk', '/:90', null]];
+  for (const [n, k, t, b] of list) q('INSERT INTO watches (name, kind, target, bot_id) VALUES (?,?,?,?)').run(n, k, t, b);
 }
 // Bots with something of theirs down look worried in the sidebar.
 export function moods() {
@@ -155,13 +160,14 @@ function matches(rule, text) {
   if (re) { try { return new RegExp(re[1], re[2] || 'i').test(text); } catch { return false; } }
   return text.toLowerCase().includes(m.toLowerCase());
 }
-afterRun.push(({ botId, thread, msg, depth, stopped }) => {
+afterRun.push(({ botId, thread, msg, depth, stopped, runId }) => {
   if (stopped || msg?.kind !== 'text' || depth >= MAX_CHAIN) return;
   for (const c of q('SELECT * FROM chains WHERE enabled=1 AND from_bot=?').all(botId)) {
     if (!matches(c.match, msg.body) || c.to_bot === botId) continue;
     broadcast('handoff', { from: botId, to: c.to_bot });
+    record(runId, 'handoff', { bot: botId, to: c.to_bot, thread, kind: 'chain', rule: c.note || c.match || '' });
     addMessage(thread, 'system', 'note', `↪ Handed to ${botName(c.to_bot)}${c.note ? ` (${c.note})` : ''}.`);
-    runBot({ botId: c.to_bot, thread: builtIn(c.to_bot, 'inbox'), source: 'chain', depth: depth + 1,
+    runBot({ botId: c.to_bot, thread: builtIn(c.to_bot, 'inbox'), source: 'chain', depth: depth + 1, parentRun: runId,
       prompt: `Hand-off from ${botName(botId)}${c.note ? ` — rule: ${c.note}` : ''}. Its reply:\n\n${msg.body}\n\nDo your part. Reply briefly.` });
   }
 });
@@ -176,7 +182,12 @@ export function digest() {
   const plays = q('SELECT name, last_ok, last_run FROM playbooks WHERE last_run >= ? ORDER BY last_run DESC LIMIT 8').all(since);
   const later = q('SELECT thread, text, at FROM scheduled WHERE done=0 AND at <= ? ORDER BY at LIMIT 8').all(now() + 86400);
   const watched = q('SELECT COUNT(*) AS n, SUM(state=\'up\') AS up FROM watches WHERE enabled=1').get();
-  return { changes, down, failed, runs, plays, later, watched };
+  const completed = q("SELECT COUNT(*) AS n FROM runs WHERE status='done' AND ended_at>=?").get(since).n;
+  const goals = q(`SELECT r.name,r.id,r.goal,COUNT(t.id) AS total,COUNT(CASE WHEN t.status='done' THEN 1 END) AS done,
+    COUNT(CASE WHEN t.status='blocked' THEN 1 END) AS blocked FROM rooms r LEFT JOIN room_tasks t ON t.room_id=r.id
+    GROUP BY r.id HAVING r.goal<>'' OR COUNT(t.id)>0 ORDER BY blocked DESC, total-done DESC, r.id DESC LIMIT 4`).all();
+  const pending = q("SELECT COUNT(*) AS n FROM user_profile WHERE status='pending'").get().n;
+  return { changes, down, failed, runs, plays, later, watched, completed, goals, pending };
 }
 
 // ---------- scheduled messages ----------
@@ -191,12 +202,12 @@ function dueMessages() {
 
 // ---------- status page ----------
 const STATUS_HTML = (rows, at) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="60"><title>Status</title><link rel="icon" href="/icon-32.png"><style>
+<meta http-equiv="refresh" content="60"><title>Homelab status</title><link rel="icon" href="/icon-32.png"><style>
 body{font:15px system-ui,sans-serif;background:#0f1a45;color:#eef2ff;margin:0;display:flex;justify-content:center}main{width:min(560px,92vw);padding:40px 0}
 h1{font-size:22px;margin:0 0 4px}p{color:#9aa6d6;margin:0 0 24px}.all{padding:14px 16px;border-radius:12px;margin-bottom:18px;font-weight:600}
 .ok{background:#14532d}.bad{background:#7f1d1d}ul{list-style:none;padding:0;margin:0;background:#16204a;border-radius:12px;overflow:hidden}
 li{display:flex;justify-content:space-between;padding:12px 16px;border-top:1px solid #23306a}li:first-child{border:0}.s{font-size:13px}.up{color:#4ade80}.down{color:#f87171}.unknown{color:#9aa6d6}
-</style></head><body><main><h1>☁️ Status</h1><p>Checked every 2 minutes · updated ${at}</p>
+</style></head><body><main><h1>☁️ Homelab status</h1><p>Checked every 2 minutes · updated ${at}</p>
 ${rows.some((r) => r.state === 'down') ? '<div class="all bad">Something is down</div>' : '<div class="all ok">Everything is running</div>'}
 <ul>${rows.map((r) => `<li><span>${r.name.replace(/[<>&]/g, '')}</span><span class="s ${r.state}">${r.state === 'up' ? '● Up' : r.state === 'down' ? '● Down' : '○ Checking'}</span></li>`).join('')}</ul></main></body></html>`;
 
@@ -242,7 +253,7 @@ export function registerAutomation(route, { json, body, postToThread }) {
     json(res, 200, await check(w));
   });
   route('GET', '/api/extras/watch-log', (req, res) => json(res, 200, { items: q('SELECT l.*, w.name FROM watch_log l JOIN watches w ON w.id=l.watch_id ORDER BY l.id DESC LIMIT 50').all() }));
-  crud('facts', 'team_facts', ['text', 'topic', 'bot_id'], (b) => { if ('text' in b && !String(b.text).trim()) throw new Error('Empty'); if ('bot_id' in b) b.bot_id = int(b.bot_id); return b; });
+  crud('facts', 'team_facts', ['text', 'topic', 'bot_id', 'verified'], (b) => { if ('verified' in b) b.verified = b.verified ? 1 : 0; if ('text' in b && !String(b.text).trim()) throw new Error('Empty'); if ('bot_id' in b) b.bot_id = int(b.bot_id); return b; });
   route('GET', '/api/extras/facts/search', (req, res, _p, url) => {
     const words = String(url.searchParams.get('q') || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
     const rows = q('SELECT * FROM team_facts ORDER BY updated_at DESC').all()
@@ -270,17 +281,18 @@ export function registerAutomation(route, { json, body, postToThread }) {
   });
   route('DELETE', '/api/extras/scheduled/:id', (req, res, p) => { q('DELETE FROM scheduled WHERE id=? AND done=0').run(Number(p.id)); broadcast('extras', { what: 'scheduled' }); json(res, 200, { ok: true }); });
   // Bots (bin/facts.mjs, inside a run): search and add team memory.
-  const hookBot = (req, url) => { const t = String(req.headers['x-nimbus-hook'] || ''); if (t.length !== HOOK_TOKEN.length || !crypto.timingSafeEqual(Buffer.from(t), Buffer.from(HOOK_TOKEN))) return null; return q("SELECT bot_id FROM runs WHERE id=? AND status='running'").get(Number(url.searchParams.get('run')))?.bot_id ?? null; };
+  const hookBot = (req) => { const id = hookRun(req); return id == null ? null : (q("SELECT bot_id FROM runs WHERE id=? AND status='running'").get(id)?.bot_id ?? null); };
   route('GET', '/api/hook/facts', (req, res, _p, url) => {
-    if (hookBot(req, url) == null) return json(res, 403, { error: 'forbidden' });
+    if (hookBot(req) == null) return json(res, 403, { error: 'forbidden' });
     const words = String(url.searchParams.get('q') || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
     const rows = q('SELECT f.*, b.name AS bot FROM team_facts f LEFT JOIN bots b ON b.id=f.bot_id ORDER BY f.updated_at DESC').all()
       .map((f) => ({ ...f, score: words.filter((w) => (f.text + ' ' + f.topic).toLowerCase().includes(w)).length }))
-      .filter((f) => !words.length || f.score).sort((a, b) => b.score - a.score).slice(0, words.length ? 15 : 40);
+      .filter((f) => !words.length || f.score).sort((a, b) => b.score - a.score).slice(0, words.length ? 15 : 40)
+      .map((f) => ({ ...f, unverified: f.bot_id != null && !f.verified }));
     json(res, 200, { items: rows });
   });
   route('POST', '/api/hook/facts', async (req, res, _p, url) => {
-    const bot = hookBot(req, url); if (bot == null) return json(res, 403, { error: 'forbidden' });
+    const bot = hookBot(req); if (bot == null) return json(res, 403, { error: 'forbidden' });
     const b = await body(req), text = String(b.text || '').trim().slice(0, 2000);
     if (!text) return json(res, 400, { error: 'empty' });
     const r = q('INSERT INTO team_facts (text, topic, bot_id) VALUES (?,?,?)').run(text, String(b.topic || '').slice(0, 40), bot || null);
