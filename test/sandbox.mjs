@@ -11,11 +11,15 @@ process.env.NIMBUS_BOT_MEM = String(2 * 1024 ** 3); // a 2 GB cap for the test
 const { DATA_DIR } = await import('../db.js');
 const DATA_DIR_TEST = DATA_DIR;
 const { sandboxWanted, toggleSandboxList, wrap, bwrapWorks, botEnv, accessPath, masks } = await import('../sandbox.js');
+// The copy of Nimbus under test (sandbox.js protects its own data/ and .env), wherever it is checked out:
+// ~/nimbus on a normal install, ~/nimbus-public for the public copy. NT is the same folder written with ~.
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 
 let pass = 0; const failed = [];
 const t = (name, fn) => { try { fn(); pass++; console.log('  ok  ', name); } catch (e) { failed.push(name); console.log('  FAIL', name, '-', e.message); } };
 const eq = (a, b, what = '') => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what} expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
 const HOME = os.homedir();
+const NT = ROOT.startsWith(HOME + path.sep) ? '~/' + path.relative(HOME, ROOT) : null;
 const botDir = path.join(tmp, 'bot');
 fs.mkdirSync(botDir, { recursive: true });
 const projDir = path.join(HOME, '.claude', 'projects', botDir.replace(/[^A-Za-z0-9]/g, '-')); // wrap makes it; removed at the end
@@ -44,20 +48,22 @@ t('the bot switch adds or removes one bot and keeps the rest', () => {
 });
 
 t('extra access never opens the server data, the Claude login or anything outside the home folder', () => {
-  const N = path.join(HOME, 'nimbus');
+  const N = ROOT;
   for (const p of [`${N}/data/nimbus.db`, `${N}/data/secret.key`, `${N}/data/admin.token`, `${N}/.env`, `${N}/data`, `${N}/data/bots/4`, '~/.claude/.credentials.json', '~/.claude', '~', '/etc', '~/../root']) eq(accessPath(p), null, p);
 });
 t('a granted folder that holds Nimbus data or .env gets them covered; the per-bot grants for #3, #10, #20 are accepted', () => {
-  const N = path.join(HOME, 'nimbus');
-  eq(accessPath('~/nimbus'), N);
+  const N = ROOT;
+  if (!NT) return console.log('   (skipped: this copy is outside the home folder, so it can\'t be granted)');
+  eq(accessPath(NT), N);
   eq(masks(N), [`${N}/data`, `${N}/.env`]);
   eq(masks(path.join(HOME, 'code')), []);
-  for (const p of ['~/nimbus', '~/code', '~/.gitconfig', '~/nimbus-public', '~/nimbus-local']) if (!accessPath(p)) throw new Error('refused ' + p);
-  const [, a] = wrap('/bin/true', [], botDir, { homeRo: ['~/nimbus'] });
+  for (const p of [NT, '~/code', '~/.gitconfig', '~/nimbus-public', '~/nimbus-local']) if (!accessPath(p)) throw new Error('refused ' + p);
+  const [, a] = wrap('/bin/true', [], botDir, { homeRo: [NT] });
   const at = (flag, p) => a.findIndex((x, i) => x === flag && a[i + 1] === p);
-  if (at('--tmpfs', `${N}/data`) < 0) throw new Error('data/ not covered');
+  const hasData = fs.existsSync(`${N}/data`); // a copy that has never run has no data/ to cover
+  if (hasData && at('--tmpfs', `${N}/data`) < 0) throw new Error('data/ not covered');
   if (!a.some((x, i) => x === '/dev/null' && a[i + 1] === `${N}/.env`) && fs.existsSync(`${N}/.env`)) throw new Error('.env not covered');
-  if (at('--bind', botDir) < at('--tmpfs', `${N}/data`)) throw new Error('own folder bound before the cover, so it would be hidden');
+  if (hasData && at('--bind', botDir) < at('--tmpfs', `${N}/data`)) throw new Error('own folder bound before the cover, so it would be hidden');
   eq(accessPath('~/.ssh'), path.join(HOME, '.ssh'));
   eq(accessPath(`${N}/data/bots/4/.pw`), `${N}/data/bots/4/.pw`, 'one file in a bot folder');
 });
@@ -70,7 +76,7 @@ t('the bot folder is the only writable part of the home folder besides its histo
   const rw = pairs('--bind').map((x) => x.split(' -> ')[0]);
   if (!rw.includes(botDir)) throw new Error('bot folder not writable');
   if (!rw.includes(path.join(HOME, '.nimbus-sbx-test'))) throw new Error('homeRw folder missing');
-  for (const p of rw) if (p.startsWith(path.join(HOME, 'nimbus')) && !p.startsWith(botDir)) throw new Error(`writable: ${p}`);
+  for (const p of rw) if (p.startsWith(ROOT) && !p.startsWith(botDir)) throw new Error(`writable: ${p}`);
 });
 t('Nimbus data and the server .env are never mounted', () => {
   const all = [...pairs('--bind'), ...pairs('--ro-bind')].join('\n');
@@ -80,7 +86,7 @@ t('Nimbus data and the server .env are never mounted', () => {
 if (bwrapWorks()) {
   const inBox = (script) => { const [c, a] = wrap('/bin/sh', ['-c', script], botDir); try { return execFileSync(c, a, { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { return 'ERR ' + String(e.stderr || '').trim(); } };
   t('live: inside the box the server data, ~/.ssh and /run sockets are out of reach', () => {
-    eq(inBox(`test -e ${path.join(HOME, 'nimbus', 'data')} && echo seen || echo hidden`), 'hidden', 'data');
+    eq(inBox(`test -e ${path.join(ROOT, 'data')} && echo seen || echo hidden`), 'hidden', 'data');
     eq(inBox(`test -e ${path.join(HOME, '.ssh')} && echo seen || echo hidden`), 'hidden', '~/.ssh');
     eq(inBox('ls -A /run | wc -l'), '0', '/run');
   });
@@ -100,12 +106,13 @@ if (bwrapWorks()) {
     eq(execFileSync(c, a, { encoding: 'utf8', timeout: 20000 }).trim(), 'hello\nhidden');
   });
   t('live: extra access shows that path read-only and nothing else', () => {
-    const [c, a] = wrap('/bin/sh', ['-c', `test -e ${HOME}/.ssh && echo ssh; touch ${HOME}/.ssh/x 2>/dev/null && echo wrote; test -e ${HOME}/nimbus/data && echo data; true`], botDir, { homeRo: ['~/.ssh', '~/nimbus/data'] });
+    const [c, a] = wrap('/bin/sh', ['-c', `test -e ${HOME}/.ssh && echo ssh; touch ${HOME}/.ssh/x 2>/dev/null && echo wrote; test -e ${ROOT}/data && echo data; true`], botDir, { homeRo: ['~/.ssh', NT && NT + '/data'].filter(Boolean) });
     eq(execFileSync(c, a, { encoding: 'utf8', timeout: 20000 }).trim(), fs.existsSync(path.join(HOME, '.ssh')) ? 'ssh' : '');
   });
-  t('live: with ~/nimbus granted the code is readable, but data/, .env, the database and keys are not', () => {
-    const N = path.join(HOME, 'nimbus');
-    const [c, a] = wrap('/bin/sh', ['-c', `test -f ${N}/sandbox.js && echo code; ls -A ${N}/data | wc -l; test -s ${N}/.env && echo env; cat ${N}/data/secret.key ${N}/data/nimbus.db ${N}/data/admin.token 2>/dev/null | wc -c; touch ${N}/x 2>/dev/null && echo wrote; true`], botDir, { homeRo: ['~/nimbus'] });
+  t('live: with the Nimbus folder granted the code is readable, but data/, .env, the database and keys are not', () => {
+    if (!NT) return;
+    const N = ROOT;
+    const [c, a] = wrap('/bin/sh', ['-c', `test -f ${N}/sandbox.js && echo code; ls -A ${N}/data | wc -l; test -s ${N}/.env && echo env; cat ${N}/data/secret.key ${N}/data/nimbus.db ${N}/data/admin.token 2>/dev/null | wc -c; touch ${N}/x 2>/dev/null && echo wrote; true`], botDir, { homeRo: [NT] });
     eq(execFileSync(c, a, { encoding: 'utf8', timeout: 20000 }).trim(), 'code\n0\n0');
   });
   t('live: the bot sees only its own processes', () => {

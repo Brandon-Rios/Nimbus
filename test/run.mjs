@@ -118,7 +118,7 @@ async function main() {
     eq((await find()).unverified, false, 'after verify');
   });
   await test('sandbox access: the server data can\'t be opened to a bot, the SSH folder can', async () => {
-    eq((await req('PUT', '/api/settings', { sandbox_access: JSON.stringify({ 4: ['~/nimbus/data/nimbus.db'] }) })).status, 400, 'database');
+    eq((await req('PUT', '/api/settings', { sandbox_access: JSON.stringify({ 4: [path.join(ROOT, 'data', 'nimbus.db')] }) })).status, 400, 'database'); // this copy's own database
     eq((await req('PUT', '/api/settings', { sandbox_access: JSON.stringify({ 4: ['~/.claude/.credentials.json'] }) })).status, 400, 'claude login');
     eq((await req('PUT', '/api/settings', { sandbox_access: '{bad' })).status, 400, 'bad json');
     eq((await req('PUT', '/api/settings', { sandbox_access: JSON.stringify({ 4: ['~/.ssh'] }) })).status, 200, 'ssh');
