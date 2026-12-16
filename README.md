@@ -1,3 +1,5 @@
+<p align="center"><img src="public/icon-512.png" width="160" alt="Nimbus, a pixel-art cloud mascot"></p>
+
 # Nimbus
 
 Your personal team of always-on AI bots. Each bot is Claude Code running headless on your
@@ -32,7 +34,7 @@ No npm packages. Needs only **Node 22.13+** and **Claude Code**. The Codex CLI (
 
 ![Home: your bots and their status](docs/screenshots/home.png)
 
-![A bot chat with a live work trace and a table answer](docs/screenshots/chat.png)
+![A bot chat: the steps the bot took sit above its answer](docs/screenshots/chat.png)
 
 | Settings | Phone |
 | --- | --- |
