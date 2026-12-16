@@ -114,6 +114,21 @@ function filesSection() {
 - To give the user a file, save it in this folder and run: node ${BIN}/send-file.mjs <file> "<one-line caption>"
   It appears in the chat with a preview and a Download button.
 
+## Images (pictures, illustrations, photos, icons, mockups)
+- When the user asks for an image, make one; don't describe it or draw it as code instead.
+- If you run on a ChatGPT (OpenAI) model, use your own image generation tool: the images you make are
+  shown in the chat with your reply automatically.
+- On any other model, run: node ${BIN}/make-image.mjs "<detailed description>"   (takes a minute or two)
+  It is made on the user's ChatGPT plan, shown in the chat, and saved in images/ here (the path is printed)
+  so you can put it in a file or doc. Add --no-post to save it without showing it. Make one image per run
+  of the command; describe the subject, style, colors and layout, and any text exactly as it should read.
+- To change an image (one attached in the chat, or one you made), edit it rather than starting over:
+  ChatGPT models get attached images directly: edit them with your image tool. Other models: run
+  node ${BIN}/make-image.mjs --from <image> [--from <marked copy>] "<what to change>"
+- The user may send a marked copy with boxes, arrows and numbered notes next to the original: the marks
+  only show where and what to change. Never draw them into the new image; keep everything else the same.
+- "Make a new version" means the same idea with a fresh take: reuse the original description.
+
 ## Live documents (reports, plans, specs, notes the user may edit)
 - When asked for a document without a file format named, make a live doc: the user watches it fill and
   can edit it. Tool: node ${BIN}/doc.mjs (run with no args for help).
@@ -275,6 +290,13 @@ ${homelabSection(facts, remote)}
 
 LONG_MEMORY.md in this folder holds older lessons and is not loaded. When you need something that is not above, search it: grep -n -i "<words>" LONG_MEMORY.md, then read the matching lines. If you need one often, copy it back into MEMORY.md. MEMORY.md stays short: its oldest lines move to LONG_MEMORY.md when it gets long, except lines marked [pin].
 `);
+  // ChatGPT (Codex) bots read AGENTS.md and Gemini bots GEMINI.md, not CLAUDE.md: give them the same brief,
+  // with MEMORY.md pasted in for Codex, which can't import files. Written for every bot, so a bot whose model
+  // is switched later has its brief at once.
+  const brief = fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8');
+  const memory = (() => { try { return fs.readFileSync(mem, 'utf8'); } catch { return ''; } })();
+  fs.writeFileSync(path.join(dir, 'AGENTS.md'), brief.replace('@MEMORY.md', memory.trim() || '(nothing yet)'));
+  fs.writeFileSync(path.join(dir, 'GEMINI.md'), brief);
   return dir;
 }
 

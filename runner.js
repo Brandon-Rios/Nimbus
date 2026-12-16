@@ -5,7 +5,8 @@ import { roomContext } from './board.js';
 import { findMentions } from './mentions.js';
 export { findMentions };
 import { createStreamReader, toolText } from './stream.js';
-import { buildCommand, createProviderReader, PROVIDERS } from './providers.js';
+import { buildCommand, createProviderReader, PROVIDERS, codexImages } from './providers.js';
+import { saveUpload, addVersion } from './files.js';
 import { activeLocalUrl } from './localhost.js';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -187,6 +188,19 @@ const procs = new Map();       // runId -> child process
 export const botStatus = new Map(); // botId -> { state, label }
 
 // ---------- messages ----------
+// Saves images made in a Codex session since `since` as chat files (one doc each; a repeat name becomes a new version).
+export function postableImages(session, since, thread, botId, runId, prompt = '') {
+  const found = codexImages(session, since - 1000);
+  const saved = found.map((file, i) => {
+    const ext = path.extname(file).toLowerCase() || '.png';
+    const name = `image-${runId}${found.length > 1 ? `-${i + 1}` : ''}${ext}`;
+    try { return addVersion(thread, saveUpload(name, fs.readFileSync(file), { type: ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg', generated: true, by: Number(botId), prompt: String(prompt || '').slice(0, 2000), via: 'chatgpt' }), `bot:${botId}`); }
+    catch (e) { console.error('image post', e.message); return null; }
+  }).filter(Boolean);
+  if (saved.length) import('./imagetags.js').then((m) => m.queueTags(saved.map((f) => f.id))).catch(() => {});
+  return saved;
+}
+
 export function addMessage(thread, author, kind, body, runId = null, files = []) {
   const text = redact(typeof body === 'string' ? body : JSON.stringify(body));
   const r = q('INSERT INTO messages (thread, author, kind, body, run_id, files) VALUES (?,?,?,?,?,?)').run(thread, String(author), kind, text, runId, JSON.stringify(files));
@@ -475,7 +489,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     const remote = !ct && computersOn() && !!bot.computer;
     // OpenAI (Codex CLI) and Gemini (Gemini CLI) bots run their own tool instead of Claude Code.
     const prov = bot.provider && bot.provider !== 'claude' ? bot.provider : null;
-    const pc = prov ? buildCommand(prov, { prompt: fullPrompt, cwd, model: bot.model || '' }) : null;
+    const pc = prov ? buildCommand(prov, { prompt: fullPrompt, cwd, model: bot.model || '', images: attachmentPaths(fullPrompt).filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
     const hookPath = remote ? '/opt/nimbus/approval-hook.js' : HOOK;
     const settings = {
       hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node "${hookPath}"`, timeout: 86400 }] }] }
@@ -599,9 +613,13 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       }
       // Quiet checks that found nothing wrong are kept as a small note, without a notification.
       const allClear = quiet && !isError && code === 0 && /^\s*ALL_CLEAR\b/.test(reply);
-      const msg = allClear
+      // Images a ChatGPT bot made this run (Codex saves them in its own folder and says nothing): they join
+      // the chat's Files and show on the reply, like a file the bot sent.
+      const images = prov === 'openai' && !stopped ? postableImages(reader.result.providerSession, clock.start, thread, botId, runId, prompt) : [];
+      if (images.length) { reply = reply || (images.length > 1 ? 'Here are the images.' : 'Here’s the image.'); broadcast('docs_changed', { thread }); }
+      const msg = allClear && !images.length
         ? addMessage(thread, botId, 'quiet', reply.replace(/^\s*ALL_CLEAR\b[\s:—-]*/, '').trim() || 'All clear', runId)
-        : addMessage(thread, botId, isError || (code !== 0 && !stopped) ? 'error' : 'text', reply, runId);
+        : addMessage(thread, botId, isError || (code !== 0 && !stopped) ? 'error' : 'text', reply, runId, images);
       for (const h of afterRun) { try { h({ botId, thread, msg, depth, source, runId, stopped }); } catch (e) { console.error('afterRun', e.message); } }
 
       // Auto-compact: when this chat's context passes the threshold, compact it now (between messages),

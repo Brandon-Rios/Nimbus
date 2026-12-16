@@ -25,6 +25,8 @@ import { startClaudeProxy } from './claudeproxy.js';
 import { CLAUDE_BIN, claudeRunOf, hookRun, computersOn, agentConfig, agent, runBot, stopRun, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns, HOOK_TOKEN, contextReport, cancelQueued, editQueued, threadLimit, allBots } from './runner.js';
 import { TEMPLATES, PLUGINS, publicPlugin } from './catalog.js';
 import { providerIds, PROVIDERS, signedIn, providerModels } from './providers.js';
+import { makeImage } from './imagegen.js';
+import { queueTags } from './imagetags.js';
 import { startSignIn, submitSignInCode, cancelSignIn, signInState } from './signin.js';
 import { sandboxStatus, sandboxWanted, toggleSandboxList, accessPath } from './sandbox.js';
 import { startScheduler, nextRun, isValidCron } from './scheduler.js';
@@ -316,6 +318,42 @@ route('POST', '/api/hook/send-file', async (req, res) => {
   addMessage(run.thread, run.bot_id, 'text', String(caption || '').slice(0, 2000), run.id, [f]);
   broadcast('docs_changed', { thread: run.thread });
   json(res, 200, { ok: true, name: f.name, size: f.size, preview: !!f.preview });
+});
+
+// Any bot can have an image made on the ChatGPT plan (bin/make-image.mjs, imagegen.js). The image is saved
+// in the bot's folder under images/ and, unless post is false, shown in the chat like a file it sent.
+route('POST', '/api/hook/make-image', async (req, res) => {
+  if (!hookAuth(req)) return json(res, 403, { error: 'forbidden' });
+  const { description, post = true, from = [] } = await body(req);
+  const run = q("SELECT * FROM runs WHERE id=? AND status='running'").get(hookRun(req));
+  if (!run) return json(res, 400, { error: 'That run isn’t active' });
+  // Images to edit: only from the bot's own folder, the temp folder or chat uploads (as send-file), and only images.
+  const inputs = [];
+  for (const f of (Array.isArray(from) ? from : []).slice(0, 4)) {
+    const real = (() => { try { return fs.realpathSync(String(f)); } catch { return null; } })();
+    const roots = [botDir(run.bot_id), os.tmpdir(), UPLOADS].map((d) => fs.realpathSync(d) + path.sep);
+    if (!real || !roots.some((d) => real.startsWith(d)) || !/\.(png|jpe?g|webp|gif)$/i.test(real) || !fs.statSync(real).isFile()) return json(res, 400, { error: `Can’t use ${f}: give an image in your folder or one attached in the chat` });
+    inputs.push(real);
+  }
+  if (!signedIn('openai')) return json(res, 400, { error: 'Images are made on the ChatGPT plan, which isn’t signed in. Ask the user to sign in under Settings → ChatGPT plan.' });
+  let made;
+  try { made = await makeImage(description, { inputs }); } catch (e) { return json(res, 400, { error: e.message }); }
+  const dir = path.join(botDir(run.bot_id), 'images');
+  fs.mkdirSync(dir, { recursive: true });
+  const files = made.images.map((src, i) => {
+    const ext = path.extname(src).toLowerCase() || '.png';
+    const name = `image-${run.id}-${Date.now().toString(36)}${made.images.length > 1 ? `-${i + 1}` : ''}${ext}`;
+    const dest = path.join(dir, name);
+    fs.copyFileSync(src, dest);
+    return { name, path: dest, ext };
+  });
+  if (post) {
+    const saved = files.map((f) => addVersion(run.thread, saveUpload(f.name, fs.readFileSync(f.path), { type: FILE_MIME[f.ext.slice(1)] || 'image/png', generated: true, by: Number(run.bot_id), prompt: String(description).slice(0, 2000), via: 'handoff' }), `bot:${run.bot_id}`));
+    addMessage(run.thread, run.bot_id, 'text', '', run.id, saved);
+    queueTags(saved.map((f) => f.id));
+    broadcast('docs_changed', { thread: run.thread });
+  }
+  json(res, 200, { ok: true, posted: !!post, files: files.map(({ name, path: p }) => ({ name, path: p })), text: made.text });
 });
 
 // ---------- live documents (docs.js) ----------

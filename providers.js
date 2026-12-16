@@ -19,11 +19,13 @@ export const providerIds = () => Object.keys(PROVIDERS);
 
 // The command for one message. Codex reads the prompt from stdin; Gemini gets it as -p.
 // Codex sandboxes its commands to the bot's folder (workspace-write); Gemini asks before acting (approval-mode default).
-export function buildCommand(id, { prompt, cwd, model = '' }) {
+// images: pictures attached to this message, given to Codex with -i so it can see and edit them.
+export function buildCommand(id, { prompt, cwd, model = '', images = [] }) {
   const bin = PROVIDERS[id]?.bin;
   if (id === 'openai') {
     const args = ['exec', '--json', '--skip-git-repo-check', '-C', cwd, '-s', 'workspace-write'];
     if (model) args.push('-m', model);
+    for (const im of images.slice(0, 8)) args.push('-i', im);
     args.push('-');
     return { cmd: bin, args, stdin: prompt };
   }
@@ -49,6 +51,8 @@ export function parseLine(id, line) {
 function parseCodex(j) {
   const it = j.item || {};
   switch (j.type) {
+    case 'thread.started':
+      return j.thread_id ? [{ kind: 'session', id: String(j.thread_id) }] : [];
     case 'item.completed':
       if (it.type === 'agent_message') return [{ kind: 'text', text: String(it.text || '') }];
       if (it.type === 'command_execution') return [{ kind: 'tool_result', id: it.id, ok: it.exit_code === 0, text: String(it.aggregated_output || '') }];
@@ -90,7 +94,8 @@ function parseGemini(j) {
 export function createProviderReader(id, trace, { onChange = () => {} } = {}) {
   const steps = new Map();
   const texts = [], errors = [];
-  const result = { sessionId: null, finalText: null, isError: false, cost: null, compacted: null };
+  // providerSession: the CLI's own session id (Codex's thread), kept apart from sessionId, which Claude resumes from.
+  const result = { sessionId: null, providerSession: null, finalText: null, isError: false, cost: null, compacted: null };
   let buf = '';
   const joiner = id === 'gemini' ? '' : '\n\n';
   function apply(ev) {
@@ -105,6 +110,8 @@ export function createProviderReader(id, trace, { onChange = () => {} } = {}) {
     } else if (ev.kind === 'tool_result') {
       const step = steps.get(ev.id);
       if (step) { step.state = ev.ok ? 'done' : 'error'; if (step.cmd) step.out = ev.text.slice(-1500); onChange(); }
+    } else if (ev.kind === 'session') {
+      result.providerSession = ev.id;
     } else if (ev.kind === 'error') {
       result.isError = true; errors.push(ev.message);
     } else if (ev.kind === 'done') {
@@ -123,6 +130,19 @@ export function createProviderReader(id, trace, { onChange = () => {} } = {}) {
       }
     },
   };
+}
+
+// Images Codex's built-in image tool made in one session. It reports no event for them: it saves them
+// under ~/.codex/generated_images/<session id>/. Oldest first; only those changed since sinceMs.
+export function codexImages(session, sinceMs = 0, home = os.homedir()) {
+  if (!/^[\w-]{8,}$/.test(String(session || ''))) return [];
+  const dir = path.join(home, PROVIDERS.openai.home, 'generated_images', String(session));
+  try {
+    return fs.readdirSync(dir).filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f))
+      .map((f) => ({ file: path.join(dir, f), st: fs.statSync(path.join(dir, f)) }))
+      .filter(({ st }) => st.isFile() && st.mtimeMs >= sinceMs && st.size <= 50 * 1024 * 1024)
+      .sort((a, b) => a.st.mtimeMs - b.st.mtimeMs).map(({ file }) => file);
+  } catch { return []; }
 }
 
 // Reads the sign-in state from a tool's own status text. "Not logged in" must count as signed out.

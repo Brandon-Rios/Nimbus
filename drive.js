@@ -9,6 +9,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFile } from 'node:child_process';
 import { db, q } from './db.js';
+import { queueTags, tagQueueSize } from './imagetags.js';
 import { UPLOADS, safeName, uploadPath, readUpload, addVersion, deleteUploads, typeFor, docView, authorName } from './files.js';
 import { threadBot, threadRow } from './threads.js';
 
@@ -358,6 +359,36 @@ export function registerDrive(route, { json, body, broadcast }) {
     const name = safeName(url.searchParams.get('name') || 'Nimbus files').replace(/\.zip$/i, '') + '.zip';
     res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
     try { await streamZip(res, entries); } catch (e) { console.error('zip', e.message); res.destroy(); }
+  });
+
+  // Images (the gallery page): every image in Nimbus, newest first. view=made: only images bots generated
+  // (tagged generated in their meta by runner.js postableImages and /api/hook/make-image); view=all: every image
+  // in chats and My files. Filters: bot (id), q (name, description or chat). Pages of 60.
+  route('GET', '/api/drive/images', (req, res, p, url) => {
+    const sp = url.searchParams, view = sp.get('view') === 'all' ? 'all' : 'made';
+    const want = sp.get('bot') ? Number(sp.get('bot')) : null, s = (sp.get('q') || '').trim().toLowerCase();
+    const offset = Math.max(0, Number(sp.get('offset')) || 0), limit = 60;
+    const rows = q(`${FILE_SQL} WHERE d.trashed_at IS NULL AND (d.mime LIKE 'image/%' OR lower(d.name) GLOB '*.png' OR lower(d.name) GLOB '*.jp*g' OR lower(d.name) GLOB '*.webp' OR lower(d.name) GLOB '*.gif') AND lower(d.name) NOT GLOB '*-preview.png' ORDER BY d.updated_at DESC, d.id DESC LIMIT 5000`).all();
+    const all = rows.map((d) => {
+      const m = readUpload(d.latest) || {};
+      const bot = m.by ?? (/^bot:(\d+)$/.exec(d.author || '') || [])[1];
+      return { id: d.id, upload: d.latest, name: d.name, size: d.size || m.size || 0, thread: d.thread, chat: chatName(d.thread),
+        bot: bot != null ? Number(bot) : null, generated: !!m.generated, prompt: m.prompt || '', via: m.via || '', at: d.updated_at,
+        tags: Array.isArray(m.tags) ? m.tags : [], caption: m.caption || '', tagged: !!m.tagged_at };
+    });
+    const counts = { made: all.filter((i) => i.generated).length, all: all.length };
+    let items = view === 'made' ? all.filter((i) => i.generated) : all;
+    const bots = [...new Set(items.map((i) => i.bot).filter((b) => b != null))];
+    if (want) items = items.filter((i) => i.bot === want);
+    // Popular tags in this view (before the search narrows it), for the tag chips above the grid.
+    const tally = new Map();
+    for (const i of items) for (const t of i.tags) tally.set(t, (tally.get(t) || 0) + 1);
+    const tags = [...tally].filter(([, n]) => n > 1 || items.length < 6).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 18).map(([t, n]) => ({ tag: t, n }));
+    // Search: every word must match the name, description, caption, chat or a tag.
+    if (s) { const words = s.split(/\s+/); items = items.filter((i) => { const hay = `${i.name} ${i.prompt} ${i.caption} ${i.chat || ''} ${i.tags.join(' ')}`.toLowerCase(); return words.every((w) => hay.includes(w)); }); }
+    // Images not tagged yet get tagged in the background (this page first), and the page refreshes as tags arrive.
+    queueTags([...items.slice(offset, offset + limit), ...all.filter((i) => i.generated)].filter((i) => !i.tagged).map((i) => i.upload));
+    json(res, 200, { items: items.slice(offset, offset + limit), total: items.length, offset, counts, bots, tags, tagging: tagQueueSize() });
   });
 
   route('GET', '/api/drive/thumb/:upload', async (req, res, p) => {

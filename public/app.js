@@ -11,6 +11,8 @@ import { highlight, langOf, LANG_NAME } from './hl.js';
 import { initCodeIde, renderTestRun, fileMatches } from './codeide.js';
 import { initAiTools, autoApprovePage, dreamPage, skillsPage, youPage, connectorsPage, memoryButton, cameraModal, voiceMode } from './aitools.js';
 import { renderLibrary } from './library.js';
+import { renderGallery, IMG_ICON } from './gallery.js';
+import { initImgFocus, openImageFocus } from './imgfocus.js';
 import { initDocEditor, DOC, closeDoc, openDoc, reloadDoc } from './docedit.js';
 import { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, providerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal } from './panels.js';
 import { initWidgets, openWidgets } from './widgets.js';
@@ -208,6 +210,17 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 const bot = (id) => S.data?.bots.find((b) => b.id === Number(id)) || (S.data?.codeAgent?.id === Number(id) ? S.data.codeAgent : undefined);
 const room = (id) => S.data?.rooms.find((r) => r.id === Number(id));
 const threadKey = () => S.current ? S.current.thread || `${S.current.type}:${S.current.id}` : null;
+// Images in a chat open centred, to mark up and ask for edits (imgfocus.js). Ctrl/⌘-click still opens a new tab.
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-imf-open]');
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0 || !threadKey()) return;
+  const [mid, fid] = a.dataset.imfOpen.split(':');
+  const m = S.messages.find((x) => String(x.id) === mid);
+  let f = null; try { f = JSON.parse(m?.files || '[]').find((x) => x.id === fid); } catch {}
+  if (!f) return;
+  e.preventDefault();
+  openImageFocus(f, threadKey());
+});
 // ---------- threads and projects ----------
 const STARTERS = `<div class="starters">${['What can you help me with?', 'What did you work on recently?', 'Check your notes and suggest what to do next'].map((t) => `<button class="chip" data-starter="${t}">${t}</button>`).join('')}</div>`;
 const threadOf = (key) => { const m = /^t:(\d+)$/.exec(key || ''); return m ? (S.data?.threads || []).find((t) => t.id === Number(m[1])) || null : null; };
@@ -225,6 +238,7 @@ const saveSideOpen = () => { localStorage.sideOpen = JSON.stringify(sideOpen); }
 initAutomation({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openSettings: (k, r) => openSettings(k, r) });
 initJournal({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k) });
 initWidgets({ api, esc, toast, bot, ICON });
+initImgFocus({ api, esc, toast });
 initDrive({ api, esc, toast, renderSide: () => renderSide(), modal, closeModal, askConfirm, openThread: (k) => openThread(k), openViewer: (f, d) => openViewer(f, d) });
 initCodeIde({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), refreshState: () => refreshState() });
 initAiTools({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), addFiles: (f) => addFiles(f) });
@@ -477,6 +491,7 @@ function workspaceNav(key) {
     ${entry('nav-code','Code',CODE_ICON,0,false,'data-code-mode')}
     ${entry('docs','Documents',ICON.file,0,!files && S.home === 'documents')}
     ${entry('drive','Files',TI.inbox,0,files)}
+    ${entry('images','Images',IMG_ICON,0,!files && S.home === 'images')}
     ${branch('automations','Automations',bolt,() =>
       `<button data-ex-open="playbooks">Playbooks</button><button data-ex-open="handoffs">Hand-offs</button>
        <div class="ws-label">Routines by bot</div>${botLinks('routines')}`)}
@@ -944,6 +959,7 @@ function renderMain() {
   if (vk !== viewKey) { viewKey = vk; requestAnimationFrame(() => { main.classList.remove('view-in'); void main.offsetWidth; main.classList.add('view-in'); }); }
   if (CM.draft) { main.innerHTML = codeDraftMain(); attachAutocorrect($('#msg')); autosize($('#msg')); return; }
   if (!S.current && S.home === 'documents' && !EMBED) return renderLibrary(main);
+  if (!S.current && S.home === 'images' && !EMBED) return renderGallery(main);
   if (!S.current && S.home && !EMBED) {
     const scroll = $('.team-home', main)?.parentElement.scrollTop || 0;
     // Live updates redraw Home; keep what you were typing (and which bot) in the quick-ask box.
@@ -1098,7 +1114,7 @@ function renderFiles(m) {
         <div class="hc-row"><span class="hc-badge">${ICON.globe} Web page</span><span class="hc-name">${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small>
         <a class="btn pill small primary" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">Open</a></div></div>`
     : isImage(f)
-    ? `<span class="file-img-wrap"><a class="file-img" href="${fileUrl(f)}" target="_blank" rel="noopener"><img src="${fileUrl(f)}" alt="${esc(f.name)}" loading="lazy"></a>${m.author === 'user' ? `<button type="button" class="file-del" data-file-del="${m.id}:${f.id}" title="Delete this image" aria-label="Delete ${esc(f.name)}">${ICON.close}</button>` : ''}</span>`
+    ? `<span class="file-img-wrap"><a class="file-img" href="${fileUrl(f)}" target="_blank" rel="noopener" data-imf-open="${m.id}:${f.id}" title="Open to view, mark up or ask for changes"><img src="${fileUrl(f)}" alt="${esc(f.name)}" loading="lazy"></a>${m.author === 'user' ? `<button type="button" class="file-del" data-file-del="${m.id}:${f.id}" title="Delete this image" aria-label="Delete ${esc(f.name)}">${ICON.close}</button>` : ''}</span>`
     : f.preview ? `<div class="file-card"><a href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}"><img src="${fileUrl(f.preview)}" alt="Preview of ${esc(f.name)}" loading="lazy"></a>
         <div class="fc-row">${ICON.file}<span>${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small><a class="btn pill small" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">Open</a></div></div>`
         : `<a class="file-chip" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">${ICON.file}<span>${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small></a>`).join('')}</div>`;
@@ -1840,7 +1856,8 @@ function connect() {
   let pending;
   const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); if (S.current) updateHeaderBits(); }, 150); };
   for (const ev of ['bot_status', 'state_changed', 'approvals_changed']) es.addEventListener(ev, soon);
-  es.addEventListener('docs_changed', () => { fileDocsChanged(); driveChanged(); });
+  es.addEventListener('images_changed', () => $('.gallery .lib-inner')?.dispatchEvent(new Event('gallery-change')));
+  es.addEventListener('docs_changed', () => { fileDocsChanged(); driveChanged(); $('.gallery .lib-inner')?.dispatchEvent(new Event('gallery-change')); });
   es.addEventListener('thread_reload', (e) => { if (JSON.parse(e.data).thread === threadKey()) openThread(threadKey()); });
   es.addEventListener('extras', (e) => { const d = JSON.parse(e.data); if (S.home) { digestCard(); learnCard(); } if (d.what === 'watch') refreshState(); });
   es.addEventListener('code_changed', (e) => { const d = JSON.parse(e.data); onCodeChanged(d.thread, d.file); });
@@ -2461,6 +2478,7 @@ document.addEventListener('click', async (e) => {
     case 'home-ask': return homeAsk();
     case 'claude': return openSettings('claude'); // one settings place: opens as a section of Settings
     case 'docs': $('#side').classList.remove('open'); return openHome('documents');
+    case 'images': $('#side').classList.remove('open'); return openHome('images');
     case 'plan-toggle': S.planFirst = !S.planFirst; t.classList.toggle('on', S.planFirst); t.setAttribute('aria-pressed', S.planFirst); return toast(S.planFirst ? 'Plan first: the bot plans, you approve once, then it runs' : 'Plan first off', { ms: 2500 });
     case 'artifacts': return openArtifacts();
     case 'files': return openDrive({ view: 'chats', chat: threadKey() });
@@ -2673,7 +2691,7 @@ window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
   if (/^(bot|room|t):\d+$/.test(h) && h !== threadKey()) openThread(h);
   else if (h === 'home' && S.home !== true) openHome();
-  else if (h === 'documents' && !EMBED) openHome(h);
+  else if (['documents', 'images'].includes(h) && !EMBED) openHome(h);
   else if (h === 'files') openDrive();
 });
 
@@ -2897,7 +2915,7 @@ applyTheme();
   const first = Object.entries(S.data.last).sort((a, b) => b[1].at - a[1].at)[0]?.[0];
   if (/^(bot|room|t):\d+$/.test(hash)) openThread(hash);
   else if (hash === 'files' && !EMBED) { openHome(); openDrive({ view: 'files' }); }
-  else if (!EMBED && hash === 'documents') openHome(hash);
+  else if (!EMBED && ['documents', 'images'].includes(hash)) openHome(hash);
   else if (!EMBED && (hash === 'home' || !hash)) openHome();
   else if (hash === 'code' && !EMBED) newCodeThread();
   else if (EMBED) renderMain();
@@ -3298,7 +3316,7 @@ function isUnread(it) {
 function openHome(page = 'home') {
   chatsOnly = false;
   closeDrive();
-  const section = page === 'documents' || page === 'documents' ? page : 'home';
+  const section = page === 'documents' || page === 'images' ? page : 'home';
   const prev = threadKey(); if (prev) sessionDraft.set(prev, $('#msg')?.value || '');
   if (BR.bot) closeDoc();
   if ($('#home-q')) S.homeDraft = $('#home-q').value;
@@ -3376,7 +3394,7 @@ function paletteItems() {
   const cur = bot(S.current?.id);
   if (cur && S.current?.type === 'bot') out.push(['new-thread', `New thread with ${cur.name}`, 'Action', ICON.compose], ['routines', `${cur.name}’s routines`, 'Action', ICON.clock],
     ['memory', `${cur.name}’s memory`, 'Action', ICON.book], ['plugins', `${cur.name}’s plugins`, 'Action', ICON.plug], ['edit-bot', `${cur.name} settings`, 'Action', ICON.gear], ['voice', `Voice chat with ${cur.name}`, 'Action', ICON.voice]);
-  out.push(['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave],
+  out.push(['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['images', 'Images', 'Open', IMG_ICON], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave],
     ['appearance', 'Appearance and themes', 'Settings', ICON.gear],  ['log', 'Activity log', 'Open', ICON.clock],
     ['market', 'Connectors', 'Open', ICON.grid], ['cc-plugins', 'Plugins & skills', 'Open', ICON.plug], ['shortcuts', 'Keyboard shortcuts', 'Help', ICON.keyboard], ['panel', 'Approvals and activity', 'Open', ICON.bell], ['side-slim', document.body.classList.contains('side-slim') ? 'Full sidebar' : 'Slim sidebar (icons only)', 'Action', ICON.sidebar]);
   return out;

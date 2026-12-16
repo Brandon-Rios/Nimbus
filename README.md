@@ -143,6 +143,32 @@ that provider offers on your plan, read live, so new models appear without a Nim
 Logins belong to the user Nimbus runs as (`~/.codex`, `~/.gemini`). Set `CODEX_BIN` or `GEMINI_BIN` if the CLIs
 aren't in `~/opt`. Codex runs commands sandboxed to the bot's folder; Gemini asks before acting.
 
+### Images
+
+Ask any bot for a picture in chat and it shows up with the reply, with a preview and Download, and joins the
+chat's Files. Images are made on your ChatGPT plan, so that plan has to be signed in.
+
+- **Bots on a ChatGPT model** use Codex's own image tool. Nimbus picks up what they made (Codex saves it under
+  `~/.codex/generated_images/` and reports nothing) and attaches it to the reply. This works for any bot the
+  moment you switch it to a ChatGPT model, in every chat and thread.
+- **Bots on other models** hand the image off: `bin/make-image.mjs "<description>"` runs a one-off Codex job that
+  only makes the image, in an empty folder with Codex's read-only sandbox and none of Nimbus's settings or keys.
+  The image is shown in the chat and saved in the bot's `images/` folder, so it can go into a file or document.
+
+Every bot's brief explains this, for each model (`CLAUDE.md`, plus `AGENTS.md` for Codex and `GEMINI.md` for
+Gemini, written before each run). **Images** in the sidebar shows everything bots have made, grouped by day,
+with a filter by bot, search over the descriptions, and a viewer with the description, the chat it came from
+and Download. **All images** adds every other picture in chats and Files.
+
+**Click an image in a chat** to open it centred. Mark it up with a pen, boxes, arrows and numbered notes (each
+note gets a line to say what to change there), type the change, and **Send edit**: the chat gets the original,
+a full-size marked copy and your words, and the bot edits the image without drawing the marks in.
+**New version** asks for a fresh take on the same idea. Ctrl/⌘-click still opens the image in a new tab.
+
+**AI tags.** Each image gets a caption and 6–12 tags (subjects, style, colours, setting, words in it) from Haiku,
+in the background: new images as they're made, older ones when the gallery first shows them. Search matches
+tags and captions, the most common tags sit above the grid as filters, and the viewer lists each image's tags.
+
 ### Local model hosts
 
 **Settings → Local model host** runs Claude bots on an Anthropic-compatible server instead, such as PolyStrata or

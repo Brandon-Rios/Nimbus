@@ -62,8 +62,8 @@ test('Codex: a failed turn or an error line is an error event', () => {
   eq(parseLine('openai', '{"type":"error","message":"Reconnecting... 2/5"}'), [{ kind: 'error', message: 'Reconnecting... 2/5' }]);
 });
 
-test('Codex: session start and turn start are ignored', () => {
-  eq(parseLine('openai', '{"type":"thread.started","thread_id":"t1"}'), []);
+test('Codex: session start gives its id (where images are saved); turn start is ignored', () => {
+  eq(parseLine('openai', '{"type":"thread.started","thread_id":"t1"}'), [{ kind: 'session', id: 't1' }]);
   eq(parseLine('openai', '{"type":"turn.started"}'), []);
 });
 
