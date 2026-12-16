@@ -50,6 +50,49 @@ export function rememberRule(tool, input, kind) {
   return `Bash(${commandPrefix(cmd)}*)`;
 }
 
+// A message to another bot (node <nimbus>/bin/ask-bot.mjs [--no-wait] "<bot>" "<message>") is text, not a file read,
+// so guardNimbus doesn't block it for naming a Nimbus path. The command is read the way the shell reads it, and the
+// message is blanked only when nothing can run or read with it:
+//   - the script is Nimbus's own ask-bot.mjs, by its absolute path (a bot's own ask-bot.mjs could read what it is given),
+//     run by `node` as the first word of its command, with no NODE_OPTIONS/NODE_PATH anywhere (they load other code);
+//   - the message is one whole quoted word: '…', or "…" with no $ or backtick (those still run inside double quotes).
+// Everything else in the command, the other commands of a chain included, is still checked as before.
+export function askBotMessagesBlanked(cmd, askBotPath) {
+  if (/NODE_OPTIONS|NODE_PATH/.test(cmd)) return cmd;
+  // Words with their span and whether each is one inert quoted string; operators end a command.
+  const toks = [];
+  let i = 0;
+  while (i < cmd.length) {
+    const ch = cmd[i];
+    if (/\s/.test(ch) && ch !== '\n') { i++; continue; }
+    const op = /^(&&|\|\||;;|[;&|\n()])/.exec(cmd.slice(i));
+    if (op) { toks.push({ op: true }); i += op[0].length; continue; }
+    const start = i; let quoted = 0, plain = 0, live = false;
+    while (i < cmd.length && !/[\s;&|()]/.test(cmd[i])) {
+      if (cmd[i] === "'") { const e = cmd.indexOf("'", i + 1); if (e < 0) return cmd; quoted++; i = e + 1; }
+      else if (cmd[i] === '"') {
+        let j = i + 1;
+        while (j < cmd.length && cmd[j] !== '"') { if (cmd[j] === '$' || cmd[j] === '`') live = true; j += cmd[j] === '\\' ? 2 : 1; }
+        if (j >= cmd.length) return cmd; // unclosed quote: leave the command as it is
+        quoted++; i = j + 1;
+      } else { if (cmd[i] === '\\') i++; plain++; i++; }
+    }
+    toks.push({ start, end: i, text: cmd.slice(start, i), inert: quoted === 1 && plain === 0 && !live });
+  }
+  const cuts = [];
+  for (let k = 0; k < toks.length; k++) {
+    const atStart = k === 0 || toks[k - 1].op;
+    if (!atStart || toks[k].text !== 'node' || toks[k + 1]?.text !== askBotPath) continue;
+    let n = k + 2;
+    if (toks[n]?.text === '--no-wait') n++;
+    const who = toks[n], msg = toks[n + 1];
+    if (who && !who.op && msg?.inert) cuts.push(msg);
+  }
+  let out = cmd;
+  for (const m of cuts.reverse()) out = out.slice(0, m.start) + "'MESSAGE'" + out.slice(m.end);
+  return out;
+}
+
 // Guard for bots that don't manage Nimbus: no reading its secrets (data/: keys, tokens, the database, other
 // bots' folders; .env; .git) and no writing its files. A bot's own folder and chat uploads stay open, and
 // Nimbus's helper tools (bin/) still run. The shell check is a text match, not a sandbox; the sandbox
@@ -76,7 +119,7 @@ export function guardNimbus(tool, input, { nimbusDir, ownDir, trusted }) {
   }
   if (tool === 'Bash') {
     const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const c = String(input?.command || '').replace(new RegExp(esc(own.slice(0, -1)) + '(?=/|["\'\\s;&|)]|$)', 'g'), 'BOT_DIR')
+    const c = askBotMessagesBlanked(String(input?.command || ''), path.join(NIMBUS_DIR, 'bin', 'ask-bot.mjs')).replace(new RegExp(esc(own.slice(0, -1)) + '(?=/|["\'\\s;&|)]|$)', 'g'), 'BOT_DIR')
       .replace(new RegExp(esc(path.join(NIMBUS_DIR, 'data')) + '/(uploads|shared)/', 'g'), 'OPEN/');
     const d = esc(NIMBUS_DIR);
     if (new RegExp(`${d}/(data|\\.env|\\.git)\\b`).test(c) || /(~|\$HOME|\/home\/[^/\s]+)\/nimbus\/(data|\.env)\b/.test(c) || /\b(secret\.key|admin\.token|nimbus\.db)\b/.test(c))

@@ -1504,27 +1504,29 @@ function renderMessage(m, prev) {
     <div class="msg-actions"><button data-copy="${m.id}">Copy</button>${m.kind === 'error' ? '<button data-continue="1">Try again</button>' : `<button data-quote="${m.id}" title="Quote this in your reply">Quote</button><button data-pin="${m.id}">${isPinned(m.id) ? 'Unpin' : 'Pin'}</button><button data-ma-more aria-label="More actions" aria-expanded="false">⋯</button><span class="ma-more" hidden><button data-branch="${m.id}" title="Start a new thread that picks up from this reply">New thread from here</button><button data-speak="${m.id}">▶ Read aloud</button><button data-continue="1">Continue</button><button data-postmortem="1" title="Have the bot write up this fix as a live doc">Post-mortem</button></span>`}</div></div>`;
 }
 
-// While a bot works, the label cycles through cloud-themed phrases. The phrase is picked from the
-// elapsed time, so re-renders never make it jump, and every live trace stays in step.
-const WORK_PHRASES = ['Thinking', 'Gathering clouds', 'Connecting the dots', 'Drifting through ideas', 'Brewing a plan',
-  'Reading the sky', 'Condensing thoughts', 'Tinkering', 'Chasing a hunch', 'Weaving it together', 'Polishing', 'Almost there, probably',
-  // Blade Runner
-  'Enhancing 224 to 176', 'Running the Voight-Kampff test', 'Checking for replicants', 'Retiring stray bugs', 'Dreaming of electric sheep',
-  'Seeing attack ships off the shoulder of Orion', 'Watching C-beams glitter', 'More human than human', 'Cells interlinked', 'Searching the Tyrell archives',
-  // Ghost in the Shell
-  'Diving into the net', 'Checking for a ghost in the shell', 'Engaging thermoptic camo', 'Tracing the Puppet Master', 'The net is vast and infinite',
-  'Cyberbrain syncing', 'Section 9 on it', 'Ghost-hacking politely', 'Untangling the Laughing Man',
-  // Hackers
-  'Hacking the Gibson', 'Hack the planet!', 'Crashing and burning', 'Surfing the cyberdelia', 'Planting a worm (a friendly one)',
-  'Finding the garbage file', 'Mess with the best', 'Riding the information superhighway', 'Bypassing the da Vinci virus',
-  // Mr. Robot
-  'Hello, friend', 'Joining fsociety', 'Control is an illusion', 'Rooting the box', 'Decrypting Evil Corp', 'Running the exploit, quietly',
-  'Social-engineering the problem', 'Checking for Dark Army', 'Executing stage two'];
-const PHRASE_MS = 3500;
+// While a bot works, the label says what it is doing right now, from its live trace:
+// the step running ("Running tests", "Reading docs.js"), or between steps, what it is doing with the results.
+// Before the first step, the label follows the time since the start (the only part the 1-second tick changes).
+const NOW_VERB = [[/^Read /, 'Reading '], [/^Wrote /, 'Writing '], [/^Edited /, 'Editing '], [/^Searched /, 'Searching '], [/^Looked (at|for) /, 'Looking $1 '],
+  [/^Opened /, 'Opening '], [/^Updated /, 'Updating '], [/^Started /, 'Starting '], [/^Loaded /, 'Loading '], [/^Stopped /, 'Stopping '], [/^Used /, 'Using '],
+  [/^Asked /, 'Asking '], [/^Sent /, 'Sending '], [/^Worked on /, 'Working on '], [/^Organized /, 'Organizing '], [/^Changed /, 'Changing '],
+  [/^Checked /, 'Checking '], [/^Ran /, 'Running '], [/^Installed or updated /, 'Installing or updating '], [/^Called /, 'Calling '],
+  [/^Connected to /, 'Connecting to '], [/^Managed /, 'Managing '], [/^Drafted /, 'Drafting '], [/^Added /, 'Adding '], [/^Removed /, 'Removing '], [/^Listed /, 'Listing ']];
 // Clamped at 0: the server's clock can be ahead of this device's, which made the index negative ("undefined").
 const elapsedMs = (started) => Math.max(0, Date.now() - (Number(started) || Date.now()));
-// Each run starts at its own spot in the list (from its start time), so you see different ones every time.
-const workPhrase = (started) => WORK_PHRASES[(Math.floor(elapsedMs(started) / PHRASE_MS) + Math.floor((Number(started) || 0) / 1000) * 7) % WORK_PHRASES.length];
+const nowTense = (s) => { for (const [re, to] of NOW_VERB) if (re.test(s)) return s.replace(re, to); return s; };
+const startPhrase = (started) => { const e = elapsedMs(started) / 1000; return e < 4 ? 'Starting up' : e < 20 ? 'Reading your message and planning' : 'Still planning (long or tricky request)'; };
+function liveStatus(t) {
+  const steps = t.steps || [], now = steps.filter((x) => x.state === 'running');
+  if (now.length > 1) return { text: `${nowTense(friendlyStep(now[now.length - 1]))} (+${now.length - 1} more at once)` };
+  if (now.length) return { text: nowTense(friendlyStep(now[0])) };
+  if (steps.length) {
+    const last = steps[steps.length - 1], n = steps.length;
+    return { text: `${last.state === 'error' ? 'Dealing with a failed step' : 'Working out the next step'} · ${n} done` };
+  }
+  if (t.lastThought) return { text: 'Writing the reply' };
+  return { text: startPhrase(t.started), timed: true };
+}
 const fmtDur = (secs) => (secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s` : `${secs}s`);
 const LOADER = '<span class="loader" aria-hidden="true"><i></i><i></i><i></i></span>';
 
@@ -1603,7 +1605,7 @@ function renderTrace(m, prev) {
   const dur = interrupted && !t.ended ? '' : fmtDur(secs);
   const mark = { done: '✓', waiting: '⏸', error: '✗', rejected: '✗', stopped: '■', running: '' };
   const waiting = running && t.steps.some((s) => s.state === 'waiting');
-  const label = running ? (waiting ? 'Waiting for your approval' : t.source === 'auto-compact' || t.compacting ? '<span class="shimmer">Compacting the chat…</span>' : `<span class="shimmer" data-phrase>${workPhrase(t.started)}</span>`) :
+  const label = running ? (waiting ? 'Waiting for your approval' : t.source === 'auto-compact' || t.compacting ? '<span class="shimmer">Compacting the chat…</span>' : (() => { const ls = liveStatus(t); return `<span class="shimmer" ${ls.timed ? 'data-phrase' : ''} title="What the bot is doing now">${esc(ls.text)}</span>`; })()) :
     t.status === 'done' ? `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}` : t.status === 'stopped' ? 'Stopped' : interrupted ? (t.interruptedByRestart ? 'Interrupted by restart' : 'Interrupted') : 'Run failed';
   const open = running || openTraces.has(m.id);
   return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m, prev)}<details class="trace ${running ? 'live' : ''} ${waiting ? 'paused' : ''}" ${open ? 'open' : ''} data-started="${t.started}">
@@ -1871,12 +1873,12 @@ function updateHeaderBits() {
   const bell = $('.head [data-act="panel"]');
   if (bell) bell.innerHTML = ICON.bell + (S.data.approvals.length ? `<i class="count hot">${S.data.approvals.length}</i>` : '');
 }
-setInterval(() => { // tick live timers and rotate phrases in place, so animations don't restart
+setInterval(() => { // tick live timers and the time-based start label in place, so animations don't restart
   document.querySelectorAll('details.trace.live').forEach((el) => {
     const started = Number(el.dataset.started);
     const dur = $('[data-dur]', el);
     if (dur) dur.textContent = fmtDur(Math.round(elapsedMs(started) / 1000));
-    const ph = $('[data-phrase]', el), next = workPhrase(started);
+    const ph = $('[data-phrase]', el), next = startPhrase(started); // only set before the first step
     if (ph && ph.textContent !== next) {
       ph.classList.add('out');
       setTimeout(() => { ph.textContent = next; ph.classList.remove('out'); }, 250);

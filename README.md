@@ -4,7 +4,8 @@ Your personal team of always-on AI bots. Each bot is Claude Code running headles
 server, under your own Claude login. You talk to them in a web app, they work in the
 background, and they stop and ask before anything risky.
 
-- Chat with each bot and watch a live work trace of every tool call
+- Chat with each bot and watch a live work trace of every tool call, with a label that says what it is doing right now
+- Run each bot on your Claude plan, your ChatGPT plan, your Google (Gemini) plan, or a model host on your own network
 - Group chats where bots @mention each other to hand off work
 - Approvals: risky actions (send, pay, delete, push, merge) pause until you approve
 - Effort per bot (Low → Max) to control how much of your plan each one uses
@@ -25,7 +26,7 @@ background, and they stop and ask before anything risky.
 - Tools: change journal (undo for file edits), plan-first mode, model routing
 - Voice dictation transcribed on your own server (whisper.cpp), file and image attachments, bots that message each other
 
-No npm packages. Needs only **Node 22.13+** and **Claude Code**.
+No npm packages. Needs only **Node 22.13+** and **Claude Code**. The Codex CLI (ChatGPT) and Gemini CLI are optional.
 
 ## Screenshots
 
@@ -126,6 +127,34 @@ journalctl -u nimbus -f      # logs
 | `NIMBUS_HOOK_TOKEN` | random | Token bots use for `/api/hook/*` (set it only for tests) |
 | `TZ` | system | Time zone routines run in, e.g. `America/New_York` |
 
+## AI providers
+
+Each bot runs on one provider, picked in its settings under **Provider**. The **Model** list shows every model
+that provider offers on your plan, read live, so new models appear without a Nimbus update.
+
+| Provider | Runs through | Sign in | Model list from |
+|---|---|---|---|
+| Claude | Claude Code | **Settings → Claude account** (token from `claude setup-token`, or the server's own login) | Your Claude plan |
+| ChatGPT plan | Codex CLI | **Settings → ChatGPT plan**: open the link, enter the code | `codex debug models` for your account |
+| Google plan | Gemini CLI | **Settings → Google plan (Gemini)**: open Google sign-in, paste the authorization code | The installed Gemini CLI |
+
+Logins belong to the user Nimbus runs as (`~/.codex`, `~/.gemini`). Set `CODEX_BIN` or `GEMINI_BIN` if the CLIs
+aren't in `~/opt`. Codex runs commands sandboxed to the bot's folder; Gemini asks before acting.
+
+### Local model hosts
+
+**Settings → Local model host** runs Claude bots on an Anthropic-compatible server instead, such as PolyStrata or
+LiteLLM, on this machine or another one on your network.
+
+- **Scan network** checks this server and its local networks (private /24 ranges) on ports 8080, 4000, 8000, 11434
+  and 1234. A host only counts if it lists models and answers Anthropic-style `/v1/messages`; OpenAI-only servers are skipped.
+- Pick one as **Preferred**, or let **auto-pick** use any found host that is up.
+- Nimbus re-checks every minute and uses a host only while it answers. When none is up, bots use your Claude account,
+  so a host going down never stops your bots. With nothing up, it rescans every 15 minutes.
+- While a local host is in use, the Model list shows that host's models and model routing is off.
+
+A host on another machine must listen on the network (`0.0.0.0`), not only on `127.0.0.1`.
+
 ## How it works
 
 - Each bot has a folder at `data/bots/<id>/`. Nimbus writes `CLAUDE.md` there from the bot's
@@ -133,6 +162,8 @@ journalctl -u nimbus -f      # logs
 - A message runs `claude -p --output-format stream-json --effort <level>` in that folder.
   Direct chats resume the same Claude session so the bot remembers the conversation;
   **New chat** starts fresh (memory is kept). Each bot works on one task at a time; extra tasks queue.
+- Bots set to ChatGPT or Gemini run `codex exec --json` or `gemini -o stream-json` in the same folder instead, and
+  their output fills the same live trace (see [AI providers](#ai-providers)).
 - Bots run with `bypassPermissions` so they don't stall. A `PreToolUse` hook
   (`hooks/approval-hook.js`) checks every tool call against the bot's **Ask me before** rules
   and, on a match, waits until you tap Approve or Reject. A rejection note is passed to the bot.
