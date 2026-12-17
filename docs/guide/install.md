@@ -16,7 +16,7 @@ NIMBUS_ALLOWED_EMAILS=you@example.com npm start
 
 Open `http://<your-server>:8787`. Choose **Create account** and use an email on the allowed list.
 
-Nimbus won't start without a way to sign in. Set `NIMBUS_ALLOWED_EMAILS` (for email accounts or Google sign-in) or `NIMBUS_PASSWORD`, or both.
+Nimbus won't start without a way to sign in. Set `NIMBUS_ALLOWED_EMAILS` (who can create an account) or `NIMBUS_PASSWORD`, or both.
 
 ## 2. Keep it running
 
@@ -30,10 +30,9 @@ journalctl -u nimbus -f      # logs
 
 Run Nimbus as its own user. Bots can do anything that user can do.
 
-## 3. Sign-in options
+## 3. Accounts
 
-- **Email and password.** Anyone on `NIMBUS_ALLOWED_EMAILS` can create an account, once per email. Nimbus can't send email, so it doesn't verify addresses.
-- **Google.** Create an OAuth client (Web application) in Google Cloud Console. Add `<your Nimbus URL>/auth/google/callback` as a redirect URI. Then start Nimbus with `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Google only accepts `localhost` or a real domain name, not a bare IP address.
+Anyone on `NIMBUS_ALLOWED_EMAILS` can create an account with an email and password, once per email. Nimbus can't send email, so it doesn't verify addresses.
 
 Everyone who signs in shares the same bots. Sign-ins last 90 days on each device.
 

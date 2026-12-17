@@ -4,7 +4,7 @@ Nimbus is your own team of AI bots, running on your server. You chat with them i
 
 ## Your first ten minutes
 
-1. **Sign in.** Use the email or Google account your Nimbus was set up for. Setting up a server is covered in [Install Nimbus](install.md).
+1. **Sign in.** Use the email and password for your Nimbus account. Setting up a server is covered in [Install Nimbus](install.md).
 2. **Connect an AI account.** Open **Settings → Claude account**. You can also use your ChatGPT or Google plan, or a model on your own computer. See [AI accounts](providers.md).
 3. **Make a bot.** Press **+** next to the search box, then **New bot**. Give it a name and a job, for example "Research helper: finds and summarises sources". Pick its **Provider** and **Model**.
 4. **Say hello.** Open the bot's chat and ask for something. A live trace shows each step the bot takes while it works.
