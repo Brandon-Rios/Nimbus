@@ -2167,3 +2167,30 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 .lm-check li::before { margin-right:6px; }
 .lm-check li.ok::before { content:'✓'; color:#34c759; } .lm-check li.bad::before { content:'✗'; color:#ff453a; } .lm-check li.run::before { content:'…'; }
 .lm-check li span { display:block; color:var(--muted); font-size:12px; margin:2px 0 0 18px; }
+/* Help: the user guide (help.js) */
+.help-page { display:grid; grid-template-columns:220px minmax(0, 760px); gap:32px; padding:24px 28px 60px; margin:0 auto; max-width:1040px; }
+.help-toc { position:sticky; top:16px; align-self:start; display:flex; flex-direction:column; gap:2px; }
+.help-toc a { color:var(--muted); text-decoration:none; padding:6px 10px; border-radius:8px; font-size:13.5px; }
+.help-toc a:hover { background:var(--panel); color:var(--text); }
+.help-toc a.on { background:var(--panel); color:var(--text); font-weight:600; }
+.help-body { line-height:1.65; font-size:15px; min-width:0; }
+.help-body h1 { font-size:28px; letter-spacing:-.02em; margin:4px 0 14px; }
+.help-body h2 { font-size:19px; margin:30px 0 8px; padding-top:6px; }
+.help-body h3 { font-size:16px; margin:22px 0 6px; }
+.help-body p, .help-body ul, .help-body ol { margin:8px 0; }
+.help-body li { margin:4px 0; }
+.help-body li > ul, .help-body li > ol { margin:4px 0; }
+.help-body code { font-size:.88em; background:var(--panel); padding:1px 5px; border-radius:5px; }
+.help-body .hp-code { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; overflow:auto; font-size:13px; line-height:1.5; }
+.help-body .hp-code code { background:none; padding:0; }
+.help-body .md-table { overflow-x:auto; margin:12px 0; }
+.help-body table { border-collapse:collapse; width:100%; font-size:14px; }
+.help-body th, .help-body td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+.help-body th { color:var(--muted); font-weight:600; font-size:12.5px; }
+.help-next { display:inline-block; margin-top:28px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; text-decoration:none; font-weight:600; }
+.help-next:hover { background:var(--panel); }
+@media (max-width: 760px) {
+  .help-page { grid-template-columns:1fr; padding:14px 16px 50px; gap:12px; }
+  .help-toc { position:static; flex-direction:row; overflow-x:auto; gap:4px; padding-bottom:6px; border-bottom:1px solid var(--line); }
+  .help-toc a { white-space:nowrap; flex:none; }
+}

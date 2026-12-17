@@ -1,0 +1,46 @@
+# Install Nimbus
+
+Nimbus runs on a Linux server: a home server, a VM or a VPS. It needs **Node 22.13 or newer** and **Claude Code**. It has no other dependencies.
+
+## 1. Install
+
+```bash
+# Node 22 and Claude Code
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs
+npm install -g @anthropic-ai/claude-code
+
+# Get Nimbus and start it
+git clone https://github.com/Brandon-Rios/Nimbus.git nimbus && cd nimbus
+NIMBUS_ALLOWED_EMAILS=you@example.com npm start
+```
+
+Open `http://<your-server>:8787`. Choose **Create account** and use an email on the allowed list.
+
+Nimbus won't start without a way to sign in. Set `NIMBUS_ALLOWED_EMAILS` (for email accounts or Google sign-in) or `NIMBUS_PASSWORD`, or both.
+
+## 2. Keep it running
+
+Edit `deploy/nimbus.service` to set the user name, paths and time zone. Then run:
+
+```bash
+sudo cp deploy/nimbus.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now nimbus
+journalctl -u nimbus -f      # logs
+```
+
+Run Nimbus as its own user. Bots can do anything that user can do.
+
+## 3. Sign-in options
+
+- **Email and password.** Anyone on `NIMBUS_ALLOWED_EMAILS` can create an account, once per email. Nimbus can't send email, so it doesn't verify addresses.
+- **Google.** Create an OAuth client (Web application) in Google Cloud Console. Add `<your Nimbus URL>/auth/google/callback` as a redirect URI. Then start Nimbus with `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Google only accepts `localhost` or a real domain name, not a bare IP address.
+
+Everyone who signs in shares the same bots. Sign-ins last 90 days on each device.
+
+## 4. Reach it safely
+
+Don't open port 8787 to the internet. Use a private network like Twingate or Tailscale, or a reverse proxy on your network. Phone notifications, voice and bot desktops need HTTPS. Nimbus also serves HTTPS on port 8443 with its own certificate; accept the browser warning once on each device. See [Phone and apps](phone-apps.md).
+
+## Settings
+
+Most settings are in **Settings** inside the app. You can also set them with environment variables; the full list is in the [README](../../README.md#settings-environment-variables).

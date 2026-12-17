@@ -28,6 +28,8 @@ background, and they stop and ask before anything risky.
 - Tools: change journal (undo for file edits), plan-first mode, model routing
 - Voice dictation transcribed on your own server (whisper.cpp), file and image attachments, bots that message each other
 
+**New here?** Read the [user guide](docs/guide/index.md). It's also under **Help** in the app.
+
 No npm packages. Needs only **Node 22.13+** and **Claude Code**. The Codex CLI (ChatGPT) and Gemini CLI are optional.
 
 ## Screenshots

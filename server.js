@@ -387,6 +387,12 @@ route('POST', '/api/docs', async (req, res) => {
   const { title, markdown } = await body(req);
   try { const d = Docs.createDoc({ title: title || 'Untitled', markdown, actor: 'you' }); docChanged(d.id, 'you'); json(res, 200, docView(Docs.getDoc(d.id))); } catch (e) { docFail(res, e); }
 });
+// Help: the user guide in docs/guide/*.md, shown by public/help.js. Only plain page names, so no other file can be read.
+route('GET', '/api/help/:page', (req, res, p) => {
+  if (!/^[a-z-]{1,40}$/.test(p.page)) return json(res, 404, { error: 'No such page' });
+  try { json(res, 200, { page: p.page, text: fs.readFileSync(path.join(HERE, 'docs', 'guide', p.page + '.md'), 'utf8') }); }
+  catch { json(res, 404, { error: 'No such page' }); }
+});
 route('GET', '/api/docs/:id', (req, res, p) => { const d = Docs.getDoc(p.id); d ? json(res, 200, docView(d)) : json(res, 404, { error: 'No such document' }); });
 route('POST', '/api/docs/:id/ops', async (req, res, p) => {
   try { const r = Docs.applyOps(p.id, await body(req), 'you'); docChanged(p.id, 'you', { blocks: r.blocks.map((b) => b.id) }); json(res, 200, r); } catch (e) { docFail(res, e); }

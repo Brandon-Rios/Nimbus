@@ -12,6 +12,7 @@ import { initCodeIde, renderTestRun, fileMatches } from './codeide.js';
 import { initAiTools, autoApprovePage, dreamPage, skillsPage, youPage, connectorsPage, memoryButton, cameraModal, voiceMode } from './aitools.js';
 import { renderLibrary } from './library.js';
 import { renderGallery, IMG_ICON } from './gallery.js';
+import { renderHelp, HELP_ICON } from './help.js';
 import { initImgFocus, openImageFocus } from './imgfocus.js';
 import { initDocEditor, DOC, closeDoc, openDoc, reloadDoc } from './docedit.js';
 import { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, providerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal } from './panels.js';
@@ -520,6 +521,7 @@ function workspaceNav(key) {
       `<button data-ex-open="you">About you</button><button data-ex-open="facts">Team memory</button>
        <div class="ws-label">Bot memory</div>${botLinks('memory')}`)}
     
+    ${entry('help','Help',HELP_ICON,0,!files && S.home === 'help')}
   </nav>
   <div class="ws-label ws-chats">Chats
     <button data-act="new-room" aria-label="New group chat" title="New group chat">${ICON.plus}</button>
@@ -981,6 +983,11 @@ function renderMain() {
   if (CM.draft) { main.innerHTML = codeDraftMain(); attachAutocorrect($('#msg')); autosize($('#msg')); return; }
   if (!S.current && S.home === 'documents' && !EMBED) return renderLibrary(main);
   if (!S.current && S.home === 'images' && !EMBED) return renderGallery(main);
+  if (!S.current && S.home === 'help' && !EMBED) {
+    // Live updates redraw the page; keep the guide page (and where you were reading) as it is.
+    if (main.querySelector(`.help-page[data-page="${S.helpPage}"]`)) return;
+    return renderHelp(main, { api, esc, page: S.helpPage, at: S.helpAt }).then(() => { const hp = main.querySelector('.help-page'); if (hp) hp.dataset.page = S.helpPage; });
+  }
   if (!S.current && S.home && !EMBED) {
     const scroll = $('.team-home', main)?.parentElement.scrollTop || 0;
     // Live updates redraw Home; keep what you were typing (and which bot) in the quick-ask box.
@@ -2507,6 +2514,7 @@ document.addEventListener('click', async (e) => {
     case 'claude': return openSettings('claude'); // one settings place: opens as a section of Settings
     case 'docs': $('#side').classList.remove('open'); return openHome('documents');
     case 'images': $('#side').classList.remove('open'); return openHome('images');
+    case 'help': $('#side').classList.remove('open'); return openHelp();
     case 'plan-toggle': S.planFirst = !S.planFirst; t.classList.toggle('on', S.planFirst); t.setAttribute('aria-pressed', S.planFirst); return toast(S.planFirst ? 'Plan first: the bot plans, you approve once, then it runs' : 'Plan first off', { ms: 2500 });
     case 'artifacts': return openArtifacts();
     case 'files': return openDrive({ view: 'chats', chat: threadKey() });
@@ -2720,6 +2728,7 @@ window.addEventListener('hashchange', () => {
   if (/^(bot|room|t):\d+$/.test(h) && h !== threadKey()) openThread(h);
   else if (h === 'home' && S.home !== true) openHome();
   else if (['documents', 'images'].includes(h) && !EMBED) openHome(h);
+  else if (/^help(\/|$)/.test(h) && !EMBED) { const [, p, a] = h.split('/'); if (S.home !== 'help' || (p || 'index') !== S.helpPage || (a || '') !== S.helpAt) openHelp(p, a); }
   else if (h === 'files') openDrive();
 });
 
@@ -2944,6 +2953,7 @@ applyTheme();
   if (/^(bot|room|t):\d+$/.test(hash)) openThread(hash);
   else if (hash === 'files' && !EMBED) { openHome(); openDrive({ view: 'files' }); }
   else if (!EMBED && ['documents', 'images'].includes(hash)) openHome(hash);
+  else if (!EMBED && /^help(\/|$)/.test(hash)) { const [, p, a] = hash.split('/'); openHelp(p, a); }
   else if (!EMBED && (hash === 'home' || !hash)) openHome();
   else if (hash === 'code' && !EMBED) newCodeThread();
   else if (EMBED) renderMain();
@@ -3340,16 +3350,30 @@ function isUnread(it) {
 }
 
 
+// ---------- Help (the user guide, public/help.js) ----------
+export function openHelp(page = 'index', at = '') {
+  S.helpPage = page || 'index'; S.helpAt = at || '';
+  if (S.home === 'help') { const hp = $('#main .help-page'); if (hp) hp.dataset.page = ''; }
+  openHome('help');
+}
+// Guide links anywhere (the guide's own pages, Settings panels): open the page, closing a panel they sit in.
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-help]'); if (!a || e.ctrlKey || e.metaKey) return;
+  e.preventDefault();
+  if (a.closest('.modal')) closeModal();
+  openHelp(a.dataset.help, a.dataset.helpAt);
+});
+
 // ---------- Home ----------
 function openHome(page = 'home') {
   chatsOnly = false;
   closeDrive();
-  const section = page === 'documents' || page === 'images' ? page : 'home';
+  const section = page === 'documents' || page === 'images' || page === 'help' ? page : 'home';
   const prev = threadKey(); if (prev) sessionDraft.set(prev, $('#msg')?.value || '');
   if (BR.bot) closeDoc();
   if ($('#home-q')) S.homeDraft = $('#home-q').value;
   S.current = null; S.home = section === 'home' ? true : section; S.messages = []; CM.draft = null; setCodeMode(false);
-  history.replaceState(null, '', '#' + section);
+  history.replaceState(null, '', '#' + section + (section === 'help' && S.helpPage && S.helpPage !== 'index' ? '/' + S.helpPage + (S.helpAt ? '/' + S.helpAt : '') : ''));
   if (!EMBED) paneMainKey?.('home');
   renderSide(); renderMain();
 }
@@ -3423,7 +3447,7 @@ function paletteItems() {
   const cur = bot(S.current?.id);
   if (cur && S.current?.type === 'bot') out.push(['new-thread', `New thread with ${cur.name}`, 'Action', ICON.compose], ['routines', `${cur.name}’s routines`, 'Action', ICON.clock],
     ['memory', `${cur.name}’s memory`, 'Action', ICON.book], ['plugins', `${cur.name}’s plugins`, 'Action', ICON.plug], ['edit-bot', `${cur.name} settings`, 'Action', ICON.gear], ['voice', `Voice chat with ${cur.name}`, 'Action', ICON.voice]);
-  out.push(['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['images', 'Images', 'Open', IMG_ICON], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave],
+  out.push(['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['images', 'Images', 'Open', IMG_ICON], ['help', 'Help', 'Open', HELP_ICON], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave],
     ['appearance', 'Appearance and themes', 'Settings', ICON.gear],  ['log', 'Activity log', 'Open', ICON.clock],
     ['market', 'Connectors', 'Open', ICON.grid], ['cc-plugins', 'Plugins & skills', 'Open', ICON.plug], ['shortcuts', 'Keyboard shortcuts', 'Help', ICON.keyboard], ['panel', 'Approvals and activity', 'Open', ICON.bell], ['side-slim', document.body.classList.contains('side-slim') ? 'Full sidebar' : 'Slim sidebar (icons only)', 'Action', ICON.sidebar]);
   return out;
@@ -3509,7 +3533,10 @@ function notifyPane() {
   const el = modal(`<h3>${ICON.bell} Notifications</h3><p class="muted">${st}</p>${'Notification' in window && window.isSecureContext && Notification.permission === 'default' ? '<div class="row"><button class="btn primary" id="np-on">Turn on</button></div>' : ''}`);
   el.querySelector('#np-on')?.addEventListener('click', () => Notification.requestPermission().then(() => notifyPane()));
 }
-function openSettings(key = (localStorage.setKey) || 'appearance', render = null) {
+// Items that leave Settings (open a page, start the tour) are never remembered as the section to reopen,
+// or reopening Settings would run them again.
+const SETTINGS_JUMPS = ['docs', 'tour'];
+function openSettings(key = (SETTINGS_JUMPS.includes(localStorage.setKey) ? 'appearance' : localStorage.setKey) || 'appearance', render = null) {
   closeModal(true);
   setTimeout(() => {
     const el = modal(`<div class="set-wrap"><nav class="set-nav" aria-label="Settings"><div class="set-title"><b>Settings</b><button class="icon-btn" data-set-close aria-label="Close">${ICON.close}</button></div>
@@ -3518,7 +3545,7 @@ function openSettings(key = (localStorage.setKey) || 'appearance', render = null
       <button class="set-out" data-set-logout>${ICON.close}<span>Log out</span></button></nav><div class="set-body" id="set-body"></div></div>`, { wide: true, cls: 'set-modal' });
     const go = (k, fn = null) => {
       const item = SET_NAV.flatMap(([, i]) => i).find((i) => i[0] === k) || SET_NAV[0][1][0];
-      if (!['hmap', 'office', 'docs'].includes(item[0])) localStorage.setKey = item[0];
+      if (!SETTINGS_JUMPS.includes(item[0])) localStorage.setKey = item[0];
       el.querySelectorAll('[data-set]').forEach((b) => b.classList.toggle('on', b.dataset.set === item[0]));
       MODAL_HOST = el.querySelector('#set-body'); MODAL_HOST.innerHTML = SKEL;
       (fn || item[3])();

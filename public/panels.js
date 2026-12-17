@@ -319,7 +319,7 @@ function localModelModal({ setup = false } = {}) {
     <div class="lm-monitor"></div>
     <details class="lm-connect"><summary>Connect a host</summary>
       <p class="muted small">Run AI models on your own computer (for example with PolyStrata) and Nimbus bots set to <b>Local model host</b> use it.
-        Bots set to Claude are never moved.</p>
+        Bots set to Claude are never moved. <a href="#help/local-models" data-help="local-models">Read the guide</a></p>
       <ol class="lm-steps">
         <li><b>Pick the host</b>
           <div class="lm-hosts"></div>
