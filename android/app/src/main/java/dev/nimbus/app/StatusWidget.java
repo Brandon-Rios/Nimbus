@@ -37,7 +37,7 @@ public class StatusWidget extends AppWidgetProvider {
                 String base = Trust.serverUrl(app);
                 URL url = new URL(base + "/api/extras/widget");
                 HttpURLConnection c = (HttpURLConnection) url.openConnection();
-                if (c instanceof HttpsURLConnection) {
+                if (c instanceof HttpsURLConnection && Trust.pinned(app, url.getHost()) != null) {
                     ((HttpsURLConnection) c).setSSLSocketFactory(Trust.socketFactory(app, url.getHost()));
                     ((HttpsURLConnection) c).setHostnameVerifier(Trust.PINNED_HOST);
                 }

@@ -190,33 +190,87 @@ public class MainActivity extends Activity {
         in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         in.setHint("https://server.example.com:8443");
         String cur = Trust.serverUrl(this);
-        if (cur != null) in.setText(cur);
+        // Show the packaged origin for confirmation on first use. Updates retain the user's choice.
+        in.setText(cur != null ? cur : getString(R.string.download_origin));
         panel.addView(in);
         android.widget.TextView help = new android.widget.TextView(this);
         help.setText("Use the address shown by Nimbus Server. Join its Wi-Fi or VPN, then sign in to see your chats, approvals and tasks.");
         help.setPadding(0, pad / 2, 0, pad / 2);
         panel.addView(help);
+        final String instructions = help.getText().toString();
+        help.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        android.widget.Button test = new android.widget.Button(this);
+        test.setText("Test connection");
+        panel.addView(test);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(panel);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Connect to Nimbus")
-                .setIcon(getApplicationInfo().icon).setMessage(message).setView(panel)
+                .setIcon(getApplicationInfo().icon).setMessage(message).setView(scroll)
                 .setCancelable(false).setNegativeButton(cur == null ? "Exit" : "Cancel",
                         (d, w) -> { if (cur == null) finish(); })
                 .setPositiveButton("Connect", null).show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String u = in.getText().toString().trim();
-            if (!u.contains("://")) u = "https://" + u;
-            try {
-                java.net.URI uri = new java.net.URI(u);
-                if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
-                        || uri.getHost() == null || uri.getUserInfo() != null || uri.getPort() == 0
-                        || uri.getPort() > 65535 || uri.getQuery() != null || uri.getFragment() != null
-                        || !uri.getPath().matches("/?")) throw new IllegalArgumentException();
-                Trust.setServerUrl(this, u);
-                dialog.dismiss();
-                load(null);
-            } catch (Exception e) {
-                in.setError("Enter just the server name and port, e.g. https://nimbus.local:8443");
+        android.widget.Button connect = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        class Check {
+            String accepted;
+            void busy(boolean running) {
+                in.setEnabled(!running);
+                test.setEnabled(!running);
+                connect.setEnabled(!running);
             }
+            boolean active() { return dialog.isShowing() && !isFinishing() && !isDestroyed(); }
+            void run(boolean save) {
+                final java.net.URI server;
+                try { server = ServerCheck.address(in.getText().toString()); }
+                catch (Exception invalid) {
+                    in.setError("Enter the server name and port, e.g. https://nimbus.local:8443");
+                    return;
+                }
+                busy(true);
+                help.setText("Checking Nimbus…");
+                String saved = Trust.pinned(MainActivity.this, server.getHost());
+                String pin = accepted != null ? accepted : saved;
+                new Thread(() -> {
+                    try {
+                        ServerCheck.test(server, pin);
+                        runOnUiThread(() -> {
+                            if (!active()) return;
+                            busy(false);
+                            help.setText("Nimbus responded at " + server + ".");
+                            if (!save) return;
+                            if (accepted != null) Trust.pin(MainActivity.this, server.getHost(), accepted);
+                            Trust.setServerUrl(MainActivity.this, server.toString());
+                            dialog.dismiss();
+                            load(null);
+                        });
+                    } catch (ServerCheck.Untrusted cert) {
+                        runOnUiThread(() -> {
+                            if (!active()) return;
+                            new AlertDialog.Builder(MainActivity.this).setTitle("Verify " + server.getHost())
+                                .setMessage((saved == null ? "Android cannot verify this certificate." : "The certificate has changed.")
+                                    + "\nCompare this SHA-256 fingerprint with your server before trusting it.\n\n" + cert.fingerprint)
+                                .setCancelable(false)
+                                .setPositiveButton("Trust", (d, w) -> { accepted = cert.fingerprint; run(save); })
+                                .setNegativeButton("Cancel", (d, w) -> { busy(false); help.setText("Certificate declined. No settings changed."); })
+                                .show();
+                        });
+                    } catch (Exception failure) {
+                        runOnUiThread(() -> {
+                            if (!active()) return;
+                            busy(false);
+                            help.setText(ServerCheck.explain(failure));
+                        });
+                    }
+                }, "Nimbus connection test").start();
+            }
+        }
+        Check check = new Check();
+        in.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(android.text.Editable s) { check.accepted = null; help.setText(instructions); }
         });
+        test.setOnClickListener(v -> check.run(false));
+        connect.setOnClickListener(v -> check.run(true));
     }
 
     private void handleSsl(SslErrorHandler h, SslError err) {
@@ -270,7 +324,13 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+        if (web == null || !ownPage()) { browserBack(); return; }
+        web.evaluateJavascript("window.nimbusSettingsBack?.() === true", handled -> {
+            if (!"true".equals(handled) && !isFinishing() && !isDestroyed()) browserBack();
+        });
+    }
+    private void browserBack() {
+        if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed();
     }
     @Override protected void onResume() { super.onResume(); visible = true; web.onResume(); }
     @Override protected void onPause() { super.onPause(); visible = false; web.onPause(); CookieManager.getInstance().flush(); }
@@ -278,7 +338,12 @@ public class MainActivity extends Activity {
     /** Called from the Nimbus page's user menu ("App: server address"), which only shows inside this app. */
     /** Host of the page showing now; the bridge answers only Nimbus's own pages (not Google's sign-in page). */
     private volatile String pageHost = "";
-    private boolean ownPage() { String h = Uri.parse(Trust.serverUrl(this)).getHost(); return h != null && h.equals(pageHost); }
+    private boolean ownPage() {
+        String server = Trust.serverUrl(this);
+        if (server == null) return false;
+        String host = Uri.parse(server).getHost();
+        return host != null && host.equals(pageHost);
+    }
     private class Bridge {
         @android.webkit.JavascriptInterface public void checkUpdate() { if (!ownPage()) return; runOnUiThread(() -> Updater.check(MainActivity.this, true)); }
         @android.webkit.JavascriptInterface public String version() { return String.valueOf(Updater.installedVersion(MainActivity.this)); }

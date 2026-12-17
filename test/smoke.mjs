@@ -37,6 +37,7 @@ async function main() {
   if (!token) throw new Error('login failed: ' + login.status);
   const db = new DatabaseSync(path.join(DATA, 'nimbus.db'));
   const apId = Number(db.prepare("INSERT INTO approvals (run_id, bot_id, thread, tool, input) VALUES (999100, 1, 'bot:1', 'Bash', ?)").run(JSON.stringify({ command: 'git push origin main' })).lastInsertRowid);
+  db.exec("INSERT INTO bots(name) VALUES ('Writing helper'), ('Research assistant')");
   const botName = db.prepare('SELECT name FROM bots WHERE id = 1').get()?.name;
 
   // Chrome over the DevTools protocol.
@@ -53,10 +54,10 @@ async function main() {
   await send('Network.enable');
   await send('Network.setCookie', { name: 'nimbus_session', value: token, url: BASE, httpOnly: true, path: '/' });
   const W = Number(process.env.SMOKE_WIDTH || 1280); await send('Emulation.setDeviceMetricsOverride', { width: W, height: W < 600 ? 844 : 800, deviceScaleFactor: 1, mobile: W < 600 });
-  await send('Runtime.evaluate', { expression: "localStorage.setItem('tourDone','1')" });
 
   console.log('Approval dock');
   await go('/');
+  await evaluate("localStorage.tourDone = '1'; document.querySelector('[data-tour=skip]')?.click()");
   const dockBtn = await evaluate(`!!document.querySelector('#dock [data-approve="${apId}"]')`);
   check('dock shows the pending approval with Approve', dockBtn === true, '(no Approve button in #dock)');
   await evaluate(`document.querySelector('#dock [data-approve="${apId}"]')?.click()`);

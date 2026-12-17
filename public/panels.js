@@ -358,7 +358,8 @@ function localModelModal({ setup = false } = {}) {
       : s.configured && s.configuredUp === false ? `⚠ <code>${esc(s.configured)}</code> isn’t answering. Local bots use Claude until it’s back.`
       : 'Not connected. Follow the steps below to use a model running on your own computer.';
     $('.lm-monitor', el).hidden = !s.active;
-    if (!s.active || setup) box.open = true;
+    if (!s.active && !s.configured || setup && !box.dataset.initialized) box.open = true;
+    box.dataset.initialized = '1';
     if (!input.value && document.activeElement !== input) input.value = s.configured || '';
     keyIn.placeholder = s.hasKey ? 'Saved · paste to replace' : 'Paste the key from the host’s settings';
     auto.checked = s.auto;
@@ -506,6 +507,14 @@ async function serverModal(part = 'computers') {
   const pane = PANES[part] || PANES.computers;
   pane.html = pane.html.replace(/<h3>[^<]*<\/h3>/, ''); // the pane title above already says this
   const el = modal(`<h3 class="pane-title">${pane.title} <span class="set-status" id="set-status" aria-live="polite"></span></h3>${pane.html}`);
+  const windowsDownload = el.querySelector('a[href="/NimbusSetup.exe"]');
+  if (windowsDownload) api('/api/desktop/version').then(({ version }) => {
+    if (/^\d+\.\d+\.\d+$/.test(version)) {
+      $('#pc-version', el).textContent = 'Version ' + version + ' · Windows x64';
+      windowsDownload.download = 'NimbusSetup-' + version + '.exe';
+      windowsDownload.href = '/NimbusSetup.exe?v=' + version;
+    }
+  }).catch(() => {});
   const status = (t) => { const s = $('#set-status', el); if (s) s.textContent = t; };
   const saveField = async (i) => {
     const key = i.id.slice(2);

@@ -1982,21 +1982,24 @@ function closePopover() { document.querySelector('.popover')?.remove(); }
 let MODAL_HOST = null;
 function modal(html, { wide = false, cls = '', sticky = false } = {}) {
   closePopover();
-  if (MODAL_HOST?.isConnected) { MODAL_HOST.innerHTML = `<div class="modal embedded ${cls}">${html}</div>`; MODAL_HOST.scrollTop = 0; setTimeout(() => MODAL_HOST?.querySelector('input:not([type=checkbox]):not([type=color]), textarea')?.focus(), 30); return MODAL_HOST.firstElementChild; }
+  if (MODAL_HOST?.isConnected) { MODAL_HOST.innerHTML = `<div class="modal embedded ${cls}">${html}</div>`; MODAL_HOST.scrollTop = 0; if (!phoneSettings.matches) setTimeout(() => MODAL_HOST?.querySelector('input:not([type=checkbox]):not([type=color]), textarea')?.focus(), 30); return MODAL_HOST.firstElementChild; }
   MODAL_HOST = null;
   const root = $('#modal-root');
   if (!$('.scrim', root)) MODAL_BACK = document.activeElement;
   root.innerHTML = `<div class="scrim"><div class="modal ${wide ? 'wide' : ''} ${sticky ? 'sticky' : ''} ${cls}" role="dialog" aria-modal="true">${html}</div></div>`;
   const scrim = $('.scrim', root);
   if (!sticky) scrim.addEventListener('mousedown', (e) => { if (e.target === scrim) closeModal(true); });
-  setTimeout(() => $('input:not([type=checkbox]):not([type=color]), textarea', root)?.focus(), 30);
+  if (cls !== 'set-modal' || !phoneSettings.matches) setTimeout(() => $('input:not([type=checkbox]):not([type=color]), textarea', root)?.focus(), 30);
   return $('.modal', root);
 }
 // Plays the close animation, unless another modal replaced this one meanwhile.
 let SET_GO = null;
 function closeModal(all = false) {
   // Inside Settings, "close" on a screen (Cancel, Save) goes back to that screen, not out of Settings.
-  if (!all && MODAL_HOST?.isConnected && SET_GO) return SET_GO(localStorage.setKey);
+  if (!all && MODAL_HOST?.isConnected && SET_GO) {
+    if (phoneSettings.matches) return window.nimbusSettingsBack();
+    return SET_GO(localStorage.setKey);
+  }
   MODAL_HOST = null; SET_GO = null;
   const root = $('#modal-root'), scrim = $('.scrim', root);
   if (!scrim || scrim.classList.contains('closing')) return;
@@ -3535,19 +3538,51 @@ function notifyPane() {
 }
 // Items that leave Settings (open a page, start the tour) are never remembered as the section to reopen,
 // or reopening Settings would run them again.
+const phoneSettings = matchMedia('(max-width: 760px), (max-height: 500px) and (pointer: coarse)');
+window.nimbusSettingsBack = () => {
+  const dialog = document.querySelector('#modal-root .scrim:not(.closing) > .set-modal');
+  if (!dialog) return false;
+  if (phoneSettings.matches && dialog.classList.contains('set-detail')) dialog.querySelector('[data-set-back]').click();
+  else closeModal(true);
+  return true;
+};
 const SETTINGS_JUMPS = ['docs', 'tour'];
-function openSettings(key = (SETTINGS_JUMPS.includes(localStorage.setKey) ? 'appearance' : localStorage.setKey) || 'appearance', render = null) {
+function openSettings(key = null, render = null) {
+  const initial = key || (SETTINGS_JUMPS.includes(localStorage.setKey) ? 'appearance' : localStorage.setKey) || 'appearance';
   closeModal(true);
   setTimeout(() => {
-    const el = modal(`<div class="set-wrap"><nav class="set-nav" aria-label="Settings"><div class="set-title"><b>Settings</b><button class="icon-btn" data-set-close aria-label="Close">${ICON.close}</button></div>
+    const el = modal(`<header class="set-phone-head">
+      <button class="icon-btn" data-set-back aria-label="Back to settings">${ICON.back}</button>
+      <b>Settings</b><button class="icon-btn" data-set-close aria-label="Close settings">${ICON.close}</button>
+    </header><div class="set-wrap"><nav class="set-nav" aria-label="Settings"><div class="set-title"><b>Settings</b><button class="icon-btn" data-set-close aria-label="Close">${ICON.close}</button></div>
       <input class="set-find" id="set-find" type="search" placeholder="Find a setting" aria-label="Find a setting">
+      <div class="set-empty" role="status" hidden>No settings found. Try another search.</div>
+      ${window.NimbusApp ? `<div class="set-group"><small>Android app</small>
+        <button data-android="server">${ICON.monitor}<span>Server address<em>${esc(location.host)}</em></span></button>
+        <button data-android="update">${ICON.download}<span>Check for updates</span></button></div>` : ''}
       ${SET_NAV.map(([g, items]) => `<div class="set-group"><small>${g}</small>${items.map(([k, l, ic]) => `<button data-set="${k}">${ic}<span>${l}</span></button>`).join('')}</div>`).join('')}
       <button class="set-out" data-set-logout>${ICON.close}<span>Log out</span></button></nav><div class="set-body" id="set-body"></div></div>`, { wide: true, cls: 'set-modal' });
+    const nav = el.querySelector('.set-nav');
+    const body = el.querySelector('#set-body');
+    const header = el.querySelector('.set-phone-head b');
+    let lastScroll = 0;
+    const list = () => {
+      el.classList.remove('set-detail');
+      header.textContent = 'Settings';
+      nav.scrollTop = lastScroll;
+      nav.querySelector('[data-set].on')?.focus({ preventScroll: true });
+    };
     const go = (k, fn = null) => {
       const item = SET_NAV.flatMap(([, i]) => i).find((i) => i[0] === k) || SET_NAV[0][1][0];
       if (!SETTINGS_JUMPS.includes(item[0])) localStorage.setKey = item[0];
       el.querySelectorAll('[data-set]').forEach((b) => b.classList.toggle('on', b.dataset.set === item[0]));
-      MODAL_HOST = el.querySelector('#set-body'); MODAL_HOST.innerHTML = SKEL;
+      if (!el.classList.contains('set-detail')) lastScroll = nav.scrollTop;
+      find.blur();
+      header.textContent = SET_NAV.find(([, items]) => items.includes(item))?.[0] || 'Settings';
+      el.classList.add('set-detail');
+      MODAL_HOST = body;
+      body.innerHTML = SKEL;
+      body.scrollTop = 0;
       (fn || item[3])();
     };
     // Find: hides items and groups that don't match; Enter opens the first match.
@@ -3556,17 +3591,30 @@ function openSettings(key = (SETTINGS_JUMPS.includes(localStorage.setKey) ? 'app
       const q = find.value.trim().toLowerCase();
       el.querySelectorAll('.set-group').forEach((g) => {
         let any = false;
-        g.querySelectorAll('[data-set]').forEach((btn) => { const hit = !q || btn.textContent.toLowerCase().includes(q); btn.hidden = !hit; any = any || hit; });
+        g.querySelectorAll('button').forEach((btn) => { const hit = !q || (g.querySelector('small').textContent + ' ' + btn.textContent).toLowerCase().includes(q); btn.hidden = !hit; any = any || hit; });
         g.hidden = !any;
       });
+      el.querySelector('.set-empty').hidden = !!nav.querySelector('.set-group:not([hidden])');
+      nav.querySelector('[data-set-logout]').hidden = !!q;
+      nav.scrollTop = 0;
     });
-    find.addEventListener('keydown', (e) => { if (e.key !== 'Enter') return; const first = el.querySelector('[data-set]:not([hidden])'); if (first) go(first.dataset.set); });
+    find.addEventListener('keydown', (e) => { if (e.key !== 'Enter') return; el.querySelector('.set-group button:not([hidden])')?.click(); });
     el.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-set-back], .set-detail .set-phone-head b')) return list();
+      if (e.target.closest('[data-android="server"]')) return window.NimbusApp.changeServer();
+      if (e.target.closest('[data-android="update"]')) return window.NimbusApp.checkUpdate();
       const b = e.target.closest('[data-set]'); if (b) return go(b.dataset.set);
       if (e.target.closest('[data-set-close]')) return closeModal(true);
       if (e.target.closest('[data-set-logout]')) { await api('/api/logout', { method: 'POST' }); location.href = '/login'; }
     });
-    SET_GO = (k) => go(k); go(key, render);
+    SET_GO = (k) => go(k);
+    if (key || render || !phoneSettings.matches) go(initial, render);
+    const resize = () => {
+      if (!el.isConnected) return observer.disconnect();
+      if (!phoneSettings.matches && !body.children.length) go(initial);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
   }, 0);
 }
 
@@ -3575,7 +3623,7 @@ function openSettings(key = (SETTINGS_JUMPS.includes(localStorage.setKey) ? 'app
 (() => {
   let g = null;
   document.addEventListener('touchstart', (e) => {
-    const t = e.touches[0], sheet = e.target.closest('#modal-root .scrim > .modal:not(.sticky)'), home = e.target.closest('.thread.home'), row = e.target.closest('.side-sub-item[data-open^="t:"]');
+    const t = e.touches[0], sheet = e.target.closest('#modal-root .scrim > .modal:not(.sticky):not(.set-modal)'), home = e.target.closest('.thread.home'), row = e.target.closest('.side-sub-item[data-open^="t:"]');
     if (sheet && innerWidth <= 760 && (sheet.scrollTop <= 0 || t.clientY - sheet.getBoundingClientRect().top < 40)) g = { kind: 'sheet', el: sheet, x: t.clientX, y: t.clientY };
     else if (home && home.scrollTop <= 0) g = { kind: 'pull', el: home, x: t.clientX, y: t.clientY };
     else if (row && matchMedia('(pointer: coarse)').matches) g = { kind: 'row', el: row, x: t.clientX, y: t.clientY };

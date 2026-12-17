@@ -63,8 +63,7 @@ static class Program
         if (args.Contains("--service")) { ServerHost.RunService(); return; }
         ApplicationConfiguration.Initialize();
         if (args.Contains("--install-server")) { ServerHost.Install(); return; }
-        if (args.Contains("--uninstall")) { Installer.Uninstall(); return; }
-        if (Installer.InstallIfNeeded()) return;
+        if (Installer.HandleSetup(args)) return;
         using var single = new Mutex(true, "Nimbus-Desktop-Single", out bool first);
         if (!first) { NativeMethods.BringOtherToFront(); if (args.Contains("--setup")) MessageBox.Show("Quit Nimbus from the tray, then open Nimbus Setup again."); return; }
         var cfg = Config.Load();

@@ -4,6 +4,7 @@ node_modules/
 deploy/computer/agent.env
 public/nimbus.apk
 public/NimbusSetup.exe
+public/NimbusSetup-*.exe
 public/NimbusSetup.json
 __pycache__/
 public/nimbus-apk.json
@@ -12,3 +13,4 @@ desktop/bin/
 desktop/obj/
 desktop/out/
 desktop/solo.zip
+/app-downloads/

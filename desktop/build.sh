@@ -19,9 +19,11 @@ unzip -q -j "$NODE_ZIP" "node-v$NODE_VER-win-x64/node.exe" -d "$STAGE/node"
 rm -f solo.zip && (cd "$STAGE" && zip -q -r "$OLDPWD/solo.zip" node server)
 rm -rf "$STAGE"
 "$DOTNET_ROOT/dotnet" publish -c Release -o out -nowarn:MSB3277 -p:Version="$VER"
-cp out/Nimbus.exe ../public/NimbusSetup.exe.tmp
-mv ../public/NimbusSetup.exe.tmp ../public/NimbusSetup.exe
-SHA=$(sha256sum ../public/NimbusSetup.exe | cut -d' ' -f1)
-SIZE=$(stat -c %s ../public/NimbusSetup.exe)
-printf '{"version":"%s","sha256":"%s","size":%s}\n' "$VER" "$SHA" "$SIZE" > ../public/NimbusSetup.json
+DEST="${NIMBUS_OUTPUT_DIR:-../public}"
+mkdir -p "$DEST"
+cp out/Nimbus.exe "$DEST"/NimbusSetup.exe.tmp
+mv "$DEST"/NimbusSetup.exe.tmp "$DEST"/NimbusSetup.exe
+SHA=$(sha256sum "$DEST"/NimbusSetup.exe | cut -d' ' -f1)
+SIZE=$(stat -c %s "$DEST"/NimbusSetup.exe)
+printf '{"version":"%s","sha256":"%s","size":%s}\n' "$VER" "$SHA" "$SIZE" > "$DEST"/NimbusSetup.json
 echo "Built public/NimbusSetup.exe $VER"

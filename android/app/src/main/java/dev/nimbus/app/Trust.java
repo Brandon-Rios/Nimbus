@@ -42,10 +42,13 @@ final class Trust {
 
     /** For HttpsURLConnection: accept only the pinned certificate for this host. */
     static SSLSocketFactory socketFactory(Context c, String host) throws Exception {
-        final String pin = pinned(c, host);
+        return pinnedFactory(pinned(c, host), null);
+    }
+    static SSLSocketFactory pinnedFactory(String pin, String[] seen) throws Exception {
         TrustManager tm = new X509TrustManager() {
             public void checkClientTrusted(X509Certificate[] chain, String a) {}
             public void checkServerTrusted(X509Certificate[] chain, String a) throws java.security.cert.CertificateException {
+                if (seen != null && chain.length > 0) seen[0] = fingerprint(chain[0]);
                 if (pin == null || chain.length == 0 || !pin.equals(fingerprint(chain[0])))
                     throw new java.security.cert.CertificateException("Certificate not trusted in the Nimbus app");
             }

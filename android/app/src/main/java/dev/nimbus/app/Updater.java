@@ -36,7 +36,7 @@ final class Updater {
         String base = Trust.serverUrl(c);
         URL url = new URL(base + path);
         HttpURLConnection h = (HttpURLConnection) url.openConnection();
-        if (h instanceof HttpsURLConnection) {
+        if (h instanceof HttpsURLConnection && Trust.pinned(c, url.getHost()) != null) {
             ((HttpsURLConnection) h).setSSLSocketFactory(Trust.socketFactory(c, url.getHost()));
             ((HttpsURLConnection) h).setHostnameVerifier(Trust.PINNED_HOST);
         }

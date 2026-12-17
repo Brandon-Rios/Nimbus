@@ -8,9 +8,11 @@ export NIMBUS_APP_VERSION_CODE=$(( 100 + $(git rev-list --count HEAD -- . 2>/dev
 export NIMBUS_APP_VERSION_NAME="3.$((NIMBUS_APP_VERSION_CODE - 100))"
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 "$HOME/opt/gradle/bin/gradle" --quiet assembleRelease
-cp app/build/outputs/apk/release/app-release.apk ../public/nimbus.apk.tmp
-SHA=$(sha256sum ../public/nimbus.apk.tmp | cut -d' ' -f1)
-mv ../public/nimbus.apk.tmp ../public/nimbus.apk
+DEST="${NIMBUS_OUTPUT_DIR:-../public}"
+mkdir -p "$DEST"
+cp app/build/outputs/apk/release/app-release.apk "$DEST"/nimbus.apk.tmp
+SHA=$(sha256sum "$DEST"/nimbus.apk.tmp | cut -d' ' -f1)
+mv "$DEST"/nimbus.apk.tmp "$DEST"/nimbus.apk
 # What the app checks for updates; written after the APK is in place, so it never announces one that isn't there yet.
-printf '{"versionCode":%s,"versionName":"%s","sha256":"%s"}\n' "$NIMBUS_APP_VERSION_CODE" "$NIMBUS_APP_VERSION_NAME" "$SHA" > ../public/nimbus-apk.json
+printf '{"versionCode":%s,"versionName":"%s","sha256":"%s"}\n' "$NIMBUS_APP_VERSION_CODE" "$NIMBUS_APP_VERSION_NAME" "$SHA" > "$DEST"/nimbus-apk.json
 echo "Built Nimbus $NIMBUS_APP_VERSION_NAME -> public/nimbus.apk"

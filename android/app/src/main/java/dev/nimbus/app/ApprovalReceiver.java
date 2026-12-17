@@ -27,7 +27,7 @@ public class ApprovalReceiver extends BroadcastReceiver {
                 String base = Trust.serverUrl(ctx);
                 URL url = new URL(base + "/api/approvals/" + approvalId);
                 HttpURLConnection c = (HttpURLConnection) url.openConnection();
-                if (c instanceof HttpsURLConnection) {
+                if (c instanceof HttpsURLConnection && Trust.pinned(ctx, url.getHost()) != null) {
                     ((HttpsURLConnection) c).setSSLSocketFactory(Trust.socketFactory(ctx, url.getHost()));
                     ((HttpsURLConnection) c).setHostnameVerifier(Trust.PINNED_HOST);
                 }

@@ -10,7 +10,7 @@ sealed class ServerHost : ServiceBase
     const string NameId = "NimbusServer";
     const string Account = @"NT SERVICE\NimbusServer";
     static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), NameId);
-    static readonly string State = Path.Combine(Root, "workspace");
+    static readonly string State = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Nimbus");
     static readonly string Secret = Path.Combine(State, "password.txt");
     static readonly string LogFile = Path.Combine(State, "service.log");
     readonly object gate = new();
@@ -38,6 +38,8 @@ sealed class ServerHost : ServiceBase
             var exe = Path.Combine(Root, "NimbusServer.exe");
             using var service = new ServiceController(NameId);
             var existing = ServiceController.GetServices().Any(s => s.ServiceName.Equals(NameId, StringComparison.OrdinalIgnoreCase));
+            if (Directory.Exists(Path.Combine(Root, "workspace")) && Directory.Exists(State))
+                throw new IOException("Both server data locations exist. Preserve both and resolve the conflict before updating.");
             if (existing && service.Status != ServiceControllerStatus.Stopped)
             {
                 service.Stop();
@@ -51,6 +53,13 @@ sealed class ServerHost : ServiceBase
             if (!existing)
                 Command("sc", "create", NameId, "binPath=", $"\"{exe}\" --service", "start=", "auto", "obj=", Account);
             Command("sc", "failure", NameId, "reset=", "86400", "actions=", "restart/5000/restart/15000/restart/60000");
+            // Move the stopped workspace as a unit, including SQLite journals, credentials and TLS keys.
+            var legacy = Path.Combine(Root, "workspace");
+            if (Directory.Exists(legacy))
+            {
+                if (Directory.Exists(State)) throw new IOException("Both server data locations exist. Preserve both and resolve the conflict before updating.");
+                Directory.Move(legacy, State);
+            }
             Directory.CreateDirectory(State);
             Command("icacls", State, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
                 "*S-1-5-32-544:(OI)(CI)F", Account + ":(OI)(CI)M");

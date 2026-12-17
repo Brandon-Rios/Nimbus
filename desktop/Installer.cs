@@ -4,79 +4,65 @@ using Microsoft.Win32;
 
 namespace NimbusDesktop;
 
-// Per-user install, no admin needed (like Slack or Discord): NimbusSetup.exe copies itself to
-// %LOCALAPPDATA%\Programs\Nimbus\Nimbus.exe, adds Start menu and desktop shortcuts and an entry in
-// Settings -> Apps (with Uninstall), then starts the installed copy. Running a newer setup updates it.
-static class Installer
+static partial class Installer
 {
-    public static readonly string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Nimbus");
-    public static readonly string InstalledExe = Path.Combine(InstallDir, "Nimbus.exe");
-    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Nimbus";
-    static string StartMenuLink => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Nimbus.lnk");
-    static string DesktopLink => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Nimbus.lnk");
-
-    public static bool IsInstalledCopy => string.Equals(Path.GetFullPath(Environment.ProcessPath ?? ""), Path.GetFullPath(InstalledExe), StringComparison.OrdinalIgnoreCase);
-
-    // Returns true when this run should stop (setup handed over to the installed app, or was cancelled).
-    public static bool InstallIfNeeded()
+    internal static void InstallFiles(IProgress<int> progress)
     {
-        if (IsInstalledCopy) return false;
-        var updating = File.Exists(InstalledExe);
-        var ask = updating ? "Update Nimbus on this PC to the version in this download?" : "Install Nimbus on this PC?\n\nIt installs for your Windows account only (no admin needed), with Start menu and desktop shortcuts. You can remove it in Settings → Apps.";
-        if (MessageBox.Show(ask, updating ? "Update Nimbus" : "Install Nimbus", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return true;
-        try
+        PrepareFolder();
+        progress?.Report(5);
+        var installRoot = Path.GetFullPath(InstallDir).TrimEnd('\\') + "\\";
+        foreach (var p in Process.GetProcesses())
         {
-            // Close every running Nimbus, including an older copy started from Downloads: it holds the
-            // single-instance lock, so the new version would otherwise just bring the old window forward.
-            // Also close anything running from the install folder (the bundled node.exe solo server), which
-            // otherwise keeps node.exe locked and the update can't replace it.
-            var installRoot = Path.GetFullPath(InstallDir).TrimEnd('\\') + "\\";
-            foreach (var p in Process.GetProcesses())
-            {
-                if (p.Id == Environment.ProcessId) continue;
-                var path = SafePath(p);
-                if (string.Equals(path, InstalledExe, StringComparison.OrdinalIgnoreCase)
-                    || path.StartsWith(installRoot, StringComparison.OrdinalIgnoreCase) && !string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
-                    try { p.Kill(true); p.WaitForExit(5000); } catch { }
-            }
-            Directory.CreateDirectory(InstallDir);
-            File.Copy(Environment.ProcessPath, InstalledExe, true);
-            ExtractSolo(InstallDir);
-            Shortcut(StartMenuLink, InstalledExe, "");
-            Shortcut(StartMenuLink.Replace("Nimbus.lnk", "Nimbus Setup.lnk"), InstalledExe, "--setup");
-            if (!updating) Shortcut(DesktopLink, InstalledExe, "");
-            using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
-            {
-                var v = typeof(Installer).Assembly.GetName().Version;
-                k.SetValue("DisplayName", "Nimbus");
-                k.SetValue("DisplayVersion", $"{v.Major}.{v.Minor}.{v.Build}");
-                k.SetValue("Publisher", "Nimbus");
-                k.SetValue("DisplayIcon", InstalledExe);
-                k.SetValue("InstallLocation", InstallDir);
-                k.SetValue("UninstallString", $"\"{InstalledExe}\" --uninstall");
-                k.SetValue("NoModify", 1); k.SetValue("NoRepair", 1);
-                k.SetValue("EstimatedSize", (int)(new FileInfo(InstalledExe).Length / 1024));
-            }
-            // Keep "Start with Windows" pointing at the installed copy.
-            using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
-                if (run?.GetValue("Nimbus") != null) run.SetValue("Nimbus", $"\"{InstalledExe}\" --minimized");
-            Process.Start(new ProcessStartInfo(InstalledExe) { UseShellExecute = true });
+            if (p.Id == Environment.ProcessId) continue;
+            var path = SafePath(p);
+            if (string.Equals(path, InstalledExe, StringComparison.OrdinalIgnoreCase)
+                || path.StartsWith(installRoot, StringComparison.OrdinalIgnoreCase) && !string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                try { p.Kill(true); p.WaitForExit(5000); } catch { }
         }
-        catch (Exception e)
-        {
-            MessageBox.Show("Couldn't install Nimbus: " + e.Message, "Nimbus", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-        return true;
+        Directory.CreateDirectory(InstallDir);
+        File.Copy(Environment.ProcessPath, InstalledExe, true);
+        progress?.Report(32);
+        ExtractSolo(InstallDir, progress);
     }
 
+    static string IconPath => Path.Combine(InstallDir, "Nimbus-Glacier.ico");
+
+    internal static void FinishInstall(bool addShortcut)
+    {
+        using (var icon = typeof(Installer).Assembly.GetManifestResourceStream("NimbusDesktop.nimbus.ico"))
+        using (var file = File.Create(IconPath)) icon.CopyTo(file);
+        Shortcut(StartMenuLink, InstalledExe, "");
+        Shortcut(StartMenuLink.Replace("Nimbus.lnk", "Nimbus Setup.lnk"), InstalledExe, "--setup");
+        if (addShortcut || File.Exists(DesktopLink)) Shortcut(DesktopLink, InstalledExe, "");
+        using (var k = Hive(Machine).CreateSubKey(UninstallKey))
+        {
+            var v = typeof(Installer).Assembly.GetName().Version;
+            k.SetValue("DisplayName", "Nimbus");
+            k.SetValue("DisplayVersion", $"{v.Major}.{v.Minor}.{v.Build}");
+            k.SetValue("Publisher", "Nimbus");
+            k.SetValue("DisplayIcon", IconPath);
+            k.SetValue("InstallLocation", InstallDir);
+            k.SetValue("UninstallString", $"\"{InstalledExe}\" --uninstall");
+            k.SetValue("NoModify", 1); k.SetValue("NoRepair", 1);
+            k.SetValue("EstimatedSize", (int)(new FileInfo(InstalledExe).Length / 1024));
+        }
+        // Tell Explorer to refresh the executable and shortcut icons after an upgrade.
+        SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    static extern void SHChangeNotify(int action, uint flags, IntPtr item1, IntPtr item2);
+
     // The bundled Node and Nimbus server (solo.zip, built by build.sh) go next to the app. Replaced on every update.
-    internal static void ExtractSolo(string target)
+    internal static void ExtractSolo(string target, IProgress<int> progress = null)
     {
         using var s = typeof(Installer).Assembly.GetManifestResourceStream("solo.zip");
         if (s == null) throw new InvalidDataException("Missing Nimbus runtime.");
         using var zip = new System.IO.Compression.ZipArchive(s, System.IO.Compression.ZipArchiveMode.Read);
+        int index = 0;
         foreach (var e in zip.Entries)
         {
+            progress?.Report(32 + 65 * ++index / zip.Entries.Count);
             if (string.IsNullOrEmpty(e.Name)) continue;
             var dest = Path.Combine(target, e.FullName);
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
@@ -89,24 +75,70 @@ static class Installer
         }
     }
 
-    public static void Uninstall()
+    static void RemoveFiles(bool removeRegistration = true, IProgress<int> progress = null)
     {
-        var solo = Directory.Exists(Solo.DataDir);
-        if (MessageBox.Show(solo ? "Remove Nimbus from this PC?\n\nThis deletes your local Solo workspace, including chats and files. The Windows service is separate." : "Remove Nimbus from this PC?\n\nThis also unlinks the PC from your bots here. Your chats stay on your Nimbus server.", "Uninstall Nimbus", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-        foreach (var p in Process.GetProcessesByName("Nimbus")) if (p.Id != Environment.ProcessId && string.Equals(SafePath(p), InstalledExe, StringComparison.OrdinalIgnoreCase)) try { p.Kill(); p.WaitForExit(5000); } catch { }
-        foreach (var f in new[] { StartMenuLink, DesktopLink, StartMenuLink.Replace("Nimbus.lnk", "Nimbus Setup.lnk") }) try { File.Delete(f); } catch { }
-        try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
-        try { using var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true); run?.DeleteValue("Nimbus", false); } catch { }
-        try { Directory.Delete(Config.Dir, true); } catch { }
-        try { Directory.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Nimbus"), true); } catch { }
-        // The running exe can't delete itself; a short-lived cmd removes the folder once we exit.
-        Process.Start(new ProcessStartInfo("cmd.exe", $"/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"{InstallDir}\"") { CreateNoWindow = true, UseShellExecute = false });
-        MessageBox.Show("Nimbus was removed.", "Nimbus");
+        foreach (var p in Process.GetProcessesByName("Nimbus"))
+            if (p.Id != Environment.ProcessId && Same(SafePath(p), InstalledExe))
+                try { p.Kill(true); p.WaitForExit(5000); } catch { }
+        if (removeRegistration)
+            foreach (var f in new[] { StartMenuLink, DesktopLink, StartMenuLink.Replace("Nimbus.lnk", "Nimbus Setup.lnk") })
+                File.Delete(f);
+        // Delete only files belonging to this package. Never recursively remove a chosen directory.
+        using var stream = typeof(Installer).Assembly.GetManifestResourceStream("solo.zip");
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+        var dirs = new HashSet<string>();
+        int removed = 0;
+        foreach (var entry in zip.Entries)
+        {
+            if (entry.Name == "") continue;
+            var file = Path.Combine(InstallDir, entry.FullName);
+            if (File.Exists(file)) File.Delete(file);
+            progress?.Report(10 + 80 * ++removed / zip.Entries.Count);
+            for (var parent = Path.GetDirectoryName(file); parent != null && !Same(parent, InstallDir); parent = Path.GetDirectoryName(parent))
+                dirs.Add(parent);
+        }
+        foreach (var d in dirs.OrderByDescending(d => d.Length))
+            if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d);
+        File.Delete(IconPath);
+        File.Delete(Path.Combine(InstallDir, "Nimbus.old.exe"));
+        if (IsInstalledCopy)
+        {
+            // Windows holds the running image open. Use a fixed command and pass paths as data.
+            var cleanup = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                "/d /v:off /c ping.exe 127.0.0.1 -n 4 >nul & del /q \"%NIMBUS_REMOVE_EXE%\" & rd \"%NIMBUS_REMOVE_DIR%\"")
+                { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory };
+            cleanup.Environment["NIMBUS_REMOVE_EXE"] = InstalledExe;
+            cleanup.Environment["NIMBUS_REMOVE_DIR"] = InstallDir;
+            // Wait until the completion page closes before asking Windows to remove the running file.
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => Process.Start(cleanup);
+        }
+        else
+        {
+            File.Delete(InstalledExe);
+            if (!Directory.EnumerateFileSystemEntries(InstallDir).Any()) Directory.Delete(InstallDir);
+        }
+        if (removeRegistration) Hive(Machine).DeleteSubKeyTree(UninstallKey, false);
+    }
+
+    static void Uninstall()
+    {
+        using var wizard = new Welcome("Uninstall Nimbus");
+        wizard.Uninstall();
+    }
+
+    public static void UninstallFiles(IProgress<int> progress)
+    {
+        progress.Report(5);
+        using var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+        if (run?.GetValue("Nimbus") is string value && value.Contains(InstalledExe, StringComparison.OrdinalIgnoreCase))
+            run.DeleteValue("Nimbus", false);
+        RemoveFiles(progress: progress);
+        SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
     }
 
     public static void UpdateVersion(string v)
     {
-        try { using var k = Registry.CurrentUser.OpenSubKey(UninstallKey, true); k?.SetValue("DisplayVersion", v); } catch { }
+        try { using var k = Hive(Machine).OpenSubKey(UninstallKey, true); k?.SetValue("DisplayVersion", v); } catch { }
     }
 
     static string SafePath(Process p) { try { return p.MainModule?.FileName ?? ""; } catch { return ""; } }
@@ -116,7 +148,7 @@ static class Installer
         var t = Type.GetTypeFromProgID("WScript.Shell");
         dynamic sh = Activator.CreateInstance(t);
         dynamic s = sh.CreateShortcut(link);
-        s.TargetPath = target; s.Arguments = args; s.WorkingDirectory = Path.GetDirectoryName(target); s.IconLocation = target + ",0"; s.Description = "Nimbus";
+        s.TargetPath = target; s.Arguments = args; s.WorkingDirectory = Path.GetDirectoryName(target); s.IconLocation = IconPath + ",0"; s.Description = "Nimbus";
         s.Save();
     }
 }

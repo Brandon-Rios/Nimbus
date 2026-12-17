@@ -1,30 +1,27 @@
 using System.Diagnostics;
+using System.Reflection;
 
 namespace NimbusDesktop;
 
 static class Setup
 {
+    public static string DownloadOrigin => typeof(Setup).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "NimbusOrigin")?.Value ?? "";
+
     public static bool Choose(Config cfg)
     {
-        using var window = new Form {
-            Text = "Welcome to Nimbus", Icon = MainForm.AppIcon, StartPosition = FormStartPosition.CenterScreen,
-            ClientSize = new Size(510, 376), FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false, BackColor = Color.FromArgb(242,246,252), ForeColor = Color.FromArgb(22,40,67)
-        };
-        window.Controls.Add(new Label { Text = "Where should Nimbus run?", Left = 24, Top = 22,
-            AutoSize = true, Font = new Font("Segoe UI", 19, FontStyle.Bold) });
+        using var window = new Welcome("Nimbus Setup");
+        window.Copy("Choose your mode", 32, 58, 22, true);
+        window.Copy("You can change this later in Nimbus Setup.", 93, 36, 10);
         void Option(int y, string title, string detail, Action action)
         {
-            var button = new Button { Left = 24, Width = 462, Top = y, Height = 86, FlatStyle = FlatStyle.Flat,
-                BackColor = Color.White, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(14,0,0,0),
-                Font = new Font("Segoe UI", 11), Text = title + "\n" + detail };
-            button.FlatAppearance.BorderColor = Color.FromArgb(193,210,235);
-            button.FlatAppearance.MouseOverBackColor = Color.FromArgb(225,238,255);
+            var button = window.ActionButton(title + "\n" + detail, 310, y, 407, false, 86);
+            button.TextAlign = ContentAlignment.MiddleLeft;
+            button.Padding = new Padding(12, 0, 0, 0);
             button.Click += (_, _) => {
                 try { action(); }
                 catch (Exception e) { MessageBox.Show(window, e.Message, "Nimbus setup"); }
             };
-            window.Controls.Add(button);
         }
         void Select(string address, bool solo)
         {
@@ -39,21 +36,19 @@ static class Setup
             cfg.Save();
             window.DialogResult = DialogResult.OK;
         }
-        Option(70, "Solo", "Keep this workspace on my PC while Nimbus is open.", () => Select(Solo.Url, true));
-        Option(166, "Server", "Install or update an always-on service. Requires admin.", () => {
+        Option(136, "Solo", "Keep this workspace on my PC while Nimbus is open.", () => Select(Solo.Url, true));
+        Option(232, "Server", "Install or update an always-on service. Requires admin.", () => {
             using var process = Process.Start(new ProcessStartInfo(Environment.ProcessPath, "--install-server")
                 { UseShellExecute = true, Verb = "runas" });
             process.WaitForExit();
             if (process.ExitCode == 0) Select("https://localhost:8443", false);
         });
-        Option(262, "Client", "Connect to a Nimbus server on my network or VPN.", () => {
-            var input = Prompt.Ask("Connect to Nimbus", "Enter the server address, e.g. https://nimbus.local:8443", cfg.Solo ? "" : cfg.Server)?.Trim();
-            if (string.IsNullOrEmpty(input)) return;
-            if (!input.Contains("://")) input = "https://" + input;
-            if (!Uri.TryCreate(input, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
-                || uri.UserInfo != "" || uri.PathAndQuery != "/" || uri.Fragment != "" || uri.Port == 0)
-                throw new ArgumentException("Enter an HTTP or HTTPS server address without a path.");
-            Select(uri.GetLeftPart(UriPartial.Authority), false);
+        // A suggestion only. Never switch servers silently or carry PC permissions to a new address.
+        var hint = DownloadOrigin;
+        var initial = !cfg.Solo && !string.IsNullOrEmpty(cfg.Server) ? cfg.Server : hint;
+        Option(328, "Client", initial.Length is > 0 and < 44 ? initial : "Connect to a Nimbus server on my network or VPN.", () => {
+            var next = ServerDialog.Ask(window, cfg, initial);
+            if (next != null) Select(next, false);
         });
         return window.ShowDialog() == DialogResult.OK;
     }

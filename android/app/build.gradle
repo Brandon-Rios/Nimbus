@@ -10,6 +10,7 @@ android {
     compileSdk 35
     defaultConfig {
         applicationId 'dev.nimbus.app'
+        resValue "string", "download_origin", System.getenv('NIMBUS_DOWNLOAD_ORIGIN') ?: ''
         minSdk 29
         targetSdk 35
         versionCode((System.getenv('NIMBUS_APP_VERSION_CODE') ?: '1') as int)

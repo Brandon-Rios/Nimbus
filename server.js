@@ -2,6 +2,7 @@
 // bots call while they run, and the proxies for bot computers and code previews. Feature areas live in their own
 // modules (files, docs, code, threads, extras*, pro, pc) and register their routes here. API list: docs/API.md.
 import http from 'node:http';
+import { downloadsFor } from './app-downloads.js';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import fs from 'node:fs';
@@ -550,6 +551,10 @@ route('GET', '/api/models', async (req, res, p, url) => {
 });
 // Local model hosts (localhost.js): what is found and in use, re-check now, scan the network.
 route('GET', '/api/local-models', (req, res) => json(res, 200, localStatus()));
+// Installers and app updates come from the build matching the address the request used (app-downloads.js).
+function appDirectory(req) {
+  return downloadsFor(req.headers.host, isHttps(req), PUBLIC);
+}
 route('POST', '/api/local-models/test', async (req, res) => { const { url = '', key = '' } = await body(req); json(res, 200, await testHost(url, key)); });
 route('GET', '/api/local-models/metrics', async (req, res) => json(res, 200, await localMetrics()));
 route('POST', '/api/local-models/check', async (req, res) => json(res, 200, await checkLocal()));
@@ -1690,6 +1695,25 @@ async function handle(req, res) {
       if (m) return await r.fn(req, res, m.groups || {}, url);
     }
     if (req.method !== 'GET' || url.pathname.startsWith('/api/')) return json(res, 404, { error: 'not found' });
+    // Authenticate above just like any other private download. Match updates and
+    // installers to the same build, even when a browser has a previous ETag.
+    if (['/NimbusSetup.exe', '/NimbusSetup.json', '/nimbus.apk', '/nimbus-apk.json'].includes(url.pathname)) {
+      const dir = appDirectory(req);
+      const file = path.join(dir, url.pathname.slice(1));
+      if (!fs.existsSync(file)) return json(res, 404, { error: 'App is not built yet' });
+      const headers = { 'content-type': MIME[path.extname(file)], 'content-length': fs.statSync(file).size,
+        'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
+      if (file.endsWith('.exe') || file.endsWith('.apk')) {
+        const windows = file.endsWith('.exe');
+        const info = JSON.parse(fs.readFileSync(path.join(dir, windows ? 'NimbusSetup.json' : 'nimbus-apk.json'), 'utf8'));
+        const version = windows ? info.version : info.versionName;
+        if (/^[0-9.]+$/.test(version)) headers['content-disposition'] = 'attachment; filename="' +
+          (windows ? 'NimbusSetup-' + version + '.exe' : 'Nimbus-' + version + '.apk') + '"';
+      }
+      res.writeHead(200, headers);
+      fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+      return;
+    }
     let file = path.join(PUBLIC, path.normalize(url.pathname).replace(/^(\.\.[/\\])+/, ''));
     if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC, 'index.html');
     // The browser still checks every time (no-cache) but gets a tiny "not changed" answer, and text goes out compressed.

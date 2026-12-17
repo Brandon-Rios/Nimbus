@@ -27,6 +27,7 @@ public sealed class MainForm : Form
         tray.DoubleClick += (_, _) => Open();
         menu.Items.Add("Open Nimbus", null, (_, _) => Open());
         menu.Items.Add("Reload", null, (_, _) => web.CoreWebView2?.Reload());
+        if (!cfg.Solo) menu.Items.Add("Server address…", null, (_, _) => ConnectionDialog(null));
         menu.Items.Add("Switch mode…", null, (_, _) => {
             MessageBox.Show("After Nimbus closes, open Nimbus Setup from Start.");
             quitting = true; Close();
@@ -102,4 +103,26 @@ public sealed class MainForm : Form
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true });
     }
 
- }
+    bool editingServer;
+    void ConnectionDialog(string error)
+    {
+        if (editingServer || cfg.Solo) return;
+        editingServer = true;
+        try
+        {
+            var next = ServerDialog.Ask(this, cfg, cfg.Server, error, editing: true);
+            if (next == null) return;
+            if (next == cfg.Server) { web.CoreWebView2?.Navigate(cfg.Server); return; }
+            cfg.Token = "";
+            cfg.AskedLink = false;
+            cfg.Folders.Clear();
+            cfg.Server = next;
+            cfg.Save();
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath) { UseShellExecute = false });
+            quitting = true;
+            Close();
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Nimbus"); }
+        finally { editingServer = false; }
+    }
+}

@@ -56,7 +56,7 @@ public class EventService extends Service {
         String base = Trust.serverUrl(this);
         URL url = new URL(base + path);
         HttpURLConnection c = (HttpURLConnection) url.openConnection();
-        if (c instanceof HttpsURLConnection) {
+        if (c instanceof HttpsURLConnection && Trust.pinned(this, url.getHost()) != null) {
             ((HttpsURLConnection) c).setSSLSocketFactory(Trust.socketFactory(this, url.getHost()));
             ((HttpsURLConnection) c).setHostnameVerifier(Trust.PINNED_HOST);
         }
