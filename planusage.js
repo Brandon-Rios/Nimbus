@@ -1,6 +1,7 @@
 // Claude plan usage: the same numbers as Claude Code's /usage (% of the 5-hour and weekly limits used),
 // from Anthropic's OAuth usage endpoint with the login Claude Code keeps in ~/.claude/.credentials.json.
 // The endpoint isn't a documented API, so callers treat failures as "unknown".
+import { localKey } from './localhost.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -33,7 +34,7 @@ const modelCaches = new Map(); // token (or '') -> { at, data }
 // With a local model host set (Settings → Claude account), the picker lists that host's models instead (e.g. PolyStrata).
 async function localModels(url) {
   try {
-    const r = await fetch(`${url}/v1/models?limit=100`, { headers: { 'x-api-key': 'local-model', 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(8000) });
+    const r = await fetch(`${url}/v1/models?limit=100`, { headers: { 'x-api-key': localKey(), authorization: `Bearer ${localKey()}`, 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(`Local model list failed (${r.status})`);
     const u = await r.json();
     return { ok: true, models: (u.data || []).map((m) => ({ id: m.id, name: m.display_name || m.id })) };

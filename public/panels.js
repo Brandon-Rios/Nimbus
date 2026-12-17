@@ -1,4 +1,5 @@
 // Settings windows (moved out of app.js): marketplace, plugins, Claude account, activity log, server settings, bot computers, two-factor, appearance, language, approve/reject.
+import { mountMonitor } from './localmon.js';
 import { $, SKEL, askConfirm, ICON, JUST, S, api, applyTheme, avatar, bot, buzz, clip, closeModal, connect, describeTool, download, esc, fmtSize, getPrefs, modal, openThread, refreshState, renderMain, stamp, timeAgo, toast } from './app.js';
 import { THEMES } from './themes.js';
 import { LANGS, LANG_NAMES, uiLang, setUiLang } from './i18n.js';
@@ -312,48 +313,94 @@ export function providerModal(id) {
 
 // Settings → Accounts → Local model host: an Anthropic-compatible server (e.g. PolyStrata) that runs bots instead of Claude.
 // The server finds hosts on this PC and the local network (localhost.js) and uses one only while it is up.
-function localModelModal() {
+function localModelModal({ setup = false } = {}) {
   const el = modal(`<div class="modal-head"><h2>Local model host</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
     <p class="lm-status">Loading…</p>
-    <label class="field">Preferred host<input id="cl-local" placeholder="http://127.0.0.1:8080"></label>
-    <label class="check"><input type="checkbox" id="lm-auto"> Use any host found on the network when the preferred one is down</label>
-    <p class="muted small">Bots run on a local host only while it answers. When none is up they use your Claude account.</p>
-    <div class="row" style="justify-content:space-between;align-items:center"><strong>Found on your network</strong><button class="btn" data-scan>Scan network</button></div>
-    <div class="lm-hosts muted small">…</div>
-    <div class="modal-foot"><button class="btn left" data-clear>Clear preferred</button><button class="btn" data-close>Close</button><button class="btn primary" data-save>Save</button></div>`);
-  const input = $('#cl-local', el), auto = $('#lm-auto', el), st = $('.lm-status', el), list = $('.lm-hosts', el);
-  let polling = null;
+    <div class="lm-monitor"></div>
+    <details class="lm-connect"><summary>Connect a host</summary>
+      <p class="muted small">Run AI models on your own computer (for example with PolyStrata) and Nimbus bots set to <b>Local model host</b> use it.
+        Bots set to Claude are never moved.</p>
+      <ol class="lm-steps">
+        <li><b>Pick the host</b>
+          <div class="lm-hosts"></div>
+          <div class="row" style="gap:8px;align-items:center;margin-top:6px"><input id="cl-local" placeholder="Or type its address, e.g. http://10.0.0.50:8080" style="flex:1"><button class="btn" data-scan>Scan again</button></div></li>
+        <li><b>API key</b> <span class="muted small lm-keyhint">only if the host asks for one</span>
+          <input id="lm-key" type="password" autocomplete="off" placeholder="Paste the key from the host’s settings"></li>
+        <li><b>Test it</b>
+          <div class="row" style="gap:8px;margin-top:4px"><button class="btn" data-test>Test connection</button><button class="btn primary" data-save disabled>Save and use</button></div>
+          <ul class="lm-check"></ul></li>
+      </ol>
+    </details>
+    <label class="check"><input type="checkbox" id="lm-auto"> If the saved host is down, use another working host found on the network</label>
+    <p class="muted small">Local bots run on the host only while it answers. When it’s down they use your Claude account.</p>
+    <div class="modal-foot"><button class="btn left" data-clear>Disconnect</button><button class="btn" data-close>Close</button></div>`);
+  const stopMon = mountMonitor($('.lm-monitor', el), { api, esc });
+  new MutationObserver((_, o) => { if (!el.isConnected) { stopMon(); o.disconnect(); } }).observe(document.body, { childList: true, subtree: true });
+  const input = $('#cl-local', el), keyIn = $('#lm-key', el), auto = $('#lm-auto', el), st = $('.lm-status', el), list = $('.lm-hosts', el);
+  const box = $('.lm-connect', el), checks = $('.lm-check', el), saveBtn = $('[data-save]', el);
+  let polling = null, last = null, tested = '';
+  const fmtHost = (h) => `<b>${esc(h.kind || 'Model host')}</b> <code>${esc(h.url.replace(/^https?:\/\//, ''))}</code>
+    <span class="muted">${h.model ? esc(h.model) : h.models?.[0] ? esc(h.models[0]) : ''}${h.context ? ` · ${Math.round(h.context / 1024)}K context` : ''}</span>
+    ${h.needsKey ? '<span class="lm-badge key">needs a key</span>' : h.up ? '<span class="lm-badge ok">ready</span>' : ''}`;
   function draw(s) {
-    st.innerHTML = s.active ? `✅ In use: <code>${esc(s.active)}</code>${s.active !== s.configured ? ' (found on the network)' : ''}`
-      : s.configured && s.configuredUp === false ? `⚠ <code>${esc(s.configured)}</code> isn't answering. Bots use Claude until it's back.`
-      : 'Off: bots use your Claude account.';
-    if (document.activeElement !== input) input.value = s.configured || '';
+    last = s;
+    st.innerHTML = s.active ? `✅ Connected: ${s.configuredHost ? esc(s.configuredHost.kind) + ' at ' : ''}<code>${esc(s.active)}</code>${s.active !== s.configured ? ' (found on the network)' : ''}`
+      : s.configured && s.keyRejected ? `🔑 <code>${esc(s.configured)}</code> is on but ${s.hasKey ? 'turned down the API key' : 'wants an API key'}. Paste it below and test.`
+      : s.configured && s.configuredUp === false ? `⚠ <code>${esc(s.configured)}</code> isn’t answering. Local bots use Claude until it’s back.`
+      : 'Not connected. Follow the steps below to use a model running on your own computer.';
+    $('.lm-monitor', el).hidden = !s.active;
+    if (!s.active || setup) box.open = true;
+    if (!input.value && document.activeElement !== input) input.value = s.configured || '';
+    keyIn.placeholder = s.hasKey ? 'Saved · paste to replace' : 'Paste the key from the host’s settings';
     auto.checked = s.auto;
-    list.innerHTML = s.scanning ? 'Scanning this PC and your network… (about 20 seconds)'
-      : !s.hosts.length ? (s.scannedAt ? 'No local model hosts found.' : 'Not scanned yet.')
-      : s.hosts.map((h) => `<div class="row" style="justify-content:space-between;align-items:center;margin:4px 0"><span>${h.up ? '🟢' : '⚪'} <code>${esc(h.url)}</code> <span class="muted">${h.models.length} model${h.models.length === 1 ? '' : 's'}${h.models[0] ? ': ' + esc(h.models.slice(0, 3).join(', ')) : ''}</span></span>${h.url === s.configured ? '<span class="muted">Preferred</span>' : `<button class="btn ghost" data-use="${esc(h.url)}">Use</button>`}</div>`).join('');
+    list.innerHTML = s.scanning ? '<p class="muted small">Looking on this computer and your network… (about 20 seconds)</p>'
+      : !s.hosts.length ? `<p class="muted small">${s.scannedAt ? 'Nothing found on the usual ports (8080, 4000, 8000, 11434, 1234). Type the address below.' : 'Not scanned yet.'}</p>`
+      : s.hosts.map((h) => `<label class="lm-host"><input type="radio" name="lm-host" value="${esc(h.url)}" ${trimUrl(input.value) === h.url ? 'checked' : ''}><span>${fmtHost(h)}</span></label>`).join('');
+    const sel = s.hosts.find((h) => h.url === trimUrl(input.value));
+    if (sel?.needsKey) $('.lm-keyhint', el).textContent = 'this host needs one';
     clearTimeout(polling);
     if (s.scanning) polling = setTimeout(load, 2000);
   }
+  const trimUrl = (u) => { u = String(u || '').trim().replace(/\/+$/, ''); return u && !/^https?:\/\//i.test(u) ? 'http://' + u : u; };
   const load = () => api('/api/local-models').then(draw).catch((e) => { st.textContent = e.message; });
   async function save(body, msg) {
     try { await api('/api/settings', { method: 'PUT', body }); draw(await api('/api/local-models/check', { method: 'POST' })); if (msg) toast(msg); }
     catch (err) { toast(err.message); }
   }
   async function doScan() {
-    list.textContent = 'Scanning this PC and your network… (about 20 seconds)';
+    list.innerHTML = '<p class="muted small">Looking on this computer and your network… (about 20 seconds)</p>';
     try { draw(await api('/api/local-models/scan', { method: 'POST' })); } catch (err) { toast(err.message); }
   }
-  el.addEventListener('click', (e) => {
-    if (e.target.closest('[data-close]')) { clearTimeout(polling); return closeModal(); }
-    const use = e.target.closest('[data-use]');
-    if (use) return save({ local_model_url: use.dataset.use }, 'Preferred host saved');
+  async function test() {
+    const url = trimUrl(input.value);
+    if (!url) { input.focus(); return toast('Pick a host or type its address'); }
+    saveBtn.disabled = true; tested = '';
+    checks.innerHTML = '<li class="run">Testing… (sending a short message can take a minute while the model loads)</li>';
+    try {
+      const r = await api('/api/local-models/test', { method: 'POST', body: { url, key: keyIn.value.trim() } });
+      checks.innerHTML = r.steps.map((x) => `<li class="${x.ok ? 'ok' : 'bad'}">${esc(x.text)}${x.ok ? '' : `<span>${esc(x.fix)}</span>`}</li>`).join('');
+      if (r.ok) { tested = r.url; saveBtn.disabled = false; saveBtn.focus(); }
+    } catch (err) { checks.innerHTML = `<li class="bad">${esc(err.message)}</li>`; }
+  }
+  el.addEventListener('change', (e) => {
+    if (e.target.name === 'lm-host') { input.value = e.target.value; checks.innerHTML = ''; saveBtn.disabled = true; if (last) draw(last); keyIn.focus(); }
+  });
+  input.addEventListener('input', () => { checks.innerHTML = ''; saveBtn.disabled = true; el.querySelectorAll('[name=lm-host]').forEach((r) => { r.checked = r.value === trimUrl(input.value); }); });
+  keyIn.addEventListener('input', () => { checks.innerHTML = ''; saveBtn.disabled = true; });
+  for (const f of [input, keyIn]) f.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); test(); } });
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) { clearTimeout(polling); stopMon(); return closeModal(); }
     if (e.target.closest('[data-scan]')) return doScan();
-    if (e.target.closest('[data-clear]')) return save({ local_model_url: '' }, 'Preferred host cleared');
-    if (e.target.closest('[data-save]')) return save({ local_model_url: input.value.trim() }, 'Preferred host saved');
+    if (e.target.closest('[data-test]')) return test();
+    if (e.target.closest('[data-clear]')) return save({ local_model_url: '', local_model_key: '' }, 'Disconnected: Local bots use Claude');
+    if (e.target.closest('[data-save]') && tested) {
+      const body = { local_model_url: tested };
+      if (keyIn.value.trim()) body.local_model_key = keyIn.value.trim();
+      await save(body, 'Connected. Set a bot’s Provider to Local model host to use it.');
+      keyIn.value = ''; checks.innerHTML = ''; saveBtn.disabled = true; box.open = false;
+    }
   });
   auto.addEventListener('change', () => save({ local_model_auto: auto.checked ? '1' : '0' }, auto.checked ? 'Auto-pick on' : 'Auto-pick off'));
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save({ local_model_url: input.value.trim() }, 'Preferred host saved'); });
   load().then(() => api('/api/local-models').then((s) => { if (!s.scannedAt && !s.scanning) doScan(); }));
 }
 

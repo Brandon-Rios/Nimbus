@@ -12,6 +12,9 @@ const HOME_OPT = path.join(os.homedir(), 'opt');
 // home: the folder under ~ each CLI keeps its login in; sandboxed bots get it writable (sandbox.js wrap homeRw).
 export const PROVIDERS = {
   claude: { id: 'claude', name: 'Claude', bin: process.env.CLAUDE_BIN || 'claude' },
+  // Local: Claude Code pointed at the local model host (Settings → Local model host, e.g. PolyStrata). Runs like a Claude bot
+  // (runner.js), on Claude when the host is down. Only bots set to Local use the host; Claude bots always use Claude.
+  local: { id: 'local', name: 'Local model host', bin: process.env.CLAUDE_BIN || 'claude' },
   openai: { id: 'openai', name: 'OpenAI (ChatGPT plan)', home: '.codex', bin: process.env.CODEX_BIN || path.join(HOME_OPT, 'codex/node_modules/.bin/codex') },
   gemini: { id: 'gemini', name: 'Gemini (Google plan)', home: '.gemini', bin: process.env.GEMINI_BIN || path.join(HOME_OPT, 'gemini-cli/node_modules/.bin/gemini') },
 };

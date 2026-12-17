@@ -210,6 +210,27 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 const bot = (id) => S.data?.bots.find((b) => b.id === Number(id)) || (S.data?.codeAgent?.id === Number(id) ? S.data.codeAgent : undefined);
 const room = (id) => S.data?.rooms.find((r) => r.id === Number(id));
 const threadKey = () => S.current ? S.current.thread || `${S.current.type}:${S.current.id}` : null;
+// Home: offer the local model host when one is on the network but not connected, or the saved one turns the key down.
+// Dismissing hides it until a different host turns up.
+async function localAiCard() {
+  const box = $('#home-localai'); if (!box) return;
+  let s; try { s = await api('/api/local-models'); } catch { return; }
+  if (!box.isConnected) return;
+  const spare = s.hosts.filter((h) => h.url !== s.active);
+  const sig = spare.map((h) => h.url).sort().join(' ');
+  let html = '';
+  if (s.configured && s.keyRejected) html = `<h3>🔑 Your local AI needs its key</h3><p class="muted"><code>${esc(s.configured)}</code> is on but ${s.hasKey ? 'turned down the saved key' : 'wants an API key'}. Local bots use Claude until it’s fixed.</p>`;
+  else if (!s.active && spare.length && localStorage.localAiDismissed !== sig) {
+    const h = spare[0];
+    html = `<h3>Found an AI model on your network</h3><p class="muted">${esc(h.kind || 'A model host')} at <code>${esc(h.url.replace(/^https?:\/\//, ''))}</code>${h.model ? ` · ${esc(h.model)}` : ''}${h.context ? ` · ${Math.round(h.context / 1024)}K context` : ''}${spare.length > 1 ? ` and ${spare.length - 1} more` : ''}. Bots you set to <b>Local model host</b> can run on it, free and on your own hardware.</p>`;
+  }
+  box.hidden = !html;
+  if (!html) return;
+  box.innerHTML = html + `<div class="row" style="gap:8px;margin-top:8px"><button class="btn primary small" data-localai-setup>Set it up</button>${s.keyRejected ? '' : '<button class="btn small" data-localai-hide>Not now</button>'}</div>`;
+  box.querySelector('[data-localai-setup]').onclick = () => localModelModal({ setup: true });
+  const hide = box.querySelector('[data-localai-hide]');
+  if (hide) hide.onclick = () => { localStorage.localAiDismissed = sig; box.hidden = true; };
+}
 // Images in a chat open centred, to mark up and ask for edits (imgfocus.js). Ctrl/⌘-click still opens a new tab.
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[data-imf-open]');
@@ -964,7 +985,7 @@ function renderMain() {
     const scroll = $('.team-home', main)?.parentElement.scrollTop || 0;
     // Live updates redraw Home; keep what you were typing (and which bot) in the quick-ask box.
     const q = $('#home-q'), keep = q && { v: q.value, f: document.activeElement === q, s: q.selectionStart, bot: $('#home-bot')?.value };
-    main.innerHTML = renderHome(); digestCard(); learnCard();
+    main.innerHTML = renderHome(); digestCard(); learnCard(); localAiCard();
     $('.thread.home', main).scrollTop = scroll;
     if (keep && $('#home-q') && bot(keep.bot)) { const n = $('#home-q'); n.value = keep.v; $('#home-bot').value = keep.bot; if (keep.f) { n.focus(); n.setSelectionRange(keep.s, keep.s); } }
     return;
@@ -2087,7 +2108,7 @@ function botModal(b) {
     <label class="field">Role (one line)<input id="f-role" value="${esc(b.role)}" placeholder="Gets my inbox to zero and drafts replies"></label>
     <label class="field">Instructions<textarea id="f-instr" rows="6" placeholder="What this bot is for, how it should work, what tools or folders to use…">${esc(b.instructions)}</textarea></label>
     <div class="two">
-      <label class="field">Provider<select id="f-provider">${[['claude', 'Claude'], ['openai', 'OpenAI (ChatGPT plan)'], ['gemini', 'Gemini (Google plan)']].map(([v, l]) => `<option value="${v}" ${(b.provider || 'claude') === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">OpenAI and Gemini bots run on your ChatGPT or Google plan. Sign in first in Settings → Account.</span></label>
+      <label class="field">Provider<select id="f-provider">${[['claude', 'Claude'], ['local', 'Local model host'], ['openai', 'OpenAI (ChatGPT plan)'], ['gemini', 'Gemini (Google plan)']].map(([v, l]) => `<option value="${v}" ${(b.provider || 'claude') === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">OpenAI and Gemini bots run on your ChatGPT or Google plan. Sign in first in Settings → Account.</span></label>
       <label class="field">Effort<select id="f-effort">${EFFORTS.map(([v, l]) => `<option value="${v}" ${b.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">Lower effort uses less of your plan.</span></label>
       <label class="field">Model<span id="f-model-wrap"></span></label>
     </div>
@@ -2133,17 +2154,24 @@ function botModal(b) {
   };
   preview();
   // Claude bots pick from the models on the Claude plan; OpenAI and Gemini bots type the model name their CLI takes (empty = its default).
-  const loadClaudeModels = () => api('/api/models').then((r) => {
+  const loadClaudeModels = (local = false) => api(local ? '/api/models?local=1' : '/api/models').then((r) => {
     const sel = $('#f-model', el), hint = $('#f-model-hint', el);
-    if (!r?.ok) { hint.textContent = `Couldn’t load models (${r?.error || 'unknown error'}); Default is used.`; return; }
+    if (!sel || $('#f-provider', el).value !== (local ? 'local' : 'claude')) return; // switched provider while loading
+    const mine = (b.provider || 'claude') === (local ? 'local' : 'claude') ? b.model || '' : '';
+    if (!r?.ok) {
+      if (!local) { hint.textContent = `Couldn’t load models (${r?.error || 'unknown error'}); Default is used.`; return; }
+      hint.innerHTML = 'No local model host is connected yet, so this bot runs on Claude until one is. <button type="button" class="link" data-local-setup>Set one up</button>';
+      hint.querySelector('[data-local-setup]').onclick = () => localModelModal({ setup: true });
+      return;
+    }
     const known = new Set(r.models.map((m) => m.id));
-    sel.innerHTML = `<option value="">Default</option>${b.model && !known.has(b.model) ? `<option value="${esc(b.model)}">${esc(b.model)}</option>` : ''}`
+    sel.innerHTML = `<option value="">Default</option>${mine && !known.has(mine) ? `<option value="${esc(mine)}">${esc(mine)}</option>` : ''}`
       + r.models.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
-    sel.value = b.model || '';
-    hint.textContent = 'Models available on your Claude plan.';
+    sel.value = mine;
+    hint.textContent = local ? 'Models on your local model host. When it’s down, this bot runs on Claude.' : 'Models available on your Claude plan.';
   }).catch((e) => { $('#f-model-hint', el).textContent = `Couldn’t load models (${e.message}); Default is used.`; });
   const provField = (prov) => {
-    if (prov === 'claude') { $('#f-model-wrap', el).innerHTML = '<select id="f-model"><option value="">Default</option></select><span class="hint" id="f-model-hint">Loading models on your plan…</span>'; return loadClaudeModels(); }
+    if (prov === 'claude' || prov === 'local') { $('#f-model-wrap', el).innerHTML = '<select id="f-model"><option value="">Default</option></select><span class="hint" id="f-model-hint">Loading models…</span>'; return loadClaudeModels(prov === 'local'); }
     // OpenAI and Gemini: the models your plan offers, as each CLI lists them (/api/providers/:id/models).
     const same = prov === (b.provider || 'claude'); // a saved model belongs to the provider it was set for
     const saved = same ? b.model || '' : '';
@@ -3358,6 +3386,7 @@ function renderHome() {
         <section class="home-card" id="home-digest"><h3>Last 24 hours</h3>${SKEL}</section>
         ${card('Routines', (ranToday.length ? ranToday.map((r) => row('bot:' + r.bot_id, avatar(bot(r.bot_id), 30), esc(bot(r.bot_id)?.name || 'Bot'), esc(r.prompt.slice(0, 80)), `<span class="muted">ran ${clock(r.last_run)}</span>`)).join('') : '<div class="muted">Nothing has run yet today.</div>')
           + (d.upNext.length ? `<div class="home-next">Next: ${d.upNext.slice(0, 3).map((r) => `<span>${whenNext(r.next)} · ${esc(bot(r.bot_id)?.name || '')}</span>`).join('')}</div>` : ''))}
+        <section class="home-card home-localai" id="home-localai" hidden></section>
         <section class="home-card" id="home-learn"><h3>Learning this week</h3>${SKEL}</section>
         ${card('Recent conversations', recent.map((it) => row(it.key, it.av, esc(it.name), esc((it.last.author === 'user' ? 'You: ' : '') + it.last.text), `<span class="muted">${stamp(it.last.at)}</span>`)).join('') || `<div class="empty-art">${cloudArt('calm')}<b>No chats yet</b><span>Ask a bot something above to get started.</span></div>`, 'wide timeline')}
       </div>

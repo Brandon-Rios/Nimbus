@@ -7,7 +7,7 @@ export { findMentions };
 import { createStreamReader, toolText } from './stream.js';
 import { buildCommand, createProviderReader, PROVIDERS, codexImages } from './providers.js';
 import { saveUpload, addVersion } from './files.js';
-import { activeLocalUrl } from './localhost.js';
+import { activeLocalUrl, localKey } from './localhost.js';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -175,9 +175,10 @@ export function boxedAuthEnv(id) {
 }
 // Settings → Claude account → Local model host (e.g. PolyStrata on this PC at http://127.0.0.1:8080). When set, runs go to that
 // host instead of Anthropic, and no Claude token is sent. The base URL decides where requests go, so this holds for boxed runs too.
-export function modelEnv(id, inBox) {
-  const url = activeLocalUrl(); // localhost.js: only a host that is up right now, else Claude
-  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: 'local-model', CLAUDE_CODE_OAUTH_TOKEN: '' };
+// useLocal: the bot is set to the Local provider. Claude bots never go to the local host.
+export function modelEnv(id, inBox, useLocal = false) {
+  const url = useLocal ? activeLocalUrl() : null; // localhost.js: only a host that is up right now, else Claude
+  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: localKey(), CLAUDE_CODE_OAUTH_TOKEN: '' };
   return inBox ? boxedAuthEnv(id) : claudeEnv();
 }
 export const holdBoxedAuth = (id) => claudeLive.add(String(id));
@@ -294,7 +295,7 @@ export const isUserSource = (s) => s === 'user' || s === 'the user';
 export function routedModel(bot, source, prompt, thread = null) {
   if (source === 'auto-compact') return null;
   // A local model host serves its own models: never swap in a Claude model name (the host would answer as "Haiku").
-  if (activeLocalUrl()) return null;
+  if (bot.provider === 'local') return null;
   // Coding never drops to a lighter model: the Code agent and any bot working in a Nimbus Code thread keep their own.
   if (bot.id === codeAgentId() || (thread && Code.threadCode(thread))) return null;
   // Default is Haiku for automatic runs and short plain questions; set the value to 'off' to stop routing.
@@ -488,7 +489,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     if (voice) fullPrompt += '\n\n(Voice conversation: the user is speaking out loud and will hear your reply read aloud. Reply in one to three short, natural spoken sentences. No markdown, lists, tables, code or links unless they ask. You can still use tools when needed.)';
     const remote = !ct && computersOn() && !!bot.computer;
     // OpenAI (Codex CLI) and Gemini (Gemini CLI) bots run their own tool instead of Claude Code.
-    const prov = bot.provider && bot.provider !== 'claude' ? bot.provider : null;
+    const prov = bot.provider && !['claude', 'local'].includes(bot.provider) ? bot.provider : null; // Local runs Claude Code too
     const pc = prov ? buildCommand(prov, { prompt: fullPrompt, cwd, model: bot.model || '', images: attachmentPaths(fullPrompt).filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
     const hookPath = remote ? '/opt/nimbus/approval-hook.js' : HOOK;
     const settings = {
@@ -501,7 +502,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     const mcp = mcpServers(botId, remote);
     if (Object.keys(mcp).length) args.push('--mcp-config', JSON.stringify({ mcpServers: mcp }));
     const routed = voice === 'fast' ? 'haiku' : routedModel(bot, source, prompt, thread);
-    if (routed) args.push('--model', routed); else if (bot.model) args.push('--model', bot.model);
+    if (routed) args.push('--model', routed); else if (bot.model && !(bot.provider === 'local' && !activeLocalUrl())) args.push('--model', bot.model); // a Local bot on Claude fallback: Claude's default model
     if (session) args.push('--resume', session);
     if (ct) { args.push('--add-dir', ownDir); try { await Code.checkpointBefore(runId, thread); } catch (e) { console.error('checkpoint before run', runId, e.message); } }
 
@@ -533,7 +534,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...claudeEnv(), ...hookEnv, NIMBUS_URL: agentConfig().callback })
       : spawn(cmd, cmdArgs, {
         cwd,
-        env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov ? {} : modelEnv(runId, inBox)), ...hookEnv, NIMBUS_URL: `http://127.0.0.1:${process.env.PORT || 8787}`, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox),
+        env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov ? {} : modelEnv(runId, inBox, bot.provider === 'local')), ...hookEnv, NIMBUS_URL: `http://127.0.0.1:${process.env.PORT || 8787}`, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox),
         stdio: ['pipe', 'pipe', 'pipe']
       });
     procs.set(runId, child);
@@ -728,12 +729,12 @@ export function contextReport(botId, thread, extraEnv = {}) {
     const args = ['-p', '/context', '--resume', session, '--fork-session', '--no-session-persistence', '--output-format', 'json']; // read a throwaway copy: the chat itself is untouched
     const mcp = mcpServers(botId, false);
     if (Object.keys(mcp).length) args.push('--mcp-config', JSON.stringify({ mcpServers: mcp }));
-    if (bot.model) args.push('--model', bot.model);
+    if (bot.model && !(bot.provider === 'local' && !activeLocalUrl())) args.push('--model', bot.model);
     const inBox = sandboxed(botId);
     const [cmd, cmdArgs] = inBox ? wrap(CLAUDE_BIN, args, cwd, { homeRo: sandboxAccess(botId), sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN }) : [CLAUDE_BIN, args];
     const ctxId = `c${Date.now()}`;
     if (inBox) holdBoxedAuth(ctxId);
-    const child = spawn(cmd, cmdArgs, { cwd, env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...modelEnv(ctxId, inBox), ...extraEnv }, cwd, inBox), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, cmdArgs, { cwd, env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...modelEnv(ctxId, inBox, bot.provider === 'local'), ...extraEnv }, cwd, inBox), stdio: ['ignore', 'pipe', 'pipe'] });
     child.on('close', () => releaseBoxedAuth(ctxId));
     let out = '', err = '';
     const timer = setTimeout(() => child.kill(), 60_000);

@@ -31,7 +31,7 @@ import { startSignIn, submitSignInCode, cancelSignIn, signInState } from './sign
 import { sandboxStatus, sandboxWanted, toggleSandboxList, accessPath } from './sandbox.js';
 import { startScheduler, nextRun, isValidCron } from './scheduler.js';
 import { getPlanUsage, getModels } from './planusage.js';
-import { activeLocalUrl, startLocalHosts, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
+import { activeLocalUrl, startLocalHosts, testHost, metrics as localMetrics, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
 import { registerPages } from './pages.js';
 import { registerAutomation, startAutomation, moods } from './automation.js';
 import { registerJournal, startJournal, journalBefore, planAllows } from './journal.js';
@@ -537,15 +537,21 @@ route('POST', '/api/hook/docs/:id/export', async (req, res, p) => {
 });
 
 // Models the Claude login (pasted token or the server's) can use, for the bot model dropdown.
-route('GET', '/api/models', async (req, res) => json(res, 200, await getModels(claudeEnv().CLAUDE_CODE_OAUTH_TOKEN || null, activeLocalUrl())));
+// Claude's models always; ?local=1: the local host's (for Local bots), or an error when no host is up.
+route('GET', '/api/models', async (req, res, p, url) => {
+  if (url.searchParams.get('local')) { const u = activeLocalUrl(); return json(res, 200, u ? await getModels(null, u) : { ok: false, error: 'no local model host is up', models: [] }); }
+  json(res, 200, await getModels(claudeEnv().CLAUDE_CODE_OAUTH_TOKEN || null, ''));
+});
 // Local model hosts (localhost.js): what is found and in use, re-check now, scan the network.
 route('GET', '/api/local-models', (req, res) => json(res, 200, localStatus()));
+route('POST', '/api/local-models/test', async (req, res) => { const { url = '', key = '' } = await body(req); json(res, 200, await testHost(url, key)); });
+route('GET', '/api/local-models/metrics', async (req, res) => json(res, 200, await localMetrics()));
 route('POST', '/api/local-models/check', async (req, res) => json(res, 200, await checkLocal()));
 route('POST', '/api/local-models/scan', async (req, res) => { await scanLocal(); json(res, 200, localStatus()); });
 // Which AI providers can run, and whether each is signed in (providers.js).
-route('GET', '/api/providers', (req, res) => json(res, 200, providerIds().map((id) => ({ id, name: PROVIDERS[id].name, signedIn: signedIn(id) }))));
+route('GET', '/api/providers', (req, res) => json(res, 200, providerIds().map((id) => ({ id, name: PROVIDERS[id].name, signedIn: id === 'local' ? !!activeLocalUrl() : signedIn(id) }))));
 // Sign-in for the OpenAI and Gemini CLIs (signin.js): start, paste the code, cancel, and what Settings shows.
-const providerRun = (fn) => (req, res, p) => { if (!providerIds().includes(p.id) || p.id === 'claude') return json(res, 404, { error: 'No such provider' }); try { return fn(req, res, p); } catch (e) { return json(res, 400, { error: e.message }); } };
+const providerRun = (fn) => (req, res, p) => { if (!providerIds().includes(p.id) || ['claude', 'local'].includes(p.id)) return json(res, 404, { error: 'No such provider' }); try { return fn(req, res, p); } catch (e) { return json(res, 400, { error: e.message }); } };
 route('GET', '/api/providers/:id/models', providerRun((req, res, p) => json(res, 200, providerModels(p.id))));
 route('GET', '/api/providers/:id/signin', providerRun((req, res, p) => json(res, 200, signInState(p.id))));
 route('POST', '/api/providers/:id/signin', providerRun((req, res, p) => json(res, 200, startSignIn(p.id))));
@@ -1123,7 +1129,7 @@ const SETTINGS = [
   { key: 'agent_url', env: 'NIMBUS_AGENT_URL' }, { key: 'agent_token', env: 'NIMBUS_AGENT_TOKEN', secret: true }, { key: 'callback_url', env: 'NIMBUS_CALLBACK_URL' },
   { key: 'auto_compact_pct', env: 'NIMBUS_AUTO_COMPACT_PCT' },
   { key: 'thread_limit' }, { key: 'usage_guard_pct' }, { key: 'memory_cap' }, { key: 'memory_min_days' },
-  { key: 'trusted_proxies', env: 'NIMBUS_TRUSTED_PROXIES' }, { key: 'trusted_bots', env: 'NIMBUS_TRUSTED_BOTS' }, { key: 'sandbox', env: 'NIMBUS_SANDBOX' }, { key: 'sandbox_access' }, { key: 'local_model_url', env: 'NIMBUS_LOCAL_MODEL_URL' }, { key: 'local_model_auto' }
+  { key: 'trusted_proxies', env: 'NIMBUS_TRUSTED_PROXIES' }, { key: 'trusted_bots', env: 'NIMBUS_TRUSTED_BOTS' }, { key: 'sandbox', env: 'NIMBUS_SANDBOX' }, { key: 'sandbox_access' }, { key: 'local_model_url', env: 'NIMBUS_LOCAL_MODEL_URL' }, { key: 'local_model_auto' }, { key: 'local_model_key', env: 'NIMBUS_LOCAL_MODEL_KEY', secret: true }
 ];
 route('GET', '/api/settings', (req, res) => {
   const out = {};

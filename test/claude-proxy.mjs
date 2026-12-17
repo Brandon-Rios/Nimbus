@@ -76,12 +76,13 @@ await t('request bodies that are not JSON pass through unchanged', () => {
   eq(scrubBody(raw).toString(), raw.toString(), 'raw body');
 });
 
-await t('a local model host sends runs there, with no Claude token, boxed or not', async () => {
+await t('a local model host gets the runs of Local bots, with no Claude token, boxed or not; Claude bots stay on Claude', async () => {
   setSetting('local_model_url', LOCAL + '/');
   await checkLocal();
   for (const inBox of [false, true]) {
-    const env = modelEnv(7, inBox);
+    const env = modelEnv(7, inBox, true);
     eq(env.ANTHROPIC_BASE_URL, LOCAL, 'base url (trailing slash removed)');
+    if (modelEnv(7, inBox, false).ANTHROPIC_BASE_URL === LOCAL) throw new Error('a Claude bot was sent to the local host');
     eq(env.CLAUDE_CODE_OAUTH_TOKEN, '', 'no OAuth token');
     if (JSON.stringify(env).includes(REAL)) throw new Error('real token sent to the local host');
   }
@@ -111,11 +112,12 @@ await t('a local model host that is down is skipped: runs use Claude', async () 
   setSetting('local_model_url', '');
 });
 
-await t('with a local model host, routing never swaps the picked model for a Claude one', async () => {
+await t('a Local bot never has its model swapped for a Claude one; Claude bots still route', async () => {
   setSetting('local_model_url', LOCAL);
   await checkLocal();
-  eq(routedModel({ id: 7 }, 'user', 'hi'), null, 'short question keeps the model');
-  eq(routedModel({ id: 7 }, 'routine', 'check'), null, 'automatic run keeps the model');
+  eq(routedModel({ id: 7, provider: 'local' }, 'user', 'hi'), null, 'short question keeps the model');
+  eq(routedModel({ id: 7, provider: 'local' }, 'routine', 'check'), null, 'automatic run keeps the model');
+  eq(routedModel({ id: 7 }, 'user', 'hi'), 'haiku', 'a Claude bot routes as before, host or not');
   setSetting('local_model_url', '');
   await checkLocal();
   eq(routedModel({ id: 7 }, 'user', 'hi'), 'haiku', 'without a host, routing works as before');

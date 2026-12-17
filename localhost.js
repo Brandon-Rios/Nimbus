@@ -13,21 +13,41 @@ const state = { active: '', found: [], scannedAt: 0, scanning: null, up: new Map
 export const trimUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
 const configured = () => trimUrl(getSetting('local_model_url', 'NIMBUS_LOCAL_MODEL_URL'));
 const autoOn = () => String(getSetting('local_model_auto') ?? '1') !== '0';
+// The API key a host wants (e.g. PolyStrata with a key set). Hosts without one ignore it. Sent as x-api-key and as a Bearer token.
+export const localKey = () => String(getSetting('local_model_key', 'NIMBUS_LOCAL_MODEL_KEY') || '').trim() || 'local-model';
+const keyRejected = new Set(); // hosts that answered 401/403: up, but the key is missing or wrong
 
 // Does this URL serve Anthropic-style models? It must list models at /v1/models and have a /v1/messages route:
 // an empty POST there gets a 4xx error from a compatible server, and 404/405 from one that only speaks OpenAI.
-export async function probe(url, ms = PROBE_MS) {
+// → { url, models } when usable with the key; { url, models: [], needsKey: true } when it is a model host that turns
+// the key down (401/403: found, but not used until the right key is saved); null when it is not a model host.
+export async function probe(url, ms = PROBE_MS, key = localKey()) {
   url = trimUrl(url);
   try {
-    const h = { 'x-api-key': 'local-model', 'anthropic-version': '2023-06-01', 'content-type': 'application/json' };
+    const h = { 'x-api-key': key, authorization: `Bearer ${key}`, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' };
     const r = await fetch(`${url}/v1/models?limit=100`, { headers: h, signal: AbortSignal.timeout(ms) });
-    if (!r.ok) return null;
-    const j = await r.json().catch(() => null);
-    if (!Array.isArray(j?.data)) return null;
+    const denied = r.status === 401 || r.status === 403;
+    if (denied) keyRejected.add(url); else keyRejected.delete(url);
+    if (!r.ok && !denied) return null;
+    const j = denied ? null : await r.json().catch(() => null);
+    if (!denied && !Array.isArray(j?.data)) return null;
     const m = await fetch(`${url}/v1/messages`, { method: 'POST', headers: h, body: '{}', signal: AbortSignal.timeout(ms * 3) });
     if (m.status === 404 || m.status === 405) return null;
+    if (denied) return { url, models: [], needsKey: true };
     return { url, models: j.data.map((x) => x.id).filter(Boolean).slice(0, 50) };
   } catch { return null; }
+}
+
+// What kind of server it is, for the list: PolyStrata (its /health says service "strata", with model and context),
+// Ollama (/api/version), LM Studio (port 1234), else a generic compatible server. Never needs the key.
+export async function identify(url, ms = 1500) {
+  url = trimUrl(url);
+  const get = async (p) => { try { const r = await fetch(url + p, { signal: AbortSignal.timeout(ms) }); return r.ok ? await r.json().catch(() => null) : null; } catch { return null; } };
+  const h = await get('/health');
+  if (h && h.service === 'strata') return { kind: 'PolyStrata', model: h.model || '', context: h.max_context || null, loaded: h.loaded !== false, monitor: true };
+  if (await get('/api/version')) return { kind: 'Ollama' };
+  if (new URL(url).port === '1234') return { kind: 'LM Studio' };
+  return { kind: 'Compatible server', model: h?.model || '' };
 }
 
 // This machine's IPv4 networks as /24 ranges (a bigger network is only scanned around this machine's own address).
@@ -54,7 +74,7 @@ export async function scan({ subnets = localSubnets(), ports = SCAN_PORTS } = {}
       while (next < targets.length) {
         const t = targets[next++];
         const hit = await probe(t);
-        if (hit) found.push(hit);
+        if (hit) found.push({ ...hit, ...(await identify(hit.url)) });
       }
     }));
     // The same server on 127.0.0.1 and on this machine's LAN address: keep the 127.0.0.1 one.
@@ -63,7 +83,7 @@ export async function scan({ subnets = localSubnets(), ports = SCAN_PORTS } = {}
       const u = new URL(f.url), key = (self.has(u.hostname) || u.hostname === '127.0.0.1' ? 'self' : u.hostname) + ':' + u.port;
       if (seen.has(key)) return false; seen.add(key); return true;
     }).sort((a, b) => a.url.localeCompare(b.url));
-    for (const f of state.found) state.up.set(f.url, true);
+    for (const f of state.found) state.up.set(f.url, !f.needsKey);
     state.scannedAt = Date.now();
     pick();
     return state.found;
@@ -83,7 +103,11 @@ function pick() {
 export async function check() {
   const c = configured();
   const urls = [...new Set([c, ...state.found.map((f) => f.url)].filter(Boolean))];
-  await Promise.all(urls.map(async (u) => state.up.set(u, !!(await probe(u, 2500)))));
+  await Promise.all(urls.map(async (u) => {
+    const r = await probe(u, 2500);
+    state.up.set(u, !!r && !r.needsKey); // a host that turns the key down is never used
+    const f = state.found.find((x) => x.url === u); if (f && r) f.needsKey = !!r.needsKey;
+  }));
   pick();
   if (!state.active && autoOn() && Date.now() - state.scannedAt > RESCAN_EVERY) scan().catch(() => {});
   return status();
@@ -92,11 +116,80 @@ export async function check() {
 // The host runs go to right now, or '' for Claude. Synchronous: it reads the last check.
 export const activeLocalUrl = () => state.active;
 
+// The host's live monitor numbers (PolyStrata's /metrics: state, speed, GPU, memory, history, recent requests), for the
+// monitor in Settings → Local model host. Fetched here with the key, so the browser never needs the key or plain HTTP.
+// The host in use, else the preferred one. Only the parts the monitor shows are passed on.
+export async function metrics() {
+  const url = state.active || configured();
+  if (!url) return { ok: false, error: 'No local model host set' };
+  try {
+    const key = localKey();
+    const r = await fetch(`${url}/metrics`, { headers: { 'x-api-key': key, authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(4000) });
+    if (r.status === 404) return { ok: false, url, error: 'This host has no live monitor (/metrics)' };
+    if (!r.ok) return { ok: false, url, error: r.status === 401 || r.status === 403 ? 'The host turned down the API key' : `The host answered ${r.status}` };
+    const m = await r.json();
+    const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && k in o).map((k) => [k, o[k]]));
+    return { ok: true, url, time: m.time,
+      engine: pick(m.engine, ['model', 'context', 'max_context', 'version', 'experts', 'expert_slots', 'drafting']),
+      live: m.live || {}, totals: m.totals || {}, bottleneck: pick(m.bottleneck, ['code', 'severity', 'summary']),
+      hardware: m.hardware || {}, hardware_static: pick(m.hardware_static, ['gpu_name', 'cpu_name', 'cores', 'threads']),
+      history: m.history || {},
+      requests: (Array.isArray(m.requests) ? m.requests : []).slice(-8).reverse().map((q) => pick(q, ['id', 'time', 'duration_s', 'finish', 'prompt_tokens', 'reused', 'output_tokens', 'prompt_total'])) };
+  } catch (e) { return { ok: false, url, error: e.name === 'TimeoutError' ? 'The host isn’t answering' : e.message }; }
+}
+
+// Settings → Local model host → Test connection: each step in order, stopping at the first that fails, with what
+// to do about it. key: one typed in the form (not saved yet), else the saved key.
+export async function testHost(rawUrl, typedKey = '') {
+  const steps = [], add = (id, ok, text, fix = '') => { steps.push({ id, ok, text, fix }); return ok; };
+  let url = trimUrl(rawUrl);
+  if (url && !/^https?:\/\//i.test(url)) url = 'http://' + url;
+  let port = '';
+  try { const u = new URL(url); port = u.port || (u.protocol === 'https:' ? '443' : '80'); } catch { add('address', false, 'That isn’t an address', 'Type it like http://10.0.0.50:8080'); return { url, steps }; }
+  const key = String(typedKey || '').trim() || localKey();
+  // 1. Reachable at all?
+  let reached = false;
+  try { await fetch(url + '/', { signal: AbortSignal.timeout(4000) }); reached = true; } catch {}
+  if (!add('reach', reached, reached ? `Reached ${url}` : `Can’t reach ${url}`,
+    `Check that the model server is running, that it listens on the network (0.0.0.0, not only 127.0.0.1), and that the firewall on that computer allows port ${port}.`)) return { url, steps };
+  const who = await identify(url, 3000);
+  // 2. Speaks the API, and takes the key?
+  const h = { 'x-api-key': key, authorization: `Bearer ${key}`, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' };
+  let r, models = [];
+  try { r = await fetch(`${url}/v1/models?limit=100`, { headers: h, signal: AbortSignal.timeout(6000) }); } catch {}
+  if (r && (r.status === 401 || r.status === 403)) {
+    add('key', false, key === 'local-model' ? `${who.kind} wants an API key` : `${who.kind} turned down the API key`, `Copy the key from ${who.kind === 'PolyStrata' ? 'PolyStrata’s settings' : 'the server’s settings'} and paste it in the API key box.`);
+    return { url, steps, ...who };
+  }
+  if (!r || !r.ok) {
+    add('api', false, `${who.kind} doesn’t answer like an Anthropic-style API (${r ? r.status : 'no answer'} from /v1/models)`,
+      who.kind === 'Ollama' ? 'Ollama speaks its own API; put an Anthropic-compatible proxy (such as LiteLLM) in front of it, or use PolyStrata.' : 'Nimbus needs a server with /v1/models and /v1/messages (Anthropic’s API). Check the port: it may be the server’s web page, not its API.');
+    return { url, steps, ...who };
+  }
+  try { models = ((await r.json()).data || []).map((x) => x.id).filter(Boolean); } catch {}
+  add('api', true, key === 'local-model' ? `${who.kind} answers (no key needed)` : `${who.kind} accepted the API key`);
+  if (!add('models', models.length > 0, models.length ? `Model: ${models.slice(0, 3).join(', ')}${who.context ? ` · ${Math.round(who.context / 1024)}K context` : ''}` : 'No models are listed',
+    'Load a model on the server first.')) return { url, steps, ...who, models };
+  // 3. A real reply.
+  const t0 = Date.now();
+  try {
+    const m = await fetch(`${url}/v1/messages`, { method: 'POST', headers: h, signal: AbortSignal.timeout(120000),
+      body: JSON.stringify({ model: models[0], max_tokens: 16, messages: [{ role: 'user', content: 'Reply with just: OK' }] }) });
+    const j = await m.json().catch(() => ({}));
+    const text = (j.content || []).map((c) => c.text || '').join('').trim();
+    add('reply', m.ok, m.ok ? `Replied in ${((Date.now() - t0) / 1000).toFixed(1)} s${text ? `: “${text.slice(0, 40)}”` : ''}${who.loaded === false ? ' (it loaded the model first)' : ''}`
+      : `Sending a message failed (${m.status}${j.error?.message ? `: ${j.error.message}` : ''})`, 'Check the model server’s own log.');
+  } catch { add('reply', false, 'No reply within 2 minutes', 'The model may still be loading; try again in a minute.'); }
+  return { url, steps, ...who, models, ok: steps.every((s) => s.ok) };
+}
+
 export function status() {
   return {
     active: state.active, configured: configured(), auto: autoOn(),
     configuredUp: configured() ? !!state.up.get(configured()) : null,
+    keyRejected: configured() ? keyRejected.has(configured()) : false, hasKey: localKey() !== 'local-model',
     hosts: state.found.map((f) => ({ ...f, up: !!state.up.get(f.url) })),
+    configuredHost: state.found.find((f) => f.url === configured()) || null,
     scannedAt: state.scannedAt || null, scanning: !!state.scanning,
   };
 }

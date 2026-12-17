@@ -8,8 +8,8 @@ const eq = (a, b, msg) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw n
 function test(name, fn) { try { fn(); pass++; console.log('  ok  ', name); } catch (e) { failed.push(name); console.log('  FAIL', name, '-', e.message); } }
 
 console.log('Providers');
-test('the three providers are registered, Claude first', () => {
-  eq(providerIds(), ['claude', 'openai', 'gemini']);
+test('the providers are registered, Claude first, Local next', () => {
+  eq(providerIds(), ['claude', 'local', 'openai', 'gemini']);
   eq(PROVIDERS.openai.name.length > 0, true, 'openai has a name');
 });
 
