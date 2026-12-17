@@ -2194,3 +2194,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
   .help-toc { position:static; flex-direction:row; overflow-x:auto; gap:4px; padding-bottom:6px; border-bottom:1px solid var(--line); }
   .help-toc a { white-space:nowrap; flex:none; }
 }
+.lm-check li.warn::before { content:'!'; color:#e9a23b; font-weight:700; }
+.lm-apps { margin:4px 0 6px; font-size:13px; }
+.lm-apps summary { cursor:pointer; color:var(--accent); }
+.lm-apps dl { margin:8px 0 0; display:grid; gap:4px; }
+.lm-apps dt { font-weight:600; margin-top:6px; }
+.lm-apps dd { margin:0; color:var(--muted); overflow-wrap:anywhere; }

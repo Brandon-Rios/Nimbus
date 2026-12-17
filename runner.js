@@ -178,7 +178,8 @@ export function boxedAuthEnv(id) {
 // useLocal: the bot is set to the Local provider. Claude bots never go to the local host.
 export function modelEnv(id, inBox, useLocal = false) {
   const url = useLocal ? activeLocalUrl() : null; // localhost.js: only a host that is up right now, else Claude
-  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: localKey(), CLAUDE_CODE_OAUTH_TOKEN: '' };
+  // No attribution header: it changes every request, so local hosts couldn't reuse their prompt cache (LM Studio, vLLM advise this).
+  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: localKey(), CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_ATTRIBUTION_HEADER: '0' };
   return inBox ? boxedAuthEnv(id) : claudeEnv();
 }
 export const holdBoxedAuth = (id) => claudeLive.add(String(id));

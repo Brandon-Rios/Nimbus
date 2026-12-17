@@ -320,6 +320,15 @@ function localModelModal({ setup = false } = {}) {
     <details class="lm-connect"><summary>Connect a host</summary>
       <p class="muted small">Run AI models on your own computer (for example with PolyStrata) and Nimbus bots set to <b>Local model host</b> use it.
         Bots set to Claude are never moved. <a href="#help/local-models" data-help="local-models">Read the guide</a></p>
+      <details class="lm-apps"><summary>Using Ollama, LM Studio, llama.cpp or vLLM?</summary>
+        <dl>
+          <dt>Ollama <span class="muted">0.14 or newer · port 11434</span></dt><dd>Set <code>OLLAMA_HOST=0.0.0.0</code> and <code>OLLAMA_CONTEXT_LENGTH=32768</code>, restart Ollama, then <code>ollama pull qwen3-coder</code>.</dd>
+          <dt>LM Studio <span class="muted">0.4.1 or newer · port 1234</span></dt><dd>Developer tab → start the server and turn on <b>Serve on Local Network</b>. Load a model with a context of 32768 or more.</dd>
+          <dt>llama.cpp <span class="muted">2026 builds · port 8080</span></dt><dd><code>llama-server -m model.gguf --host 0.0.0.0 -c 32768 --jinja</code></dd>
+          <dt>vLLM <span class="muted">port 8000</span></dt><dd><code>vllm serve &lt;model&gt; --host 0.0.0.0 --max-model-len 32768</code></dd>
+          <dt>PolyStrata, LiteLLM <span class="muted">port 8080 / 4000</span></dt><dd>Make it listen on the network, and paste its API key below if it has one.</dd>
+        </dl>
+      </details>
       <ol class="lm-steps">
         <li><b>Pick the host</b>
           <div class="lm-hosts"></div>
@@ -341,7 +350,7 @@ function localModelModal({ setup = false } = {}) {
   let polling = null, last = null, tested = '';
   const fmtHost = (h) => `<b>${esc(h.kind || 'Model host')}</b> <code>${esc(h.url.replace(/^https?:\/\//, ''))}</code>
     <span class="muted">${h.model ? esc(h.model) : h.models?.[0] ? esc(h.models[0]) : ''}${h.context ? ` · ${Math.round(h.context / 1024)}K context` : ''}</span>
-    ${h.needsKey ? '<span class="lm-badge key">needs a key</span>' : h.up ? '<span class="lm-badge ok">ready</span>' : ''}`;
+    ${h.tooOld || h.noAnthropic ? '<span class="lm-badge key">needs an update</span>' : h.needsKey ? '<span class="lm-badge key">needs a key</span>' : h.up ? '<span class="lm-badge ok">ready</span>' : ''}`;
   function draw(s) {
     last = s;
     st.innerHTML = s.active ? `✅ Connected: ${s.configuredHost ? esc(s.configuredHost.kind) + ' at ' : ''}<code>${esc(s.active)}</code>${s.active !== s.configured ? ' (found on the network)' : ''}`
@@ -378,7 +387,7 @@ function localModelModal({ setup = false } = {}) {
     checks.innerHTML = '<li class="run">Testing… (sending a short message can take a minute while the model loads)</li>';
     try {
       const r = await api('/api/local-models/test', { method: 'POST', body: { url, key: keyIn.value.trim() } });
-      checks.innerHTML = r.steps.map((x) => `<li class="${x.ok ? 'ok' : 'bad'}">${esc(x.text)}${x.ok ? '' : `<span>${esc(x.fix)}</span>`}</li>`).join('');
+      checks.innerHTML = r.steps.map((x) => `<li class="${!x.ok ? 'bad' : x.warn ? 'warn' : 'ok'}">${esc(x.text)}${x.fix && (!x.ok || x.warn) ? `<span>${esc(x.fix)}</span>` : ''}</li>`).join('');
       if (r.ok) { tested = r.url; saveBtn.disabled = false; saveBtn.focus(); }
     } catch (err) { checks.innerHTML = `<li class="bad">${esc(err.message)}</li>`; }
   }

@@ -1,41 +1,93 @@
 # Run a model on your own computer
 
-A **local model host** is an AI model running on a computer you own, such as a PC with a good graphics card. Bots that use it are free to run, and nothing leaves your network.
+A **local model host** is an app that runs AI models on a computer you own, such as a PC with a good graphics card. Bots that use it are free to run, and nothing leaves your network.
 
-Nimbus works with servers that speak Anthropic's API (`/v1/models` and `/v1/messages`), such as **PolyStrata** and **LiteLLM**.
+Nimbus works with the common ones:
 
-## Connect it
+| App | Version | Port |
+|---|---|---|
+| **Ollama** | 0.14 or newer | 11434 |
+| **LM Studio** | 0.4.1 or newer | 1234 |
+| **llama.cpp** (`llama-server`) | builds from 2026 | 8080 |
+| **vLLM** | recent releases | 8000 |
+| **PolyStrata** | any | 8080 |
+| **LiteLLM** | any | 4000 |
 
-1. Start the model server on your computer. Make it listen on the network (`0.0.0.0`), not only on `127.0.0.1`.
-2. In Nimbus, open **Settings → Local model host**. Nimbus scans your network and lists what it finds, such as **PolyStrata 10.0.0.50:8080 · 64K context**. If yours isn't listed, type its address.
-3. If the host shows **needs a key**, paste the API key from the host's settings.
-4. Press **Test connection**. Nimbus checks four things, in order:
-   - ✓ It can reach the host
-   - ✓ The host accepted the key
-   - ✓ A model is loaded
+Any other server works too if it has Anthropic's API (`/v1/models` and `/v1/messages`).
+
+## 1. Set up your app
+
+Each app needs to do two things. It must **listen on the network**, so Nimbus can reach it from another computer. It must also give the model **enough context**: bots need at least 32K tokens (32768), because their instructions and tools take up a lot of room.
+
+### Ollama
+
+1. Set two environment variables, then restart Ollama:
+   - `OLLAMA_HOST=0.0.0.0`
+   - `OLLAMA_CONTEXT_LENGTH=32768`
+2. Download a model that can use tools, for example: `ollama pull qwen3-coder`
+
+On Windows, set the variables in **System → Environment variables**, then quit Ollama from the tray and start it again.
+
+### LM Studio
+
+1. Open the **Developer** tab and start the server.
+2. Turn on **Serve on Local Network**.
+3. Load a model, and set its **context length** to 32768 or more.
+
+### llama.cpp
+
+Start the server with your model, listening on the network, with enough context and tool support:
+
+```bash
+llama-server -m your-model.gguf --host 0.0.0.0 -c 32768 --jinja
+```
+
+### vLLM
+
+```bash
+vllm serve <model> --host 0.0.0.0 --max-model-len 32768
+```
+
+### PolyStrata and LiteLLM
+
+Make them listen on the network. If you set an API key, you'll paste it into Nimbus in the next step.
+
+## 2. Connect it to Nimbus
+
+1. Open **Settings → Local model host**. Nimbus scans your network and lists what it finds, such as **Ollama 10.0.0.50:11434**. If yours isn't listed, type its address.
+2. If the host shows **needs a key**, paste the API key from the host's settings.
+3. Press **Test connection**. Nimbus checks, in order:
+   - ✓ It can reach the host, and which app and version it is
+   - ✓ The host has Anthropic's API, and accepts the key
+   - ✓ A model is available
+   - ✓ The context is big enough (a **!** means it works but is too small)
    - ✓ The model replied to a short test message
 
-   If a step fails, Nimbus says what to fix.
-5. Press **Save and use**.
+   If a step fails, Nimbus says what to fix for your app.
+4. Press **Save and use**.
 
-When Nimbus finds a host on your network that isn't connected yet, **Home** offers to set it up.
+When Nimbus finds a host on your network that isn't connected yet, **Home** offers to set it up. A host marked **needs an update** is too old to have Anthropic's API; update the app.
 
-## Use it for a bot
+## 3. Use it for a bot
 
 Open a bot's settings and set **Provider** to **Local model host**. Then pick a model. Bots set to Claude stay on Claude.
 
 If the host goes down, Local bots fall back to your Claude account, so they never get stuck. Nimbus checks the host every minute and switches back as soon as it answers.
 
+**Pick a model that can use tools.** Bots read files, run commands and search, and they do all of that through tools. Coding models such as Qwen3-Coder, GLM or gpt-oss work well. Small chat-only models may answer but can't do the work.
+
 ## Live monitor
 
-Once you're connected, **Settings → Local model host** shows the host live: what it's doing, its speed in tokens per second, GPU, VRAM, temperature, CPU, RAM and recent requests. This works for hosts with a `/metrics` page, such as PolyStrata. **Full monitor ↗** opens the host's own page.
+For hosts with a `/metrics` page, such as PolyStrata, **Settings → Local model host** shows the host live: what it's doing, its speed in tokens per second, GPU, VRAM, temperature, CPU, RAM and recent requests. **Full monitor ↗** opens the host's own page.
 
 ## If it doesn't work
 
 | What you see | What to do |
 |---|---|
-| Can't reach the host | Check that the model server is running and listens on `0.0.0.0`, and that the computer's firewall allows the port. |
+| Can't reach the host | Check the app is running and listening on the network (see step 1), and that the computer's firewall allows the port. |
+| Too old / needs an update | Update the app to the version in the table above. |
 | Turned down the API key | Copy the key again from the host's settings and paste it. |
-| Doesn't answer like an Anthropic-style API | You may have the web page's port instead of the API's. Ollama needs a proxy such as LiteLLM in front of it. |
-| No reply within 2 minutes | The model may still be loading. Try again in a minute. |
-| Replies get cut off or forget things | Raise the host's context size if your graphics card has room. |
+| No models are available | Download or load a model in the app. |
+| Context too small | Raise it to 32768 or more (see step 1). Bots forget things or stop early with less. |
+| No reply within 2 minutes | The model may still be loading; try again in a minute. |
+| The bot answers but never does anything | The model can't use tools. Pick a coding model, and on llama.cpp add `--jinja`. |
