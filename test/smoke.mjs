@@ -85,23 +85,19 @@ async function main() {
   check('bot list is there to keep its scroll', await evaluate(`!!document.querySelector('#side .side-list')`), '(no side list)');
   if (botName) check('bot named in the list', await evaluate(`document.querySelector('#side')?.innerText.includes(${JSON.stringify(botName)})`));
 
-  console.log('Home service tiles');
-  if (!put.ok) console.log('  settings PUT', put.status, await put.text());
-  // A hash-only navigation doesn't reload the page, so reload to pick up the new setting.
-  await go('/#home'); await send('Page.reload', {}); await sleep(1800);
-
-
   console.log('Settings');
   await go('/#home'); await sleep(300);
   await evaluate(`document.querySelector('[data-act="user-menu"]')?.click()`); await sleep(400);
   await evaluate(`document.querySelector('[data-act="pro-settings"]')?.click()`); await sleep(1200);
-  check('settings menu has the find box and grouped items', await evaluate(`!!document.querySelector('#set-find') && document.querySelectorAll('.set-group').length >= 6 && !!document.querySelector('[data-set="proxmox"]')`));
-  await evaluate(`(() => { const f = document.querySelector('#set-find'); f.value = 'proxmox'; f.dispatchEvent(new Event('input')); })()`);
-  check('find narrows the menu to matches', await evaluate(`[...document.querySelectorAll('[data-set]:not([hidden])')].map((b) => b.dataset.set).join(',') === 'proxmox'`));
+  check('settings menu has the find box and grouped items', await evaluate(`!!document.querySelector('#set-find') && document.querySelectorAll('.set-group').length >= 6 && !!document.querySelector('[data-set="memory"]')`));
+  await evaluate(`(() => { const f = document.querySelector('#set-find'); f.value = 'compaction'; f.dispatchEvent(new Event('input')); })()`);
+  check('find narrows the menu to matches', await evaluate(`[...document.querySelectorAll('[data-set]:not([hidden])')].map((b) => b.dataset.set).join(',') === 'memory'`));
   await evaluate(`(() => { const f = document.querySelector('#set-find'); f.value = ''; f.dispatchEvent(new Event('input')); })()`);
-  await evaluate(`document.querySelector('[data-set="proxmox"]')?.click()`); await sleep(1200);
+  await evaluate(`document.querySelector('[data-set="memory"]')?.click()`); await sleep(1200);
+  await evaluate(`(() => { const input = document.querySelector("#s-memory_cap"); input.value = "47"; input.dispatchEvent(new Event("change", { bubbles: true })); })()`);
   await sleep(1800);
   const saved = await fetch(BASE + '/api/settings', { headers: { cookie: 'nimbus_session=' + token } }).then((r) => r.json());
+  check("memory cap persists after editing", Number(saved.memory_cap) === 47);
   check('status line reports the save', await evaluate(`document.querySelector('#set-status')?.textContent.includes('Saved')`), '(status: ' + await evaluate(`String(document.querySelector('#set-status')?.textContent)`) + ')');
   if (process.env.SMOKE_SHOT) { const s = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(process.env.SMOKE_SHOT, Buffer.from(s.result.data, 'base64')); }
 

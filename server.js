@@ -1757,6 +1757,7 @@ const HTTPS_PORT = Number(process.env.NIMBUS_HTTPS_PORT ?? 8443);
 function tlsFiles() {
   const dir = path.join(DATA_DIR, 'tls'); fs.mkdirSync(dir, { recursive: true });
   const key = path.join(dir, 'key.pem'), cert = path.join(dir, 'cert.pem'), names = path.join(dir, 'names.txt');
+  if (process.env.NIMBUS_SERVICE_TLS === '1') return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
   const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && !i.internal && i.family === 'IPv4').map((i) => i.address);
   const san = ['DNS:localhost', `DNS:${os.hostname()}`, 'IP:127.0.0.1', ...ips.map((ip) => `IP:${ip}`)].join(',');
   if (!fs.existsSync(cert) || !fs.existsSync(names) || fs.readFileSync(names, 'utf8') !== san) {
@@ -1778,7 +1779,7 @@ if (HTTPS_PORT) {
 // Boxed bots reach Claude through this (claudeproxy.js); it only listens on 127.0.0.1.
 startClaudeProxy(Number(process.env.NIMBUS_CLAUDE_PROXY_PORT ?? 8181), claudeRunOf)
   .catch((e) => console.error(`Claude proxy not started: ${e.message}`));
-server.listen(PORT, HOST, () => {
+server.listen(PORT, process.env.NIMBUS_SERVICE_TLS === '1' ? '127.0.0.1' : HOST, () => {
   const shown = ['0.0.0.0', '::'].includes(HOST) ? 'localhost' : HOST;
   console.log(`Nimbus running at http://${shown}:${PORT}${shown !== HOST ? ` (listening on all interfaces, ${HOST})` : ''}`);
 });

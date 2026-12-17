@@ -2,9 +2,25 @@
 
 # Nimbus
 
-Your personal team of always-on AI bots. Each bot is Claude Code running headless on your
-server, under your own Claude login. You talk to them in a web app, they work in the
-background, and they stop and ask before anything risky.
+Run your AI team on one computer, host it for always-on routines, or connect to an existing workspace.
+
+## Get Nimbus
+
+| Platform | Get started |
+| --- | --- |
+| Windows x64 | [Download NimbusSetup.exe](https://github.com/Brandon-Rios/nimbus/releases/download/apps-preview-1/NimbusSetup.exe) · [Setup guide](desktop/README.md) |
+| Android 10+ | [Download the signed APK](https://github.com/Brandon-Rios/nimbus/releases/download/apps-preview-1/Nimbus.apk) · [Client guide](android/README.md) |
+| Linux | [Install on Debian, Ubuntu, Arch or Fedora families](#quick-install) |
+
+These are [preview builds with SHA-256 checksums](https://github.com/Brandon-Rios/nimbus/releases/tag/apps-preview-1). Windows is unsigned. The native Windows shell uses WebView2 and Android uses WebView. Windows service startup and Android device behavior still need real-device testing.
+
+**Solo** keeps the workspace on your computer. Keep it awake for scheduled work. On Windows, closing the window leaves Nimbus in the tray.
+
+**Server** hosts a shared workspace independently of the desktop app. Choose this for phone access or unattended routines. On Proxmox, install Linux in a VM and follow the Linux steps below.
+
+**Client** opens an existing Server. Enter its address, such as `https://nimbus.local:8443`, on Windows or Android. Use the same private network or VPN. A Solo workspace is local only.
+
+## Features
 
 - Chat with each bot and watch a live work trace of every tool call, with a label that says what it is doing right now
 - Run each bot on your Claude plan, your ChatGPT plan, your Google (Gemini) plan, or a model host on your own network
@@ -15,7 +31,7 @@ background, and they stop and ask before anything risky.
 - Per-bot memory the bot updates itself (`MEMORY.md`)
 - Themes, accent color, light/dark
 - Email + password accounts with optional two-factor codes; reach it from your phone through a VPN or private-access service
-- Android app (build it yourself, see [android/README.md](android/README.md)): dictation, file uploads, notifications
+- Android client: dictation, file uploads, notifications
 - Threads and projects per bot, an Inbox for requests between bots, and a Routines thread
 - Files and live documents: attach or get Word/Excel/PowerPoint/PDF files with previews and versions; live docs the
   bot fills while you watch and can edit, comment on and export
@@ -30,7 +46,7 @@ background, and they stop and ask before anything risky.
 
 **New here?** Read the [user guide](docs/guide/index.md). It's also under **Help** in the app.
 
-No npm packages. Needs only **Node 22.13+** and **Claude Code**. The Codex CLI (ChatGPT) and Gemini CLI are optional.
+For a manual backend install, use **Node 22.13+** and **Claude Code**. The Codex CLI (ChatGPT) and Gemini CLI are optional.
 
 ## Screenshots
 
@@ -44,15 +60,22 @@ No npm packages. Needs only **Node 22.13+** and **Claude Code**. The Codex CLI (
 
 ## Quick install
 
-On a Linux server (Debian/Ubuntu tested), as the user Nimbus should run as:
+Run as the Linux user who will own the workspace. The installer selects apt-get, pacman or dnf. Debian and Ubuntu are the original targets. Arch and Fedora paths have simulated installer tests and still need fresh-machine verification.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Brandon-Rios/nimbus/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Brandon-Rios/nimbus/main/install.sh -o nimbus-install.sh
+bash nimbus-install.sh --server
 ```
 
-It installs Node 22 and Claude Code if needed, helps you log in to Claude, asks who may sign in, optionally
-sets up voice dictation and a system service, and prints the address to open. Safe to re-run. Prefer to
-read it first? `git clone` the repo and run `./install.sh`.
+Choose one of the following options for the second command.
+
+| Option | What happens |
+| --- | --- |
+| `--server` (default) | Install the backend, configure sign-in and optionally enable the systemd service at boot. Use the printed HTTPS address on your LAN or VPN. |
+| `--solo` | Run on this computer only. Open `http://127.0.0.1:8787` in a browser. If skipping systemd, use the full startup command printed by the installer. |
+| `--client` | Enter the server URL to add a Nimbus Client shortcut to the Linux applications menu. It uses the default browser through xdg-open and requires no local backend. |
+
+Solo and Server share the same Linux installation and systemd unit. Re-run setup and enable the service to change its mode. The installer can also install Claude Code, dictation and Office tools. Keep server ports off the public internet.
 
 ## Manual setup (Linux VPS or home server)
 

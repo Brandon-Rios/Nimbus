@@ -7,3 +7,8 @@ public/NimbusSetup.exe
 public/NimbusSetup.json
 __pycache__/
 public/nimbus-apk.json
+
+desktop/bin/
+desktop/obj/
+desktop/out/
+desktop/solo.zip

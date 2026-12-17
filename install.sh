@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nimbus installer for Linux (Debian/Ubuntu tested). Safe to re-run: it skips what's already done.
+# Nimbus installer for Linux (Debian, Arch and Fedora families). Safe to re-run: it skips what's already done.
 #
 #   curl -fsSL https://raw.githubusercontent.com/Brandon-Rios/nimbus/main/install.sh | bash
 #   # or, from a clone:  ./install.sh
@@ -10,7 +10,15 @@ set -euo pipefail
 
 REPO_URL="${NIMBUS_REPO_URL:-https://github.com/Brandon-Rios/nimbus.git}"
 DIR="${NIMBUS_DIR:-$HOME/nimbus}"
-YES=0; [ "${1:-}" = "--yes" ] && YES=1
+YES=0
+MODE=${NIMBUS_MODE:-server}
+for option in "$@"; do
+  case "$option" in
+    --yes) YES=1 ;;
+    --solo|--server|--client) MODE=${option#--} ;;
+    *) echo "Usage: install.sh [--solo|--server|--client] [--yes]" >&2; exit 2 ;;
+  esac
+done
 
 bold() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -30,26 +38,62 @@ SUDO=""; if [ "$(id -u)" != 0 ]; then have sudo && SUDO="sudo"; fi
 
 [ "$(uname -s)" = Linux ] || die "Nimbus runs on Linux. (On Windows use WSL; on macOS run server.js by hand.)"
 
+case "$MODE" in
+  client)
+    ask NIMBUS_URL "Nimbus Server URL (including https://)" ""
+    [[ "$NIMBUS_URL" =~ ^https?://[a-zA-Z0-9.-]+(:[0-9]{1,5})?/?$ ]] || die "Enter a server origin like https://nimbus.local:8443"
+    apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    mkdir -p "$apps"
+    printf '[Desktop Entry]\nType=Application\nName=Nimbus Client\nExec=xdg-open %s\nIcon=web-browser\nCategories=Network;\n' "$NIMBUS_URL" > "$apps/nimbus-client.desktop"
+    ok "Open Nimbus Client in your application menu with xdg-open installed."
+    exit 0 ;;
+  solo) export NIMBUS_HOST=127.0.0.1 NIMBUS_DESKTOP_PORT=0 NIMBUS_HTTPS_PORT=0 ;;
+  server) ;;
+  *) die "Unknown mode: $MODE" ;;
+esac
+
+if have apt-get; then family=debian
+elif have pacman; then family=arch
+elif have dnf; then family=fedora
+else die "Expected apt-get, pacman or dnf."; fi
+packages() {
+  [ -n "$SUDO" ] || [ "$(id -u)" = 0 ] || die "Install $* first or run with sudo available."
+  case "$family" in
+    debian) $SUDO apt-get install -y --no-install-recommends "$@" ;;
+    arch) $SUDO pacman -S --needed --noconfirm "$@" ;;
+    fedora) $SUDO dnf install -y "$@" ;;
+  esac
+}
+have git || packages git
+have openssl || packages openssl
+have curl || packages curl
 bold "1/6  Getting Nimbus"
 if [ -f "./server.js" ] && [ -f "./runner.js" ]; then DIR="$PWD"; ok "Using this folder: $DIR"
 elif [ -d "$DIR/.git" ]; then ok "Already at $DIR"; git -C "$DIR" pull --ff-only -q || warn "Couldn't update $DIR (local changes?)"
 else
-  have git || { [ -n "$SUDO" ] && $SUDO apt-get install -y -qq git >/dev/null; } || die "Install git first."
-  git clone -q "$REPO_URL" "$DIR" && ok "Cloned into $DIR"
+
+  git clone -q "$REPO_URL" "$DIR" || die "Could not clone into $DIR"
+  ok "Cloned into $DIR"
 fi
 cd "$DIR"
 
 bold "2/6  Node.js 22 and Claude Code"
-NODE_MAJOR=$(node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/' || echo 0)
-if [ "${NODE_MAJOR:-0}" -ge 22 ]; then ok "Node $(node -v)"
-else
-  [ -n "$SUDO" ] || [ "$(id -u)" = 0 ] || die "Node 22+ is needed and installing it needs sudo. Install Node 22, then re-run."
-  have apt-get || die "Install Node 22+ with your package manager, then re-run."
-  echo "  Installing Node 22 (NodeSource)…"
-  curl -fsSL https://deb.nodesource.com/setup_22.x | $SUDO -E bash - >/dev/null
-  $SUDO apt-get install -y -qq nodejs >/dev/null && ok "Node $(node -v)"
+node_ready() {
+  node -e 'const [m,n]=process.versions.node.split(".").map(Number); process.exit(m>22 || (m===22 && n>=13) ? 0 : 1)' 2>/dev/null
+}
+if ! node_ready; then
+  case "$family" in
+    debian)
+      curl -fsSL https://deb.nodesource.com/setup_22.x | $SUDO bash -
+      packages nodejs ;;
+    arch) packages nodejs npm ;;
+    fedora) packages nodejs npm ;;
+  esac
 fi
-export PATH="$HOME/.npm-global/bin:$PATH"
+node_ready || die "Install Node 22.13 or newer and retry."
+have npm || packages npm
+ok "Node $(node -v)"
+export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
 if have claude; then ok "Claude Code $(claude --version 2>/dev/null | head -1)"
 else
   echo "  Installing Claude Code…"
@@ -76,7 +120,7 @@ if [ -f .env ] && grep -qE '^(NIMBUS_ALLOWED_EMAILS|NIMBUS_PASSWORD)=' .env; the
 else
   ask NIMBUS_EMAILS "Email(s) allowed to create an account (comma-separated)" ""
   if [ -z "$NIMBUS_EMAILS" ]; then
-    NIMBUS_PASSWORD_VALUE=${NIMBUS_PASSWORD_VALUE:-$(openssl rand -base64 18 2>/dev/null | tr -d '/+=' || date +%s%N)}
+    NIMBUS_PASSWORD_VALUE=${NIMBUS_PASSWORD_VALUE:-$(openssl rand -hex 20)}
     warn "No email given, so Nimbus uses one shared password: $NIMBUS_PASSWORD_VALUE  (saved in .env)"
   fi
   ask NIMBUS_TZ "Time zone for routines" "$(timedatectl show -p Timezone --value 2>/dev/null || echo UTC)"
@@ -94,7 +138,13 @@ ask NIMBUS_DICTATION "Set up voice dictation with whisper.cpp? (y/n)" "y"
 if yesno "$NIMBUS_DICTATION"; then
   if [ -x "$HOME/opt/whisper.cpp/build/bin/whisper-server" ] && [ -f "$HOME/opt/whisper-models/ggml-small.en.bin" ]; then ok "Already set up"
   else
-    have make && have g++ || { [ -n "$SUDO" ] && $SUDO apt-get install -y -qq build-essential >/dev/null; } || die "Install a C++ compiler (build-essential) for dictation, or answer n."
+    if ! have make || ! have g++ || ! have cmake; then
+      case "$family" in
+        debian) packages build-essential cmake ;;
+        arch) packages gcc make cmake ;;
+        fedora) packages gcc-c++ make cmake ;;
+      esac
+    fi
     mkdir -p "$HOME/opt" && cd "$HOME/opt"
     if ! have cmake && [ ! -x cmake/bin/cmake ]; then
       echo "  Getting CMake…"
@@ -119,9 +169,11 @@ if yesno "$NIMBUS_OFFICE"; then
   if have soffice && have pandoc && have pdftoppm && have zip; then ok "LibreOffice and pandoc already installed"
   elif [ -n "$SUDO" ] || [ "$(id -u)" = 0 ]; then
     echo "  Installing LibreOffice, pandoc and fonts (a few minutes)…"
-    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-core \
-      pandoc poppler-utils zip python3-pip python3-venv python3-dev fonts-liberation fonts-dejavu fonts-crosextra-carlito fonts-crosextra-caladea >/dev/null \
-      && ok "LibreOffice and pandoc installed" || warn "Couldn't install the Office tools; bots can still read plain text"
+    case "$family" in
+      debian) packages libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-core pandoc poppler-utils zip python3-pip python3-venv python3-dev fonts-liberation fonts-dejavu fonts-crosextra-carlito fonts-crosextra-caladea ;;
+      arch) packages libreoffice-fresh pandoc-cli poppler zip python python-pip ttf-liberation ;;
+      fedora) packages libreoffice-writer libreoffice-calc libreoffice-impress pandoc poppler-utils zip python3-pip python3-devel liberation-fonts ;;
+    esac && ok "LibreOffice and pandoc installed" || warn "Some optional Office tools could not be installed"
   else warn "Needs sudo for LibreOffice and pandoc; skipped"; fi
   mkdir -p "$HOME/opt/office-node"
   (cd "$HOME/opt/office-node" && { [ -f package.json ] || npm init -y >/dev/null; } && npm install -s --no-audit --no-fund docx pptxgenjs sharp react react-dom react-icons >/dev/null) && ok "Node Office libraries ready" || warn "Couldn't install the Node Office libraries"
@@ -135,6 +187,10 @@ ask NIMBUS_SERVICE "Install it as a system service that starts on boot? Needs su
 if yesno "$NIMBUS_SERVICE"; then
   [ -n "$SUDO" ] || [ "$(id -u)" = 0 ] || die "Installing the service needs sudo. Re-run with NIMBUS_SERVICE=no to skip."
   NPM_BIN=$(npm prefix -g)/bin
+  bind=""
+  if [ "$MODE" = solo ]; then
+    bind="Environment=NIMBUS_HOST=127.0.0.1 NIMBUS_DESKTOP_PORT=0 NIMBUS_HTTPS_PORT=0"
+  fi
   $SUDO tee /etc/systemd/system/nimbus.service >/dev/null <<UNIT
 [Unit]
 Description=Nimbus - personal AI bot team
@@ -146,7 +202,8 @@ User=$(id -un)
 WorkingDirectory=$DIR
 ExecStart=$(command -v node) --no-warnings --env-file-if-exists=.env server.js
 Environment=HOME=$HOME
-Environment=PATH=$NPM_BIN:$HOME/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+$bind
+Environment=PATH=$(dirname "$(command -v node)"):$HOME/.local/bin:$NPM_BIN:$HOME/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 Restart=always
 RestartSec=5
 
@@ -158,13 +215,21 @@ UNIT
   $SUDO chmod 440 /etc/sudoers.d/nimbus-restart
   $SUDO systemctl daemon-reload && $SUDO systemctl enable --now nimbus >/dev/null 2>&1 && $SUDO systemctl restart nimbus
   sleep 3; systemctl is-active --quiet nimbus && ok "Running as the 'nimbus' service (logs: journalctl -u nimbus -f)" || warn "Service didn't start; see: journalctl -u nimbus -n 50"
-else ok "Skipped. Start it yourself with:  cd $DIR && npm start"; fi
+else
+  if [ "$MODE" = solo ]; then
+    ok "Start Solo with: cd $DIR && NIMBUS_HOST=127.0.0.1 NIMBUS_DESKTOP_PORT=0 NIMBUS_HTTPS_PORT=0 npm start"
+  else ok "Start with: cd $DIR && npm start"; fi
+fi
+if [ "$MODE" = solo ]; then
+  echo "Open http://127.0.0.1:8787 on this computer. Use the login configured above."
+  exit 0
+fi
 
 bold "6/6  Android app (optional)"
-echo "  Download the APK from the GitHub Releases page, or build your own on this server:"
+echo "  Download https://github.com/Brandon-Rios/nimbus/releases/download/apps-preview-1/Nimbus.apk or build with a configured signing key:"
 echo "    $DIR/android/setup-toolchain.sh && $DIR/android/build.sh"
 
-IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
 bold "Done!"
 echo "  Open  https://${IP:-<this-server>}:8443   (accept the self-signed certificate once)"
 echo "   or   http://${IP:-<this-server>}:8787"

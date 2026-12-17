@@ -2,7 +2,7 @@ plugins { id 'com.android.application' }
 
 // The signing key lives outside the repo (~/opt/android-keystore); see android/README.md.
 def ks = new Properties()
-def ksFile = new File(System.getProperty('user.home'), 'opt/android-keystore/keystore.properties')
+def ksFile = new File(System.getProperty('user.home'), 'opt/android-keystore-public/keystore.properties')
 if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
 
 android {

@@ -152,6 +152,7 @@ export function wrap(cmd, args, botDir, { sharedLogin = false, work = [], chdir 
 
 // Environment for a bot run: only what tools need, never the server's .env (Google secret, passwords, …).
 const KEEP = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ', 'SHELL', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy'];
+if (process.platform === 'win32') KEEP.push('SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ComSpec', 'PATHEXT', 'ProgramFiles');
 // Not passed on: SSH_AUTH_SOCK (an SSH agent) and XDG_RUNTIME_DIR (the desktop session's sockets). No bot needs them, and an unboxed bot could reach them.
 
 // Build tools installed in ~/opt (JDK, Gradle, Android SDK) go on every bot's and code thread's PATH,

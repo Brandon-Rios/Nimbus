@@ -181,17 +181,42 @@ public class MainActivity extends Activity {
     }
 
     private void askForUrl(String message) {
+        int pad = Math.round(24 * getResources().getDisplayMetrics().density);
+        android.widget.LinearLayout panel = new android.widget.LinearLayout(this);
+        panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+        panel.setPadding(pad, pad / 2, pad, 0);
         final EditText in = new EditText(this);
-        in.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        in.setSingleLine();
+        in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        in.setHint("https://server.example.com:8443");
         String cur = Trust.serverUrl(this);
-        in.setText(cur != null ? cur : Trust.DEFAULT_URL);
-        new AlertDialog.Builder(this).setTitle("Nimbus").setMessage(message).setView(in).setCancelable(false)
-                .setPositiveButton("Connect", (d, w) -> {
-                    String u = in.getText().toString().trim();
-                    if (!u.startsWith("http")) u = "https://" + u;
-                    Trust.setServerUrl(this, u);
-                    load(null);
-                }).show();
+        if (cur != null) in.setText(cur);
+        panel.addView(in);
+        android.widget.TextView help = new android.widget.TextView(this);
+        help.setText("Use the address shown by Nimbus Server. Join its Wi-Fi or VPN, then sign in to see your chats, approvals and tasks.");
+        help.setPadding(0, pad / 2, 0, pad / 2);
+        panel.addView(help);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Connect to Nimbus")
+                .setIcon(getApplicationInfo().icon).setMessage(message).setView(panel)
+                .setCancelable(false).setNegativeButton(cur == null ? "Exit" : "Cancel",
+                        (d, w) -> { if (cur == null) finish(); })
+                .setPositiveButton("Connect", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String u = in.getText().toString().trim();
+            if (!u.contains("://")) u = "https://" + u;
+            try {
+                java.net.URI uri = new java.net.URI(u);
+                if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+                        || uri.getHost() == null || uri.getUserInfo() != null || uri.getPort() == 0
+                        || uri.getPort() > 65535 || uri.getQuery() != null || uri.getFragment() != null
+                        || !uri.getPath().matches("/?")) throw new IllegalArgumentException();
+                Trust.setServerUrl(this, u);
+                dialog.dismiss();
+                load(null);
+            } catch (Exception e) {
+                in.setError("Enter just the server name and port, e.g. https://nimbus.local:8443");
+            }
+        });
     }
 
     private void handleSsl(SslErrorHandler h, SslError err) {

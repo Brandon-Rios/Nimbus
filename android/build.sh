@@ -4,8 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export JAVA_HOME="$HOME/opt/jdk17" ANDROID_HOME="$HOME/opt/android-sdk"
-export NIMBUS_APP_VERSION_CODE=$(( $(git rev-list --count HEAD -- . 2>/dev/null || echo 0) + 1 ))
-export NIMBUS_APP_VERSION_NAME="2.$NIMBUS_APP_VERSION_CODE"
+export NIMBUS_APP_VERSION_CODE=$(( 100 + $(git rev-list --count HEAD -- . 2>/dev/null || echo 0) ))
+export NIMBUS_APP_VERSION_NAME="3.$((NIMBUS_APP_VERSION_CODE - 100))"
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 "$HOME/opt/gradle/bin/gradle" --quiet assembleRelease
 cp app/build/outputs/apk/release/app-release.apk ../public/nimbus.apk.tmp
