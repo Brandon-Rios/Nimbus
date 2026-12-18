@@ -15,7 +15,7 @@ Nimbus is your own team of AI bots, running on your server. You chat with them i
 | In the sidebar | What it's for |
 |---|---|
 | **Home** | Your team at a glance: quick questions, approvals, activity, routines |
-| **My Team** | Live activity of every bot |
+| **My Team** | [Mission Control](missions.md) for live activity, missions, context and insights |
 | **Tasks** | The shared task board |
 | **Conversations** | All your chats |
 | **Projects** | Shared, single-bot and code projects |

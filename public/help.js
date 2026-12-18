@@ -4,7 +4,7 @@
 export const HELP_PAGES = [
   ['index', 'Getting started'], ['providers', 'AI accounts'], ['local-models', 'Run a model on your own computer'],
   ['chats', 'Chats and approvals'], ['images', 'Images'], ['files-documents', 'Files and documents'], ['code', 'Nimbus Code'],
-  ['automations', 'Automations'], ['memory', 'Memory'], ['phone-apps', 'Phone and apps'], ['security', 'Security'],
+  ['missions', 'Mission Control'], ['automations', 'Automations'], ['memory', 'Memory'], ['phone-apps', 'Phone and apps'], ['security', 'Security'],
   ['install', 'Install Nimbus'], ['troubleshooting', 'Troubleshooting'],
 ];
 export const HELP_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14"/><circle cx="12" cy="17.2" r=".6" fill="currentColor"/></svg>';

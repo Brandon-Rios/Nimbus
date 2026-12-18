@@ -1189,6 +1189,8 @@ document.addEventListener('contextmenu', (e) => {
   el.className = 'popover';
   el.innerHTML = `${inside ? `<button data-redact-sel>${ICON.lock}<span>Redact “${esc(sel.length > 24 ? sel.slice(0, 24) + '…' : sel)}”</span></button>` : ''}
     <button data-redact-all>${ICON.lock}<span>Redact whole message</span></button>
+    <button data-bookmark>Bookmark</button>
+    <button data-context>Context and fork</button>
     <button data-copy-msg>${ICON.check}<span>${inside ? 'Copy selection' : 'Copy'}</span></button>
     ${(() => { const mm = S.messages.find((x) => x.id === id); let n = 0; try { n = JSON.parse(mm?.files || '[]').length; } catch {} return mm?.author === 'user' && n ? `<button data-file-del="${id}:all">${ICON.close}<span>Delete ${n > 1 ? `all ${n} files` : 'attached file'}</span></button>` : ''; })()}`;
   document.body.append(el);
@@ -1198,6 +1200,12 @@ document.addEventListener('contextmenu', (e) => {
     const b = ev.target.closest('button'); if (!b) return;
     closePopover();
     const m = S.messages.find((x) => x.id === id);
+    if ('bookmark' in b.dataset) {
+      const list=JSON.parse(localStorage.nimbusMarks||'[]').filter(x=>x.id!==id);
+      localStorage.nimbusMarks=JSON.stringify([{id,thread:threadKey()},...list].slice(0,100));
+      return toast('Saved in Mission Control → Context');
+    }
+    if ('context' in b.dataset) return dashboard({flashMessage,key:threadKey(), refreshState, S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal, initial:'Context', initialMessage:id});
     if (b.dataset.fileDel) return;
     if (b.dataset.copyMsg !== undefined) { return toast(await clip(inside ? sel : m?.body || '') ? 'Copied' : 'Couldn’t copy'); }
     const text = b.dataset.redactSel !== undefined ? sel : '';
@@ -1602,7 +1610,8 @@ const LOADER = '<span class="loader" aria-hidden="true"><i></i><i></i><i></i></s
 const fmtTok = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n));
 function traceStats(t) {
   const bits = [];
-  if (t.routed) bits.push(`<span title="Model routing picked a lighter model for this task">${esc(t.routed)}</span>`);
+  if (t.routed) bits.push(`<span title="Model selected for this run">${esc(t.routed)}</span>`);
+  if (t.tokens?.out && t.ended>t.started) bits.push('<span title="Output tokens per second including tool time">'+(1000*t.tokens.out/(t.ended-t.started)).toFixed(1)+' tok/s</span>');
   if (t.tokens) bits.push(`<span title="Tokens read / written this run (including cached context)">${fmtTok(t.tokens.in)} in · ${fmtTok(t.tokens.out)} out</span>`);
   if (t.context) {
     const win = t.contextWindow || 200000, pc = Math.min(100, Math.round((t.context / win) * 100));
@@ -2487,7 +2496,7 @@ document.addEventListener('click', async (e) => {
   if (act?.startsWith('home-pick:')) { localStorage.homeBot = act.slice(10); const hbIn = $('#home-bot'); if (hbIn) { hbIn.value = act.slice(10); renderMain(); $('#home-q')?.focus(); } return; }
   switch (act) {
     case 'side-slim': return toggleSlim();
-    case 'dashboard': return dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal });
+    case 'dashboard': return dashboard({ flashMessage, key:threadKey(), refreshState, S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal });
     case 'home-bots': e.stopPropagation(); return popover(t, S.data.bots.map((b) => ['home-pick:' + b.id, esc(b.name), avatar(b, 20)]));
     case 'new-menu': e.stopPropagation(); return popover(t, [...(cur ? [['new-thread', `New thread with ${esc(cur.name)}`, TI.chat]] : []), ['new-bot', 'New bot', ICON.plus], ['new-room', 'New group chat', ICON.compose], ['new-side-group', 'New sidebar group', ICON.folder], ['new-shared-project', 'New shared project', ICON.folder], ['new-code-project', 'New Nimbus Code project', CODE_ICON], ['market', 'Browse Connectors', ICON.grid]]);
     case 'more-menu': {
@@ -2502,7 +2511,7 @@ document.addEventListener('click', async (e) => {
         ...(innerWidth <= 760 ? [['files', 'Files in this chat', ICON.folder], ['info', 'Chat details', ICON.sidebar]] : [])]);
     }
     case 'later': return laterModal(threadKey(), $('#msg')?.value || '');
-    case 'home-tasks': return dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal, initial: 'Shared tasks' });
+    case 'home-tasks': return dashboard({ flashMessage, key:threadKey(), refreshState, S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal, initial: 'Shared tasks' });
     case 'home': $('#side').classList.remove('open'); return openHome();
     case 'palette': return openPalette();
     case 'mark-all-read': SIDE_ITEMS.forEach((it) => it.last && markSeen(it.key, it.last.at)); renderSide(); return toast('All chats marked read', { type: 'ok' });
@@ -3450,7 +3459,7 @@ function paletteItems() {
   const cur = bot(S.current?.id);
   if (cur && S.current?.type === 'bot') out.push(['new-thread', `New thread with ${cur.name}`, 'Action', ICON.compose], ['routines', `${cur.name}’s routines`, 'Action', ICON.clock],
     ['memory', `${cur.name}’s memory`, 'Action', ICON.book], ['plugins', `${cur.name}’s plugins`, 'Action', ICON.plug], ['edit-bot', `${cur.name} settings`, 'Action', ICON.gear], ['voice', `Voice chat with ${cur.name}`, 'Action', ICON.voice]);
-  out.push(['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['images', 'Images', 'Open', IMG_ICON], ['help', 'Help', 'Open', HELP_ICON], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave],
+  out.push(['dashboard','Mission Control · Missions and insights','Open',ICON.home], ['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['images', 'Images', 'Open', IMG_ICON], ['help', 'Help', 'Open', HELP_ICON], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave],
     ['appearance', 'Appearance and themes', 'Settings', ICON.gear],  ['log', 'Activity log', 'Open', ICON.clock],
     ['market', 'Connectors', 'Open', ICON.grid], ['cc-plugins', 'Plugins & skills', 'Open', ICON.plug], ['shortcuts', 'Keyboard shortcuts', 'Help', ICON.keyboard], ['panel', 'Approvals and activity', 'Open', ICON.bell], ['side-slim', document.body.classList.contains('side-slim') ? 'Full sidebar' : 'Slim sidebar (icons only)', 'Action', ICON.sidebar]);
   return out;
@@ -3458,7 +3467,7 @@ function paletteItems() {
 function openPalette() {
   if (document.querySelector('.palette')) return;
   modal(`<div class="palette"><label class="search pal-search">${ICON.search}<input id="pal-q" placeholder="Jump to a bot, thread or action…" autocomplete="off"></label><div class="pal-list" id="pal-list"></div>
-    <div class="pal-hint">↑↓ to move · Enter to open · Esc to close · type 2+ letters to also search messages</div></div>`, { cls: 'pal-modal' });
+    <div class="pal-hint">↑↓ to move · Enter to open · Esc to close · type 2+ letters to search chats, files, document titles, team memory and tasks</div></div>`, { cls: 'pal-modal' });
   const base = paletteItems(), seen = new Set(base.map((i) => i[0]));
   for (const [g, list] of SET_NAV) for (const [k, l, ic] of list) if (!seen.has('set:' + k)) base.push(['set:' + k, l, 'Settings · ' + g, ic]);
   const recentActs = (() => { try { return JSON.parse(localStorage.palRecent || '[]'); } catch { return []; } })();
@@ -3476,6 +3485,14 @@ function openPalette() {
     $('#pal-list .sel')?.scrollIntoView({ block: 'nearest' });
   };
   const run = (act) => {
+    if (act.startsWith('result:')) {
+      const [kind,target,id]=act.slice(7).split(':');
+      closeModal();
+      if(kind==='File') return openViewer(target,Number(id));
+      if(kind==='Document') return openDoc(target);
+      if(kind==='Memory') return factsPage(q.value);
+      if(kind==='Task') return openThread('room:'+target);
+    }
     localStorage.palRecent = JSON.stringify([act, ...recentActs.filter((a) => a !== act)].slice(0, 5));
     closeModal();
     if (act.startsWith('open:')) return openThread(act.slice(5));
@@ -3490,8 +3507,11 @@ function openPalette() {
     shown = !v ? items : base.map((it) => [it, it[1].toLowerCase()]).map(([it, l]) => [it, words.reduce((sc, w) => sc && fz(l, w) ? sc + fz(l, w) : 0, 1) + (l.startsWith(words[0]) ? 3 : 0)])
       .filter(([, sc]) => sc > 0).sort((a, b) => b[1] - a[1]).map(([it]) => it);
     hits = []; sel = 0; draw();
-    if (v.length >= 2) { const my = ++seq; try { const r = await api('/api/search?q=' + encodeURIComponent(v)); if (my !== seq) return;
-      hits = r.results.slice(0, 8).map((m) => ['open:' + m.thread, m.snippet, `Message · ${m.author === 'user' ? 'You' : bot(Number(m.author))?.name || ''}`, ICON.search]); draw(); } catch {} }
+    const my = ++seq;
+    if (v.length >= 2) { try { const r = await api('/api/search?workspace=1&q=' + encodeURIComponent(v)); if (my !== seq) return;
+      hits = r.results.slice(0, 8).map((m) => ['open:' + m.thread, m.snippet, `Message · ${m.author === 'user' ? 'You' : bot(Number(m.author))?.name || ''}`, ICON.search]);
+      for(const x of r.extra||[]) hits.push(['result:'+x.kind+':'+x.target+':'+(x.id||''), x.label, x.kind, ICON.search]);
+      draw(); } catch {} }
   });
   q.addEventListener('keydown', (e) => {
     const n = shown.slice(0, 40).length + hits.length;

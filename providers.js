@@ -118,6 +118,7 @@ export function createProviderReader(id, trace, { onChange = () => {} } = {}) {
     } else if (ev.kind === 'error') {
       result.isError = true; errors.push(ev.message);
     } else if (ev.kind === 'done') {
+      if (ev.usage) trace.tokens = { in: ev.usage.input, out: ev.usage.output };
       if (!ev.ok) result.isError = true;
     }
     result.finalText = texts.join(joiner) || errors[errors.length - 1] || null;

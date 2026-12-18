@@ -2241,3 +2241,15 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
   .set-body .modal.embedded :is(input,textarea,select) { font-size: 16px; max-width: 100%; }
   .set-body .modal.embedded .btn { font-size: 14px; white-space: normal; }
 }
+
+/* Mission Control */
+.team-board textarea { width:100%; min-height:104px; padding:12px; color:var(--text); background:var(--bg); border:1px solid var(--line-strong); border-radius:12px; font:inherit; resize:vertical }
+.team-board input[type=number] { max-width:6em }
+.team-board summary { cursor:pointer; padding:8px 0; font-weight:600 }
+.team-board .mission-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr)); gap:10px; margin:12px 0 }
+.mission-grid>div { padding:12px; border-radius:10px; background:var(--bg); min-width:0 }
+.mission-grid pre { white-space:pre-wrap; font:inherit; max-height:320px; overflow:auto }
+.team-board [data-fork] select { flex:1; min-width:145px }
+.team-board .team-row label { display:inline-flex; align-items:center; gap:6px }
+.team-board [data-launch] input[type=checkbox] { accent-color:var(--accent) }
+.team-board details[open]>summary { color:var(--accent) }

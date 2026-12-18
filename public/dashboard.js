@@ -1,6 +1,7 @@
-export function dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal, initial = 'Live' }) {
-  const tabs = ['Live', 'History', 'Shared tasks'];
-  const root = modal(`<div class="modal-head"><h2>Team dashboard</h2><button class="icon-btn" data-exit aria-label="Close">${ICON.close}</button></div>
+import { missionViews } from './missions.js';
+export function dashboard({ flashMessage, key, refreshState, initialMessage, S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal, initial = 'Live' }) {
+  const tabs = ['Live', 'Missions', 'New mission', 'Shared tasks', 'History', 'Insights', 'Context'];
+  const root = modal(`<div class="modal-head"><h2>Mission Control</h2><button class="icon-btn" data-exit aria-label="Close">${ICON.close}</button></div>
     <nav>${tabs.map(t => `<button class="btn small" data-tab="${t}">${t}</button>`).join('')}</nav>
     <section aria-live="polite"></section>`, { wide: true, cls: 'team-board' });
   const content = root.querySelector('section');
@@ -8,10 +9,11 @@ export function dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, t
   let cursors = [0], lastHtml;
   const name = id => esc(bot(id)?.name || `Bot #${id}`);
   const options = (list, id) => list.map(b => `<option value="${b.id}" ${b.id == id ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
-  const threadLink = key => /^(room|bot|t):\d+$/.test(key) ? `<button class="btn small" data-chat="${key}">Open chat</button>` : '';
+  const threadLink = (key,jump) => /^(room|bot|t):\d+$/.test(key) ? `<button class="btn small" data-chat="${key}" data-jump="${Number(jump)||0}">Open chat</button>` : '';
+  const control = missionViews({api,S,esc,name,options,threadLink,key,refreshState,toast,askConfirm,openThread,closeModal,draw,initialMessage});
   async function live() {
     const { bots, active } = await api('/api/activity');
-    return `<p class="muted">${active.filter(r => r.status === 'running').length} running · ${active.filter(r => r.status === 'queued').length} queued · Updates every 5 seconds</p>` +
+    return await control.overview() + `<p class="muted">${active.filter(r => r.status === 'running').length} running · ${active.filter(r => r.status === 'queued').length} queued · Updates every 5 seconds</p>` +
       (bots.map(b => `<article><div class="team-row">${avatar(bot(b.id) || b, 30)}<b>${esc(b.name)}</b><span class="muted">${esc(b.label)}</span>
         <button class="btn small" data-history="${b.id}">History</button></div>
         ${active.filter(r => r.bot_id === b.id).map(r => `<p>#${r.id} · ${r.status} · ${esc(r.prompt)} ${threadLink(r.thread)}</p>`).join('')}</article>`).join('') || '<p>Create a bot to see its activity here.</p>');
@@ -38,7 +40,8 @@ export function dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, t
         ${r.retry_of ? `<small>Retry of #${r.retry_of}</small>` : ''}
         ${r.retried_by ? `<small>Latest retry #${r.retried_by}</small>` : ''}
         <div class="team-row"><button class="btn small" data-events="${r.id}">Details</button>${threadLink(r.thread)}
-        ${['stopped','error','interrupted'].includes(r.status) && r.prompt && !/^\/compact\b/i.test(r.prompt) ? `<button class="btn small" data-rerun="${r.id}">Retry</button>` : ''}</div>
+        ${['stopped','error','interrupted'].includes(r.status) && r.prompt && !r.source?.startsWith('mission:') && !/^\/compact\b/i.test(r.prompt) ? `<button class="btn small" data-rerun="${r.id}">Retry</button>
+        <div class="team-row"><select aria-label="Continue with bot">${options(S.data.bots,r.bot_id)}</select><button class="btn small" data-transfer="${r.id}">Copy progress to new chat</button></div>` : ''}</div>
         <div class="team-log" hidden></div></article>`).join('') || '<p>No matching runs.</p>') +
       `<div class="team-row">${cursors.length > 1 ? '<button class="btn" data-newer>Newer</button>' : ''}${more ? `<button class="btn" data-older="${runs.at(-1).id}">Older</button>` : ''}</div>`;
   }
@@ -66,7 +69,7 @@ export function dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, t
     tab = next;
     for (const b of root.querySelectorAll('[data-tab]')) b.classList.toggle('primary', b.dataset.tab === tab);
     try {
-      const html = await (tab === 'Live' ? live() : tab === 'History' ? history() : tasks());
+      const html = await (control.views[tab] ? control.views[tab]() : tab === 'Live' ? live() : tab === 'History' ? history() : tasks());
       if (seq !== version || !root.isConnected) return;
       if (lastHtml !== html) {
         content.innerHTML = html;
@@ -76,16 +79,20 @@ export function dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, t
       if (seq === version) lastHtml = null;
       if (seq === version) content.innerHTML = `<p>${esc(e.message)}</p><button class="btn" data-refresh>Try again</button>`;
     }
-    if (seq === version && tab === 'Live') timer = setTimeout(() => { if (root.isConnected) draw(); }, 5000);
+    if (seq === version && ['Live','Missions'].includes(tab)) timer = setTimeout(() => { if (root.isConnected) draw(); }, 5000);
   }
   const guard = fn => e => fn(e).catch(err => toast(err.message, { type:'bad' }));
   root.onclick = guard(async e => {
     const button = e.target.closest('button');
     if (!button || button.form) return;
     const d = button.dataset;
+    if (d.transfer || d.job || d.template || d.unmark || d.seen || 'inbox' in d) {
+      button.disabled=true;
+      try { return await control.click(button); } finally {button.disabled=false;}
+    }
     if ('exit' in d) return closeModal();
     if ('group' in d) return roomModal();
-    if (d.chat) { closeModal(); return openThread(d.chat); }
+    if (d.chat) { await refreshState(); closeModal(); await openThread(d.chat); if(d.jump) flashMessage(Number(d.jump)); return; }
     if (d.tab) return draw(d.tab);
     if (d.history) { filter = d.history; failed = false; cursors = [0]; return draw('History'); }
     if (d.events) {
@@ -117,6 +124,7 @@ export function dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, t
   });
   root.onchange = guard(async e => {
     const { name, value, checked, dataset } = e.target;
+    if (e.target.closest('[data-fork]')) return;
     if (dataset.task) {
       const body = { [name]: name === 'owner' ? Number(value) || null : value };
       try { await api(`/api/rooms/${group}/tasks/${dataset.task}`, { method:'PATCH', body }); }
@@ -133,6 +141,12 @@ export function dashboard({ S, api, esc, bot, avatar, modal, closeModal, ICON, t
   root.onsubmit = guard(async e => {
     e.preventDefault();
     const form = e.target, body = Object.fromEntries(new FormData(form));
+    if (form.matches('[data-launch],[data-pin],[data-fork]')) {
+      const submit=form.querySelector('button');
+      if(submit.disabled)return;
+      submit.disabled=true;
+      try {return await control.submit(form);} finally {submit.disabled=false;}
+    }
     if ('goal' in body) {
       const room = await api(`/api/rooms/${group}`, { method:'PATCH', body });
       S.data.rooms.find(r => r.id === room.id).goal = room.goal;

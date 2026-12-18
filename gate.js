@@ -148,7 +148,11 @@ export function createGate(parts) {
   async function decide(bot, run, tool, input) {
     const guard = guardNimbus(tool, input, { nimbusDir: parts.nimbusDir, dataDir: parts.dataDir, ownDir: parts.ownDir(bot.id), trusted: parts.trusted(bot.id, run) });
     if (guard) return { decision: 'deny', reason: `Nimbus: ${guard}. Bots can't read Nimbus's private data or change its files. Don't retry; tell the user if you need it.` };
+    const mode = run.source?.startsWith('mission:') && run.source.split(':')[1];
+    if (mode === 'off' || (mode === 'observe' && !['Read','Glob','Grep'].includes(tool)))
+      return { decision:'deny', reason:'Mission tool restriction' };
     parts.journal(run, tool, input);
+    if (mode === 'ask') return { decision:'ask', approvalId:parts.ask({bot, run, tool, input, why:'Mission requires confirmation', pattern:null}) };
     if (!isGated(bot, tool, input, parts.allowedEmails)) return { decision: 'allow' };
     if (parts.planAllows(run.thread, tool, input)) return { decision: 'allow' }; // part of a plan you approved
     const auto = await Promise.resolve().then(() => parts.autoApprove(bot, run, tool, input)).catch(() => ({ allow: false }));

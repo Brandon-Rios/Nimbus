@@ -334,3 +334,12 @@ if (!db.prepare('PRAGMA table_info(runs)').all().some((c) => c.name === 'parent_
 for (const [c, t] of [['source', 'TEXT'], ['quiet', 'INTEGER DEFAULT 0'], ['depth', 'INTEGER DEFAULT 0'], ['fail_reason', 'TEXT'], ['retry_of', 'INTEGER']])
   if (!db.prepare('PRAGMA table_info(runs)').all().some((x) => x.name === c)) db.exec(`ALTER TABLE runs ADD COLUMN ${c} ${t}`);
 if (!db.prepare('PRAGMA table_info(routines)').all().some((c) => c.name === 'quiet')) db.exec('ALTER TABLE routines ADD COLUMN quiet INTEGER DEFAULT 0');
+
+db.exec(`CREATE TABLE IF NOT EXISTS context_notes(thread TEXT PRIMARY KEY, note TEXT);
+CREATE TRIGGER IF NOT EXISTS forget_note AFTER DELETE ON messages
+WHEN EXISTS(SELECT 1 FROM context_notes WHERE thread=OLD.thread)
+AND NOT EXISTS(SELECT 1 FROM messages WHERE thread=OLD.thread)
+BEGIN DELETE FROM context_notes WHERE thread=OLD.thread; END;
+CREATE INDEX IF NOT EXISTS approvals_run_lookup ON approvals(run_id);
+CREATE TABLE IF NOT EXISTS run_metrics(run_id INTEGER PRIMARY KEY, tokens INTEGER, tools INTEGER, failed INTEGER);
+CREATE TABLE IF NOT EXISTS run_models(run_id INTEGER PRIMARY KEY, provider TEXT, model TEXT);`);

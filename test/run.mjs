@@ -303,6 +303,29 @@ async function main() {
     await req('DELETE', url, {});
     eq(db.prepare('SELECT count(*) n FROM doc_library WHERE doc_id=?').get(d.id).n, 0);
   });
+  await test('Mission Control searches the workspace, forks chat context and copies interrupted runs without launching tools', async () => {
+    const bot = (await req('POST','/api/bots',{name:'Context bot'})).json.id;
+    const thread = 'bot:' + bot;
+    const message = db.prepare("INSERT INTO messages(thread,author,kind,body) VALUES (?,'user','text','sample reference')").run(thread).lastInsertRowid;
+    const run = db.prepare("INSERT INTO runs(bot_id,thread,prompt,status) VALUES (?,?,'copied run','interrupted')").run(bot,thread).lastInsertRowid;
+    eq((await req('GET','/api/missions')).status,200);
+    eq((await req('POST','/api/missions',{team:[]})).status,400);
+    eq((await req('POST','/api/context-note',{thread,note:'sample reference'})).status,200);
+    for (const request of [{thread,message,bot},{run,bot}]) {
+      const r=await req('POST','/api/context-note',request);
+      eq(r.status,200);
+      const view=await req('GET','/api/insights?thread='+encodeURIComponent(r.json.thread));
+      eq(view.status,200);
+      ok(view.json.pin.includes(request.run?'copied run':'sample reference'),'copied context');
+      eq(db.prepare('SELECT count(*) n FROM runs WHERE thread=?').get(r.json.thread).n,0);
+    }
+    db.prepare("INSERT INTO team_facts(text) VALUES ('sample reference')").run();
+    const search=await req('GET','/api/search?workspace=1&q=sample');
+    eq(search.status,200);
+    ok(search.json.extra.some(x=>x.kind==='Memory'),'workspace search');
+    eq((await req('POST','/api/messages/'+message+'/redact',{text:'sample reference'})).status,200);
+    eq(db.prepare("SELECT count(*) n FROM context_notes WHERE note LIKE '%sample reference%'").get().n,0);
+  });
   await test('sign out ends the session', async () => {
     await req('POST', '/api/logout', {}); eq((await req('GET', '/api/state')).status, 401);
   });

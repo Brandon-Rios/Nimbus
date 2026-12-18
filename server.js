@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, q, parseBot, botDir, writeBotBrief, DATA_DIR, getSetting, setSetting, codeAgentId, VISIBLE_BOTS_SQL, Capped } from './db.js';
+import { registerMissions, registerInsights } from './missions.js';
 import { registerRunHistory } from './run-history.js';
 import { registerBoard } from './board.js';
 import { record, searchAudit } from './trajectory.js';
@@ -1028,6 +1029,8 @@ route('DELETE', '/api/rooms/:id', (req, res, p) => {
 });
 
 // Runs
+registerMissions(route, { json, body, runBot, stopRun, addMessage });
+registerInsights(route, { json, body, addMessage });
 registerRunHistory(route, { json, runBot, stopRun, botStatus });
 registerBoard(route, { json, body });
 // Audit log: approvals (request, decision + note, what the bot was told, expired), routine skips, refused runs,
@@ -1078,6 +1081,19 @@ route('POST', '/api/messages/:id/redact', async (req, res, p) => {
     for (const row of q(`SELECT id, ${col} AS v FROM ${table} WHERE ${col} LIKE ? ESCAPE '\\' OR ${col} LIKE ? ESCAPE '\\'`).all(like, likeEsc)) {
       q(`UPDATE ${table} SET ${col}=? WHERE id=?`).run(row.v.split(secret).join(MASK).split(esc).join(MASK), row.id);
     }
+  }
+  q('UPDATE context_notes SET note=replace(note,?,?)').run(secret,MASK);
+  for(const row of q('SELECT id,data FROM missions WHERE instr(data,?)>0').all(esc)){
+    const mission=JSON.parse(row.data);
+    for(const part of [mission,...mission.steps]){
+      for(const key of ['goal','title','note','expected','result','reason','error']){
+        if(typeof part[key]==='string') part[key]=part[key].replaceAll(secret,MASK);
+      }
+    }
+    for(const step of mission.steps) for(const event of step.checkpoint||[]){
+      if(typeof event.text==='string') event.text=event.text.replaceAll(secret,MASK);
+    }
+    q('UPDATE missions SET data=? WHERE id=?').run(JSON.stringify(mission),row.id);
   }
   let files = 0;
   const projects = path.join(os.homedir(), '.claude', 'projects');
@@ -1210,7 +1226,13 @@ route('GET', '/api/search', (req, res, _p, url) => {
   if (!rows.length) rows = q(`SELECT id, thread, author, body, created_at FROM messages WHERE kind IN ${FTS_KINDS} AND body LIKE ? ESCAPE '\\'
     ORDER BY id DESC LIMIT 40`).all(like);
   const words = term.toLowerCase().split(/\s+/).filter(Boolean);
-  json(res, 200, { results: rows.map((m) => {
+  const extra = url.searchParams.has('workspace') ? [
+    ...q("SELECT 'File' kind, name label, latest target, id FROM file_docs WHERE trashed_at IS NULL AND instr(lower(name),lower(?)) ORDER BY updated_at DESC LIMIT 3").all(term),
+    ...q("SELECT 'Document' kind, title label, id target FROM docs WHERE instr(lower(title),lower(?)) ORDER BY updated_at DESC LIMIT 3").all(term),
+    ...q("SELECT 'Task' kind, title label, room_id target FROM room_tasks WHERE instr(lower(title),lower(?)) ORDER BY id DESC LIMIT 3").all(term),
+    ...q("SELECT 'Memory' kind, substr(text,1,150) label, id target FROM team_facts WHERE instr(lower(text),lower(?)) ORDER BY updated_at DESC LIMIT 3").all(term)
+  ] : [];
+  json(res, 200, { extra, results: rows.map((m) => {
     const lowBody = m.body.toLowerCase(), hit = [term.toLowerCase(), ...words].map((w) => lowBody.indexOf(w)).find((i) => i >= 0) ?? 0;
     const start = Math.max(0, hit - 50);
     return { id: m.id, thread: m.thread, author: m.author, at: m.created_at,
@@ -1235,7 +1257,7 @@ const gate = createGate({
   nimbusDir: NIMBUS_DIR, dataDir: DATA_DIR, ownDir: botDir, allowedEmails: ALLOWED_EMAILS,
   // A trusted bot only keeps its trust while every bot that handed it this task (ask-bot, hand-offs, group
   // chat mentions: the parent_run chain) is trusted too, so a lower-privilege bot can't use it as a deputy.
-  trusted: (botId, run) => isTrusted(botId) && (!run || askChain(run.id).every(isTrusted)),
+  trusted: (botId, run) => isTrusted(botId) && !run?.source?.startsWith('mission:') && (!run || askChain(run.id).every(isTrusted)),
   journal: journalBefore, planAllows, autoApprove,
   runStatus: (id) => q('SELECT status FROM runs WHERE id=?').get(id)?.status,
   ask({ bot, run, tool, input, why, pattern }) {
@@ -1299,6 +1321,7 @@ route('POST', '/api/hook/ask', async (req, res) => {
   if (!hookAuth(req)) return json(res, 403, { error: 'forbidden' });
   const { to, text, wait = true } = await body(req);
   const fromRun = hookRun(req); // the run's own token says who is asking; a body field can't claim another bot
+  if (q('SELECT source FROM runs WHERE id=?').get(fromRun)?.source?.startsWith('mission:')) return json(res,403,{error:'Use the mission team for delegation.'});
   const from = q('SELECT b.* FROM runs r JOIN bots b ON b.id = r.bot_id WHERE r.id=?').get(Number(fromRun));
   if (!from) return json(res, 400, { error: 'Unknown asking run' });
   const target = findBot(to);

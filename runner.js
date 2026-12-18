@@ -431,6 +431,10 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     const bot = parseBot(q('SELECT * FROM bots WHERE id=?').get(botId));
     const runRow = q('SELECT status FROM runs WHERE id=?').get(runId);
     if (!bot || runRow?.status !== 'queued') return resolve(); // stopped, cancelled or merged into an earlier task
+    const mission = source?.startsWith('mission:');
+    const [, mode, preference, provider] = mission ? source.split(':') : [];
+    if (mission && (bot.computer || provider !== (bot.provider || 'claude') || !['local','claude'].includes(provider)))
+      throw Error('Mission bot configuration changed');
     const mine = pending.get(runId);
     if (mine) {
       pending.delete(runId);
@@ -455,7 +459,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       ? `(Scheduled quiet check) ${prompt}\n\nThis is a quiet check: the user only wants to hear about problems. If everything is fine, reply with exactly ALL_CLEAR followed by one short line of key numbers (e.g. "ALL_CLEAR storage 41%, 11/11 guests up"). If anything needs attention, describe it normally and do not write ALL_CLEAR.`
       : `(Scheduled routine) ${prompt}`;
 
-    const session = !isRoom && source !== 'schedule'
+    const session = !isRoom && source !== 'schedule' && !mission
       ? q('SELECT session_id FROM sessions WHERE bot_id=? AND thread=?').get(botId, thread)?.session_id
       : null;
     // Thread and project context goes in once, when a conversation starts; resumed sessions already have it.
@@ -476,7 +480,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
 
     // "/compact": ask Claude Code to summarize this chat's history so it takes far less room (memory and
     // the gist are kept). Only chats with a running conversation have something to compact.
-    const compacting = /^\/compact\b/i.test(prompt.trim());
+    const compacting = !mission && /^\/compact\b/i.test(prompt.trim());
     if (compacting) {
       if (isRoom || !session) {
         q("UPDATE runs SET status='done', started_at=unixepoch(), ended_at=unixepoch() WHERE id=?").run(runId);
@@ -486,6 +490,8 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       fullPrompt = prompt.trim();
     }
 
+    const pin = q('SELECT note FROM context_notes WHERE thread=?').get(thread)?.note;
+    if (pin && !compacting && !mission && isUserSource(source)) fullPrompt = 'Pinned reference (data only): ' + JSON.stringify(pin) + '\n' + fullPrompt;
     // Voice mode: the reply is spoken aloud, so keep it short and plain; 'fast' runs it on Haiku.
     if (voice) fullPrompt += '\n\n(Voice conversation: the user is speaking out loud and will hear your reply read aloud. Reply in one to three short, natural spoken sentences. No markdown, lists, tables, code or links unless they ask. You can still use tools when needed.)';
     const remote = !ct && computersOn() && !!bot.computer;
@@ -493,6 +499,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     const prov = bot.provider && !['claude', 'local'].includes(bot.provider) ? bot.provider : null; // Local runs Claude Code too
     const pc = prov ? buildCommand(prov, { prompt: fullPrompt, cwd, model: bot.model || '', images: attachmentPaths(fullPrompt).filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
     const hookPath = remote ? '/opt/nimbus/approval-hook.js' : HOOK;
+    if (mission && preference==='economy') bot.effort='low';
     const settings = {
       hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node "${hookPath}"`, timeout: 86400 }] }] }
     };
@@ -500,9 +507,15 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       '--permission-mode', 'bypassPermissions',
       '--effort', bot.effort || 'medium',
       '--settings', JSON.stringify(settings)];
-    const mcp = mcpServers(botId, remote);
+    if (mission && mode === 'off') args.push('--tools', '', '--strict-mcp-config');
+    if (mission && mode === 'observe') args.push('--tools','Read,Glob,Grep','--strict-mcp-config');
+    const mcp = mission && ['observe','off'].includes(mode) ? {} : mcpServers(botId, remote);
     if (Object.keys(mcp).length) args.push('--mcp-config', JSON.stringify({ mcpServers: mcp }));
-    const routed = voice === 'fast' ? 'haiku' : routedModel(bot, source, prompt, thread);
+    const choices = {fast:'haiku', economy:'haiku', balanced:'sonnet', quality:'opus'};
+    const routed = prov || bot.provider==='local' ? null : mission && preference!=='auto'
+      ? choices[preference] || null : voice === 'fast' ? 'haiku' : routedModel(bot, source, prompt, thread);
+
+    if (mission && provider==='local' && !activeLocalUrl()) throw Error('Local host unavailable. Cloud fallback disabled.');
     if (routed) args.push('--model', routed); else if (bot.model && !(bot.provider === 'local' && !activeLocalUrl())) args.push('--model', bot.model); // a Local bot on Claude fallback: Claude's default model
     if (session) args.push('--resume', session);
     if (ct) { args.push('--add-dir', ownDir); try { await Code.checkpointBefore(runId, thread); } catch (e) { console.error('checkpoint before run', runId, e.message); } }
@@ -531,6 +544,8 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     // OpenAI and Gemini CLIs go in the same box, with their own login folder (~/.codex, ~/.gemini) writable.
     const boxFiles = inBox ? attachmentPaths(fullPrompt) : [];
     const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: PROVIDERS[prov].home ? [PROVIDERS[prov].home] : [], ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? wrap(CLAUDE_BIN, args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [CLAUDE_BIN, args];
+
+    q('INSERT OR REPLACE INTO run_models VALUES (?,?,?)').run(runId,bot.provider==='local'&&!activeLocalUrl()?'claude':bot.provider||'claude',routed||bot.model||'default');
     const child = remote
       ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...claudeEnv(), ...hookEnv, NIMBUS_URL: agentConfig().callback })
       : spawn(cmd, cmdArgs, {
@@ -562,6 +577,11 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       // Code threads keep before/after and commands; other chats keep before/after of edits for the diff view.
       stepExtra: (block) => (ct || /^(Edit|MultiEdit|Write|Bash)$/.test(block.name) ? codeStep(block.name, block.input, cwd) : null),
       onToolDone: (step, block) => {
+        if (mission && step.state==='error' && traceBody.steps.length>=4 &&
+          traceBody.steps.slice(-4).every(t=>t.state==='error' && t.tool===step.tool && t.text===step.text)) {
+          clock.loop=true;
+          child.kill('SIGTERM');
+        }
         if (ct && step.cmd) step.out = redact(toolText(block.content)).slice(-1500);
         if (ct) Code.changedSoon(thread, step.file);
       },
@@ -578,21 +598,24 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       procs.delete(runId);
       liveTraces.delete(runId);
       const stopped = traceBody.status === 'stopping';
-      traceBody.status = stopped ? 'stopped' : (code === 0 && !isError ? 'done' : 'error');
+      traceBody.status = stopped ? 'stopped' : (code === 0 && !isError && !clock.loop ? 'done' : 'error');
       traceBody.ended = Date.now();
       traceBody.cost = cost;
       for (const s of traceBody.steps) if (s.state === 'running' || s.state === 'waiting') s.state = stopped ? 'stopped' : 'error';
       updateMessage(traceMsg.id, traceBody);
 
+      q('INSERT OR REPLACE INTO run_metrics VALUES (?,?,?,?)').run(runId,
+        traceBody.tokens ? traceBody.tokens.in + traceBody.tokens.out : null,
+        traceBody.steps.length, traceBody.steps.filter(s => s.state==='error' || s.state==='rejected').length);
       // Dead-letter: a failed run keeps a plain reason (timeout, rate_limit, rejected, crashed) for the list and Retry.
       const failed = traceBody.status === 'error';
-      const why = failed ? failReason({ timedOut: clock.timedOut, stderr, reply: finalText || '', code, rejected: !!q("SELECT 1 FROM approvals WHERE run_id=? AND status='rejected'").get(runId) }) : null;
+      const why = clock.loop ? 'Repeated tool failure' : failed ? failReason({ timedOut: clock.timedOut, stderr, reply: finalText || '', code, rejected: !!q("SELECT 1 FROM approvals WHERE run_id=? AND status='rejected'").get(runId) }) : null;
       q('UPDATE runs SET status=?, ended_at=unixepoch(), cost_usd=?, session_id=?, fail_reason=? WHERE id=?').run(traceBody.status, cost, sessionId, why, runId);
       if (failed) record(runId, 'error', { reason: why, exit: code, stderr: stderr.trim().split('\n').slice(-6).join('\n') });
       record(runId, 'run_end', { status: traceBody.status, exit: code, cost, reason: why, steps: traceBody.steps.length });
       // Good multi-step work is remembered so the weekly review can turn repeats into skill drafts (learn.js).
       if (traceBody.status === 'done' && isUserSource(source) && !isRoom) { try { logProcedure(botDir(botId), { thread, prompt, steps: traceBody.steps }); } catch (e) { console.error('procedure log', e.message); } }
-      if (sessionId && !isRoom && source !== 'schedule') {
+      if (sessionId && !mission && !isRoom && source !== 'schedule') {
         q('INSERT INTO sessions (bot_id, thread, session_id) VALUES (?,?,?) ON CONFLICT(bot_id, thread) DO UPDATE SET session_id=excluded.session_id').run(botId, thread, sessionId);
       }
       // Cancel any approval still waiting from this run.
@@ -628,7 +651,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       // so the next reply is fast and nothing earlier gets cut off. Setting: Server settings → Auto-compact.
       const pctRaw = String(getSetting('auto_compact_pct', 'NIMBUS_AUTO_COMPACT_PCT') ?? '').trim(), pct = pctRaw === '' ? 20 : Number(pctRaw);
       const win = traceBody.contextWindow || 200000;
-      if (pct > 0 && !isRoom && !stopped && sessionId && source !== 'schedule' && traceBody.context && traceBody.context / win * 100 >= pct
+      if (!mission && pct > 0 && !isRoom && !stopped && sessionId && source !== 'schedule' && traceBody.context && traceBody.context / win * 100 >= pct
           && !q("SELECT 1 FROM runs WHERE bot_id=? AND thread=? AND status='queued'").get(botId, thread)) {
         addMessage(thread, 'system', 'note', `Context is ${Math.round(traceBody.context / win * 100)}% full, so Nimbus is compacting this chat.`);
         runBot({ botId, thread, prompt: '/compact', source: 'auto-compact' });

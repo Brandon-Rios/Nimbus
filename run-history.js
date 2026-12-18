@@ -45,6 +45,7 @@ export function registerRunHistory(route, { json, runBot, stopRun, botStatus }) 
     const run = q('SELECT * FROM runs WHERE id=?').get(Number(p.id));
     if (!run) return json(res, 404, { error: 'No such run' });
     if (!['error', 'interrupted', 'stopped'].includes(run.status)) return json(res, 409, { error: `Only failed, interrupted or stopped runs can be retried (this one is ${run.status}).` });
+    if (run.source?.startsWith('mission:')) return json(res,409,{error:'Resume from Missions to preserve dependencies and limits.'});
     if (!run.prompt || /^\/compact\b/i.test(run.prompt)) return json(res, 409, { error: 'Nothing to retry.' });
     if (!q('SELECT 1 FROM bots WHERE id=?').get(run.bot_id)) return json(res, 404, { error: 'That bot no longer exists.' });
     const active = q("SELECT id FROM runs WHERE retry_of=? AND status IN ('queued','running')").get(run.id);
