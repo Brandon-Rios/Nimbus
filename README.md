@@ -280,9 +280,18 @@ or clone the repo inside its folder.
 
 ## Privacy
 
-- Whether your conversations may be used to train Claude is an **account setting**: claude.ai → Settings →
-  Privacy → **Help improve Claude**. Turn it off there; it covers Claude Code (and so every Nimbus bot) for that account.
-- Nimbus also starts every bot with Claude Code's telemetry, error reporting and feedback surveys turned off.
+Each provider decides whether your chats may be used to train its models. That's a setting on your account with
+them, not in Nimbus:
+
+| Provider | Where to turn it off |
+|---|---|
+| Claude | claude.ai → Settings → Privacy → **Help improve Claude** |
+| OpenAI (ChatGPT plan) | chatgpt.com → Settings → Data controls → **Improve the model for everyone** |
+| Gemini | gemini.google.com → Settings → **Activity** (Gemini Apps Activity); the Gemini CLI's `/privacy` command shows which terms apply to your sign-in |
+| Local | Nothing leaves your network: chats go only to the model host you set up |
+
+- The setting covers that account everywhere, so it covers every Nimbus bot that uses it.
+- Nimbus starts every Claude and Local bot with Claude Code's telemetry, error reporting and feedback surveys turned off.
 
 ## Security notes
 

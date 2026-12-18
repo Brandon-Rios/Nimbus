@@ -17,4 +17,13 @@ Nimbus bots can run commands on your server, so set it up with care.
 
 ## Privacy
 
-Whether Anthropic may use your chats to improve Claude is an account setting: open claude.ai and go to **Settings → Privacy**. Nimbus turns off Claude Code's telemetry and error reporting for every bot.
+Whether a provider may use your chats to train its models is a setting on your account with that provider, not in Nimbus. It covers every bot that uses that account.
+
+| Provider | Where to turn it off |
+|---|---|
+| Claude | claude.ai → **Settings → Privacy → Help improve Claude** |
+| OpenAI (ChatGPT plan) | chatgpt.com → **Settings → Data controls → Improve the model for everyone** |
+| Gemini | gemini.google.com → **Settings → Activity** (Gemini Apps Activity). The Gemini CLI's `/privacy` command shows which terms apply to your sign-in. |
+| Local | Nothing leaves your network. Chats go only to the model host you set up. |
+
+Nimbus turns off Claude Code's telemetry, error reporting and feedback surveys for every Claude and Local bot.
