@@ -20,7 +20,7 @@ Nimbus is your own team of AI bots, running on your server. You chat with them i
 | **Conversations** | All your chats |
 | **Projects** | Shared, single-bot and code projects |
 | **Code** | [Nimbus Code](code.md): a project per Git repo |
-| **Documents** | [Live documents](files-documents.md) bots write while you watch |
+| **Files → Documents** | [Live documents](files-documents.md) bots write while you watch |
 | **Files** | Every file in your chats |
 | **Images** | The [gallery](images.md) of pictures bots made |
 | **Automations** | [Routines, playbooks and hand-offs](automations.md) |

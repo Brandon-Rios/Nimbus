@@ -1,0 +1,707 @@
+// Settings windows (moved out of app.js): marketplace, plugins, Claude account, activity log, server settings, bot computers, two-factor, appearance, language, approve/reject.
+import { mountMonitor } from './localmon.js';
+import { $, SKEL, askConfirm, ICON, JUST, S, api, applyTheme, avatar, bot, buzz, clip, closeModal, connect, describeTool, download, esc, fmtSize, getPrefs, modal, openThread, refreshState, renderMain, stamp, timeAgo, toast } from './app.js';
+import { THEMES } from './themes.js';
+import { LANGS, LANG_NAMES, uiLang, setUiLang } from './i18n.js';
+
+// ---------- marketplace ----------
+function pluginIcon(p, size = 40) {
+  return `<span class="p-icon" style="width:${size}px;height:${size}px;background:${esc(p.color)};font-size:${Math.round(size * (p.icon.length > 1 ? 0.34 : 0.46))}px">${esc(p.icon)}</span>`;
+}
+async function marketModal(focus = '') {
+  const el = modal(`<div class="market-top">${marketTabs('conn')}
+      <label class="search big">${ICON.search}<input id="mk-q" placeholder="Search plugins and bots" autocomplete="off"></label>
+      <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button>
+    </div><div class="market-body" id="mk-body">${SKEL}</div>`, { wide: true, cls: 'market' });
+  S.market = await api('/api/marketplace');
+  let query = '';
+  const row = (p, kind) => {
+    const isBot = kind === 'bot';
+    const btn = isBot ? `<button class="btn pill" data-add-bot="${p.id}">${p.added ? 'Add again' : 'Add'}</button>`
+      : p.kind === 'claude' ? `<button class="btn pill ${p.installed ? 'ghost' : ''}" data-connect="${p.id}">${p.installed ? 'Connected' : 'Connect'}</button>`
+      : p.installed ? `<button class="btn pill ghost" data-manage="${p.id}">Installed</button>`
+      : `<button class="btn pill" data-install="${p.id}">Add</button>`;
+    return `<div class="m-row">${isBot ? avatar(p, 40) : pluginIcon(p)}
+      <div class="m-text"><b>${esc(p.name)}</b><span>${esc(isBot ? p.role : p.desc)}</span></div>${btn}</div>`;
+  };
+  const section = (title, list, kind) => list.length ? `<section><h3>${title}</h3><div class="m-grid">${list.map((p) => row(p, kind)).join('')}</div></section>` : '';
+  const draw = () => {
+    const match = (p) => !query || `${p.name} ${p.role || ''} ${p.desc || ''} ${p.category}`.toLowerCase().includes(query);
+    const T = S.market.templates.filter(match), P = S.market.plugins.filter(match);
+    const cats = (list) => [...new Set(list.map((x) => x.category))];
+    $('#mk-body', el).innerHTML = cats(T).map((c) => section(`${c} Bots`, T.filter((t) => t.category === c), 'bot')).join('')
+      + section('Featured Plugins', P.filter((p) => p.category === 'Featured'), 'plugin')
+      + cats(P).filter((c) => c !== 'Featured').map((c) => section(c, P.filter((p) => p.category === c), 'plugin')).join('')
+      + (!T.length && !P.length ? '<div class="empty small">Nothing matches that search.</div>' : '');
+    if (focus === 'plugins' && !query) { $('#mk-body', el).querySelector('section:nth-of-type(n+2) h3')?.closest('section'); const s = [...el.querySelectorAll('h3')].find((h) => h.textContent === 'Featured Plugins'); s?.scrollIntoView(); focus = ''; }
+  };
+  draw();
+  $('#mk-q', el).addEventListener('input', (e) => { query = (e.target as HTMLInputElement).value.trim().toLowerCase(); draw(); });
+  el.addEventListener('click', async (e) => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.close !== undefined) return closeModal();
+    if (t.dataset.mtab === 'cc') return ccPluginsModal();
+    try {
+      if (t.dataset.addBot) {
+        const saved = await api(`/api/templates/${t.dataset.addBot}/add`, { method: 'POST' });
+        closeModal(); await refreshState(); await openThread('bot:' + saved.id);
+        toast(`${saved.name} joined your team`);
+      }
+      if (t.dataset.connect) return connectModal(S.market.plugins.find((p) => p.id === t.dataset.connect));
+      if (t.dataset.install) return installModal(S.market.plugins.find((p) => p.id === t.dataset.install));
+      if (t.dataset.manage) return installModal(S.market.plugins.find((p) => p.id === t.dataset.manage));
+    } catch (err) { toast(err.message); }
+  });
+}
+
+const marketTabs = (on) => `<div class="m-tabs"><button class="${on === 'conn' ? 'on' : ''}" data-mtab="conn">Connectors</button><button class="${on === 'cc' ? 'on' : ''}" data-mtab="cc">Plugins &amp; skills</button></div>`;
+
+// ---------- plugins & skills: Claude Code plugins from Anthropic's marketplaces, installed server-wide ----------
+async function ccPluginsModal(fresh = false) {
+  const el = modal(`<div class="market-top">${marketTabs('cc')}
+      <label class="search big">${ICON.search}<input id="cc-q" placeholder="Search plugins and skills" autocomplete="off"></label>
+      <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button>
+    </div><div class="market-body" id="cc-body"><div class="muted">Loading the plugin catalog…</div></div>`, { wide: true, cls: 'market' });
+  let data;
+  try { data = await api('/api/cc-plugins' + (fresh ? '?fresh=1' : '')); } catch (err) { $('#cc-body', el).innerHTML = `<div class="muted">${esc(err.message)}</div>`; return; }
+  let query = '', busy = '';
+  const initials = (n) => n.split(/[-_\s]+/).map((w) => w[0] || '').join('').slice(0, 2).toUpperCase();
+  const hue = (n) => [...n].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 0);
+  const icon = (n) => `<span class="p-icon" style="width:40px;height:40px;background:hsl(${hue(n)} 45% 42%);font-size:14px">${esc(initials(n))}</span>`;
+  const pretty = (n) => n.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  const row = (p, btn) => `<div class="m-row">${icon(p.name)}<div class="m-text"><b>${esc(pretty(p.name))}${p.version ? ` <small class="muted">${esc(p.version)}</small>` : ''}</b><span>${esc(p.description || '')}</span></div>${btn}</div>`;
+  const section = (title, html, note = '') => html ? `<section><h3>${title}</h3>${note}<div class="m-grid">${html}</div></section>` : '';
+  const draw = () => {
+    const match = (p) => !query || `${p.name} ${p.description}`.toLowerCase().includes(query);
+    const have = new Set(data.installed.map((p) => p.id));
+    const btn = (p) => busy === p.id ? '<button class="btn pill" disabled>Working…</button>'
+      : have.has(p.id) ? (data.canInstall ? `<button class="btn pill ghost" data-uninstall="${esc(p.id)}">Installed</button>` : '<span class="pill-ok">Installed</span>')
+      : data.canInstall ? `<button class="btn pill" data-install="${esc(p.id)}">Install</button>` : '';
+    const skills = data.skills.filter(match), inst = data.installed.filter(match);
+    // Anthropic's own catalog first, then most-installed; cap the list so the dialog stays quick.
+    const avail = data.available.filter((p) => !have.has(p.id) && match(p))
+      .sort((a, b) => Number(a.marketplace === 'claude-plugins-official') - Number(b.marketplace === 'claude-plugins-official') || b.installs - a.installs);
+    const shown = avail.slice(0, query ? 150 : 60);
+    $('#cc-body', el).innerHTML =
+      `<p class="muted">Plugins add skills, commands and tools to <b>every bot</b>. Each one uses some of every bot’s context, so add only what the team uses.<button class="link" data-refresh>Refresh</button></p>`
+      + section('Synced skills', skills.map((k) => row(k, '<span class="pill-ok">On</span>')).join(''))
+      + section('Installed plugins', inst.map((p) => row(p, btn(p))).join(''))
+      + section(query ? `Results (${avail.length}${avail.length > shown.length ? `, showing ${shown.length}` : ''})` : `Discover (${avail.length.toLocaleString()} plugins; search to find more)`, shown.map((p) => row(p, btn(p))).join(''))
+      + (!skills.length && !inst.length && !shown.length ? '<div class="empty small">Nothing matches that search.</div>' : '');
+  };
+  draw();
+  let tmr;
+  $('#cc-q', el).addEventListener('input', (e) => { clearTimeout(tmr); tmr = setTimeout(() => { query = (e.target as HTMLInputElement).value.trim().toLowerCase(); draw(); }, 150); });
+  el.addEventListener('click', async (e) => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.close !== undefined) return closeModal();
+    if (t.dataset.mtab === 'conn') return marketModal();
+    if (t.dataset.refresh !== undefined) return ccPluginsModal(true);
+    const id = t.dataset.install || t.dataset.uninstall; if (!id || busy) return;
+    const install = !!t.dataset.install;
+    if (!install && !await askConfirm(`Remove ${id.split('@')[0]} from every bot?`, { ok: 'Remove' })) return;
+    busy = id; draw();
+    try {
+      await api(`/api/cc-plugins/${install ? 'install' : 'uninstall'}`, { method: 'POST', body: { id } });
+      data = await api('/api/cc-plugins?fresh=1');
+      toast(install ? `${id.split('@')[0]} installed. Bots get it from their next task.` : `${id.split('@')[0]} removed`);
+    } catch (err) { toast(err.message); }
+    busy = ''; draw();
+  });
+}
+function connectModal(p) {
+  const el = modal(`<div class="modal-head"><div class="ph">${pluginIcon(p, 44)}<h2>${esc(p.name)}</h2></div><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <p>${esc(p.desc)}</p>
+    <p class="muted">${esc(p.name)} is a Claude connector. Connect it once in your Claude settings, signed in with the same account you use for Claude Code, and every bot can use it. Sending, deleting and creating events still wait for your approval.</p>
+    <div class="modal-foot"><button class="btn" data-back>Back</button><a class="btn primary" href="${esc(p.connectUrl)}" target="_blank" rel="noopener">Open Claude connectors</a></div>`);
+  el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeModal(); if (e.target.closest('[data-back]')) marketModal(); });
+}
+
+function installModal(p) {
+  const el = modal(`<div class="modal-head"><div class="ph">${pluginIcon(p, 44)}<h2>${esc(p.name)}</h2></div><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <p>${esc(p.desc)}</p>
+    ${p.fields.length ? p.fields.map((f) => `<label class="field">${esc(f.label)}<input type="password" data-key="${esc(f.key)}" autocomplete="off" placeholder="${p.installed ? 'Saved · paste to replace' : ''}">${f.help ? `<span class="hint">Get one at ${esc(f.help)}</span>` : ''}</label>`).join('')
+      : '<p class="muted">No setup needed.</p>'}
+    <p class="muted">Stored on this computer in Nimbus’s database. After installing, switch it on for a bot from that bot’s plugin button.</p>
+    <div class="modal-foot">
+      ${p.installed ? '<button class="btn danger left" data-remove>Remove</button>' : ''}
+      <button class="btn" data-back>Back</button>
+      <button class="btn primary" data-save>${p.installed ? (p.fields.length ? 'Update' : 'Done') : 'Install'}</button>
+    </div>`);
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    if (e.target.closest('[data-back]')) return marketModal();
+    try {
+      if (e.target.closest('[data-remove]')) {
+        if (!await askConfirm(`Remove ${p.name}? Bots using it lose access.`, { ok: 'Remove' })) return;
+        await api(`/api/plugins/${p.id}`, { method: 'DELETE' }); toast(`${p.name} removed`); return marketModal();
+      }
+      if (e.target.closest('[data-save]')) {
+        if (p.installed && !p.fields.length) return marketModal();
+        const secrets = {};
+        el.querySelectorAll('[data-key]').forEach((i) => { secrets[i.dataset.key] = i.value; });
+        await api(`/api/plugins/${p.id}`, { method: 'POST', body: { secrets } });
+        toast(`${p.name} installed`);
+        const cur = S.current?.type === 'bot' ? bot(S.current.id) : null;
+        if (cur) { await api(`/api/bots/${cur.id}/plugins`, { method: 'PUT', body: { plugins: [...new Set([...cur.plugins, p.id])] } }); toast(`${p.name} is on for ${cur.name}`); }
+        closeModal(); refreshState();
+      }
+    } catch (err) { toast(err.message); }
+  });
+}
+
+async function botPluginsModal(b, fresh = false) {
+  const market = S.market = await api('/api/marketplace' + (fresh ? '?fresh=1' : ''));
+  const on = new Set(b.plugins);
+  const usable = market.plugins.filter((p) => p.installed && p.kind !== 'claude');
+  const known = market.plugins.filter((p) => p.kind === 'claude');
+  // Everything connected on the Claude account, plus catalog connectors not connected yet.
+  const conns = [...market.connectors.map((c) => ({ ...c, p: known.find((k) => k.connector?.name === c.name) })),
+    ...known.filter((k) => !k.connector).map((k) => ({ name: k.name, status: 'not connected', p: k }))];
+  const connIcon = (c) => c.p ? pluginIcon(c.p, 34) : `<span class="p-icon" style="width:34px;height:34px;background:#d97757">${esc(c.name[0])}</span>`;
+  const el = modal(`<div class="modal-head"><h2>Connectors</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <p class="muted">Tools ${esc(b.name)} can use. Risky actions (send, delete, pay) still ask you first.</p>
+    <h3>Claude connectors</h3>
+    <p class="muted">From your Claude account, shared by every bot. Manage them at <a href="https://claude.ai/settings/connectors" target="_blank" rel="noopener">claude.ai/settings/connectors</a>. <button class="link" data-refresh>Refresh</button></p>
+    <div class="stack-list">${conns.map((c) => `<div class="toggle-row">${connIcon(c)}<span class="m-text"><b>${esc(c.name)}</b><span>${c.status === 'connected' ? 'Connected · available to every bot' : esc(c.status[0].toUpperCase() + c.status.slice(1))}</span></span>
+      ${c.status === 'connected' ? `<span class="pill-ok">${ICON.check}</span>` : '<a class="btn small" href="https://claude.ai/settings/connectors" target="_blank" rel="noopener">Connect</a>'}</div>`).join('')}</div>
+    <h3>Nimbus plugins</h3>
+    <div class="stack-list">${usable.length ? usable.map((p) => `<label class="toggle-row">${pluginIcon(p, 34)}<span class="m-text"><b>${esc(p.name)}</b><span>${esc(p.desc)}</span></span>
+      <input type="checkbox" class="switch" data-plugin="${p.id}" ${on.has(p.id) ? 'checked' : ''}></label>`).join('') : '<p class="muted">None installed yet. Browse plugins to add GitHub, Browser, Notion and more.</p>'}</div>
+    <div class="modal-foot"><button class="btn left" data-browse>${ICON.grid} Browse plugins</button><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div>`, { wide: true });
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    if (e.target.closest('[data-refresh]')) { toast('Checking your Claude connectors…'); return botPluginsModal(b, true); }
+    if (e.target.closest('[data-browse]')) return marketModal('plugins');
+    if (e.target.closest('[data-save]')) {
+      const plugins = [...el.querySelectorAll('[data-plugin]')].filter((i) => i.checked).map((i) => i.dataset.plugin);
+      await api(`/api/bots/${b.id}/plugins`, { method: 'PUT', body: { plugins } });
+      closeModal(); await refreshState(); renderMain(); toast('Plugins saved. They apply from the next task.');
+    }
+  });
+}
+
+// Language: the app's screens (this device), what dictation listens for and what bots reply in (whole server).
+async function languageModal() {
+  const cur = await api('/api/language').catch(() => ({ speech: '', reply: '' }));
+  const ui = uiLang();
+  const opts = (sel, first) => first + LANGS.filter(([c]) => c).map(([c, n]) => `<option value="${c}" ${sel === c ? 'selected' : ''}>${esc(n)} (${LANG_NAMES[c]})</option>`).join('');
+  const el = modal(`
+    <div class="modal-head"><h2>Language</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <label class="field">App language (this device)<select id="lg-ui">${LANGS.map(([c, n]) => `<option value="${c}" ${ui === c ? 'selected' : ''}>${esc(n)}${c ? ` (${LANG_NAMES[c]})` : ''}</option>`).join('')}</select>
+      <span class="hint">Menus, buttons and settings. Translated on your server, so the first look at each screen may show English for a moment.</span></label>
+    <label class="field">Bots reply in<select id="lg-reply">${opts(Object.entries(LANG_NAMES).find(([, n]) => n === cur.reply)?.[0] || '', '<option value="">The language you write in</option>')}</select>
+      <span class="hint">Applies to every bot.</span></label>
+    <label class="field">Dictation and voice chat listen for<select id="lg-speech"><option value="">English only (fastest)</option><option value="auto" ${cur.speech === 'auto' ? 'selected' : ''}>Any language (detects it)</option>${LANGS.filter(([c]) => c).map(([c, n]) => `<option value="${c}" ${cur.speech === c ? 'selected' : ''}>${esc(n)} (${LANG_NAMES[c]})</option>`).join('')}</select>
+      <span class="hint">${cur.multilingual ? 'Picking one language is more accurate than “Any language”.' : 'Other languages need the multilingual speech model on the server (ggml-small.bin).'} For a bot's spoken voice, pick a voice in that language in its settings.</span></label>
+    <div class="modal-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="lg-save">Save</button></div>`);
+  $('#lg-save', el).onclick = async () => {
+    const code = ($('#lg-reply', el) as HTMLInputElement).value;
+    try { await api('/api/language', { method: 'PUT', body: { speech: ($('#lg-speech', el) as HTMLInputElement).value, reply: code ? LANG_NAMES[code] : '' } }); } catch (err) { return toast(err.message); }
+    const next = ($('#lg-ui', el) as HTMLInputElement).value;
+    if (next !== ui) return setUiLang(next);
+    closeModal(); toast('Saved');
+  };
+}
+function appearanceModal() {
+  const p = getPrefs();
+  const ACCENTS = ['#3b82f6', '#7c5cf5', '#e84fa0', '#e2475f', '#f08a3c', '#f5c542', '#1f9d6b', '#3fb6a8', '#22d3ee'];
+  const save = () => { const { mode, ...rest } = p; try { localStorage.setItem('nimbus.appearance', JSON.stringify(rest)); } catch {} applyTheme(); draw(); };
+  const el = modal('<div id="ap"></div>', { wide: true });
+  // A theme card is a tiny mock of the app in that theme's colors.
+  const card = (id, th, attr) => { const v = th.vars || {}; const bg = v.bg || (th.scheme === 'dark' ? '#0e0e0f' : '#ffffff'), side = v.side || (th.scheme === 'dark' ? '#161617' : '#f6f6f7'),
+      bub = v.bubble || (th.scheme === 'dark' ? '#232326' : '#f0f0f2'), user = v.user || (th.scheme === 'dark' ? '#e9e9ec' : '#151517'), text = v.text || (th.scheme === 'dark' ? '#ececee' : '#151517');
+    return `<button class="theme-card" ${attr}="${id}" aria-pressed="${(attr === 'data-theme-pick' ? p.theme : attr === 'data-dark-pick' ? (p.darkTheme || 'dark') : (p.lightTheme || 'light')) === id}">
+      <span class="tc-mock" style="background:${bg}"><i style="background:${side}"></i><b style="background:${bub}"></b><b style="background:${user};margin-left:auto"></b><u style="background:${th.accent}"></u></span>
+      <span class="tc-name" style="color:inherit">${esc(th.name)}</span></button>`; };
+  const list = (filter, attr) => Object.entries(THEMES).filter(([, th]) => !filter || th.scheme === filter).map(([id, th]) => card(id, th, attr)).join('');
+  const draw = () => {
+    $('#ap', el).innerHTML = `<div class="stack-list" style="gap:18px">
+      <div class="modal-head"><h2>Appearance</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+      <label class="toggle-row"><span class="m-text"><b>Match my device</b><span>Switch between a dark and a light theme with your device’s setting.</span></span>
+        <input type="checkbox" class="switch" id="ap-system" ${p.theme === 'system' ? 'checked' : ''}></label>
+      ${p.theme === 'system'
+        ? `<div class="field">Dark theme<div class="theme-grid">${list('dark', 'data-dark-pick')}</div></div>
+           <div class="field">Light theme<div class="theme-grid">${list('light', 'data-light-pick')}</div></div>`
+        : `<div class="field">Theme<div class="theme-grid">${list(null, 'data-theme-pick')}</div></div>`}
+      <div class="field">Accent<div class="swatches">
+        <button class="btn small ${p.accent ? '' : 'primary'}" data-accent="">Theme’s own</button>
+        ${ACCENTS.map((c) => `<button class="swatch" data-accent="${c}" style="background:${c}" aria-pressed="${p.accent === c}" aria-label="Accent ${c}"></button>`).join('')}
+        <label class="swatch custom" title="Any color" aria-pressed="${!!p.accent && !ACCENTS.includes(p.accent)}"><input type="color" id="ap-accent" value="${esc(p.accent || '#3b82f6')}" aria-label="Custom accent"></label></div></div>
+      <div class="modal-foot"><button class="btn primary" data-close>Done</button></div></div>`;
+  };
+  draw();
+  el.addEventListener('change', (e) => {
+    if (e.target.id === 'ap-system') { p.theme = e.target.checked ? 'system' : (resolveThemeId(p) || 'dark'); save(); }
+  });
+  el.addEventListener('input', (e) => { if (e.target.id === 'ap-accent') { p.accent = e.target.value; const { mode, ...rest } = p; try { localStorage.setItem('nimbus.appearance', JSON.stringify(rest)); } catch {} applyTheme(); } });
+  el.addEventListener('click', (e) => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.close !== undefined) return closeModal();
+    if (t.dataset.themePick) p.theme = t.dataset.themePick;
+    else if (t.dataset.darkPick) p.darkTheme = t.dataset.darkPick;
+    else if (t.dataset.lightPick) p.lightTheme = t.dataset.lightPick;
+    else if (t.dataset.accent !== undefined) p.accent = t.dataset.accent || null;
+    else return;
+    save();
+  });
+  // Turning "match my device" off keeps whichever theme is showing right now.
+  function resolveThemeId(pr) {
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    return dark ? (pr.darkTheme || 'dark') : (pr.lightTheme || 'light');
+  }
+}
+
+// ---------- the Claude account the bots use ----------
+// Either the server's own Claude Code login, or a token from `claude setup-token` pasted here (stored
+// encrypted; it takes priority). Handy for switching accounts without a terminal on the server.
+// ChatGPT (Codex CLI) and Google (Gemini CLI) plans: sign in from here, the CLI keeps the login (signin.js on the server).
+const PROVIDER_NAMES = { openai: 'ChatGPT plan (OpenAI)', gemini: 'Google plan (Gemini)' };
+export function providerModal(id) {
+  const el = modal(`<div class="modal-head"><h2>${PROVIDER_NAMES[id] || 'Provider'}</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><div class="prov-body"><p class="muted">Loading…</p></div>`);
+  const box = el.querySelector('.prov-body');
+  const api2 = (suffix = '', opts?) => api(`/api/providers/${id}/signin${suffix}`, opts);
+  const note = id === 'openai'
+    ? 'Uses your ChatGPT plan through the Codex CLI. Bots set to OpenAI run in their own folder.'
+    : 'Uses your Google plan through the Gemini CLI. Bots set to Gemini run in their own folder.';
+  let timer = null, last = '';
+  // Gemini: one screen with every step. Step 2's box is live once the CLI asks for the code.
+  const geminiSteps = (s, ready) => `<ol class="steps-list">
+      <li><a class="btn primary" href="${esc(s.url || '#')}" target="_blank" rel="noopener"${s.url ? '' : ' aria-disabled="true"'}>Open Google sign-in ↗</a><br><span class="muted small">Opens in a new tab. Choose your Google account and allow access.</span></li>
+      <li>Google then shows an <strong>authorization code</strong>. Copy it and paste it here:
+        <div class="row" style="margin-top:6px"><input id="pv-code" autocomplete="off" placeholder="${ready ? 'Paste the authorization code' : 'Getting ready…'}" aria-label="Authorization code"${ready ? '' : ' disabled'}><button class="btn primary" data-act="send"${ready ? '' : ' disabled'}>Finish sign-in</button></div></li>
+      <li class="muted">That's it: this window shows ✅ when you're signed in.</li></ol>`;
+  function draw(s) {
+    // Only redraw when something changed, so a polled refresh never wipes a code being pasted.
+    const sig = JSON.stringify([s.signedIn, s.status, s.url, s.code, s.message]);
+    if (sig === last) return; last = sig;
+    if (s.signedIn && s.status !== 'starting' && s.status !== 'checking' && s.status !== 'waiting' && s.status !== 'code') {
+      box.innerHTML = `<p>✅ Signed in. Bots set to this provider can run.</p><p class="muted small">${note}</p><div class="row"><button class="btn ghost" data-act="again">Sign in again</button></div>`;
+      return;
+    }
+    let body = '';
+    if (s.status === 'waiting' && s.url) {
+      body = id === 'openai'
+        ? `<ol class="steps-list"><li>Open <a href="${esc(s.url)}" target="_blank" rel="noopener">the sign-in page</a> and sign in with your ChatGPT account.</li><li>Enter this code: <code class="prov-code">${esc(s.code || '…')}</code></li></ol><p class="muted small">Waiting for you to finish on that page…</p>`
+        : geminiSteps(s, false);
+    } else if (s.status === 'code') {
+      body = geminiSteps(s, true);
+    } else if (s.status === 'checking') {
+      body = '<p class="muted">Checking the code with Google…</p>';
+    } else if (s.status === 'starting') {
+      body = '<p class="muted">Starting the sign-in…</p>';
+    } else {
+      body = `${s.status === 'failed' ? `<p class="warn">Sign-in didn’t finish: ${esc(s.message)}</p><p class="muted small">Click Sign in to get a fresh link and code; each code works once.</p>` : '<p>Not signed in yet.</p>'}<div class="row"><button class="btn primary" data-act="start">Sign in</button></div>`;
+    }
+    box.innerHTML = body + `<p class="muted small">${note}</p>${s.status === 'idle' || s.status === 'done' || s.status === 'failed' ? '' : '<div class="row"><button class="btn ghost" data-act="cancel">Cancel</button></div>'}`;
+  }
+  async function load(call) {
+    try { draw(await call()); } catch (e) { box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+  }
+  const act = { start: () => api2('', { method: 'POST' }), again: () => api2('', { method: 'POST' }),
+    cancel: () => api2('', { method: 'DELETE' }),
+    send: () => { last = ''; return api2('/code', { method: 'POST', body: { code: el.querySelector('#pv-code')?.value || '' } }); } };
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'pv-code') load(act.send); });
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (b && act[b.dataset.act]) load(act[b.dataset.act]);
+  });
+  load(() => api2());
+  // Watch while the window is open: the login finishes in the other tab.
+  timer = setInterval(() => { if (!el.isConnected) return clearInterval(timer); load(() => api2()); }, 2500);
+}
+
+// Settings → Accounts → Local model host: an Anthropic-compatible server (e.g. PolyStrata) that runs bots instead of Claude.
+// The server finds hosts on this PC and the local network (localhost.js) and uses one only while it is up.
+function localModelModal({ setup = false } = {}) {
+  const el = modal(`<div class="modal-head"><h2>Local model host</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <p class="lm-status">Loading…</p>
+    <div class="lm-monitor"></div>
+    <details class="lm-connect"><summary>Connect a host</summary>
+      <p class="muted small">Run AI models on your own computer (for example with PolyStrata) and Nimbus bots set to <b>Local model host</b> use it.
+        Bots set to Claude are never moved. <a href="#help/local-models" data-help="local-models">Read the guide</a></p>
+      <details class="lm-apps"><summary>Using Ollama, LM Studio, llama.cpp or vLLM?</summary>
+        <dl>
+          <dt>Ollama <span class="muted">0.14 or newer · port 11434</span></dt><dd>Set <code>OLLAMA_HOST=0.0.0.0</code> and <code>OLLAMA_CONTEXT_LENGTH=32768</code>, restart Ollama, then <code>ollama pull qwen3-coder</code>.</dd>
+          <dt>LM Studio <span class="muted">0.4.1 or newer · port 1234</span></dt><dd>Developer tab → start the server and turn on <b>Serve on Local Network</b>. Load a model with a context of 32768 or more.</dd>
+          <dt>llama.cpp <span class="muted">2026 builds · port 8080</span></dt><dd><code>llama-server -m model.gguf --host 0.0.0.0 -c 32768 --jinja</code></dd>
+          <dt>vLLM <span class="muted">port 8000</span></dt><dd><code>vllm serve &lt;model&gt; --host 0.0.0.0 --max-model-len 32768</code></dd>
+          <dt>PolyStrata, LiteLLM <span class="muted">port 8080 / 4000</span></dt><dd>Make it listen on the network, and paste its API key below if it has one.</dd>
+        </dl>
+      </details>
+      <ol class="lm-steps">
+        <li><b>Pick the host</b>
+          <div class="lm-hosts"></div>
+          <div class="row" style="gap:8px;align-items:center;margin-top:6px"><input id="cl-local" placeholder="Or type its address, e.g. http://10.0.0.50:8080" style="flex:1"><button class="btn" data-scan>Scan again</button></div></li>
+        <li><b>API key</b> <span class="muted small lm-keyhint">only if the host asks for one</span>
+          <input id="lm-key" type="password" autocomplete="off" placeholder="Paste the key from the host’s settings"></li>
+        <li><b>Test it</b>
+          <div class="row" style="gap:8px;margin-top:4px"><button class="btn" data-test>Test connection</button><button class="btn primary" data-save disabled>Save and use</button></div>
+          <ul class="lm-check"></ul></li>
+      </ol>
+    </details>
+    <label class="check"><input type="checkbox" id="lm-auto"> If the saved host is down, use another working host found on the network</label>
+    <p class="muted small">Local bots run on the host only while it answers. When it’s down they use your Claude account.</p>
+    <div class="modal-foot"><button class="btn left" data-clear>Disconnect</button><button class="btn" data-close>Close</button></div>`);
+  const stopMon = mountMonitor($('.lm-monitor', el), { api, esc });
+  new MutationObserver((_, o) => { if (!el.isConnected) { stopMon(); o.disconnect(); } }).observe(document.body, { childList: true, subtree: true });
+  const input = $('#cl-local', el), keyIn = $('#lm-key', el), auto = $('#lm-auto', el), st = $('.lm-status', el), list = $('.lm-hosts', el);
+  const box = $('.lm-connect', el), checks = $('.lm-check', el), saveBtn = $('[data-save]', el);
+  let polling = null, last = null, tested = '';
+  const fmtHost = (h) => `<b>${esc(h.kind || 'Model host')}</b> <code>${esc(h.url.replace(/^https?:\/\//, ''))}</code>
+    <span class="muted">${h.model ? esc(h.model) : h.models?.[0] ? esc(h.models[0]) : ''}${h.context ? ` · ${Math.round(h.context / 1024)}K context` : ''}</span>
+    ${h.tooOld || h.noAnthropic ? '<span class="lm-badge key">needs an update</span>' : h.needsKey ? '<span class="lm-badge key">needs a key</span>' : h.up ? '<span class="lm-badge ok">ready</span>' : ''}`;
+  function draw(s) {
+    last = s;
+    st.innerHTML = s.active ? `✅ Connected: ${s.configuredHost ? esc(s.configuredHost.kind) + ' at ' : ''}<code>${esc(s.active)}</code>${s.active !== s.configured ? ' (found on the network)' : ''}`
+      : s.configured && s.keyRejected ? `🔑 <code>${esc(s.configured)}</code> is on but ${s.hasKey ? 'turned down the API key' : 'wants an API key'}. Paste it below and test.`
+      : s.configured && s.configuredUp === false ? `⚠ <code>${esc(s.configured)}</code> isn’t answering. Local bots use Claude until it’s back.`
+      : 'Not connected. Follow the steps below to use a model running on your own computer.';
+    $('.lm-monitor', el).hidden = !s.active;
+    if (!s.active && !s.configured || setup && !box.dataset.initialized) (box as HTMLDetailsElement).open = true;
+    box.dataset.initialized = '1';
+    if (!(input as HTMLInputElement).value && document.activeElement !== input) (input as HTMLInputElement).value = s.configured || '';
+    (keyIn as HTMLInputElement).placeholder = s.hasKey ? 'Saved · paste to replace' : 'Paste the key from the host’s settings';
+    (auto as HTMLInputElement).checked = s.auto;
+    list.innerHTML = s.scanning ? '<p class="muted small">Looking on this computer and your network… (about 20 seconds)</p>'
+      : !s.hosts.length ? `<p class="muted small">${s.scannedAt ? 'Nothing found on the usual ports (8080, 4000, 8000, 11434, 1234). Type the address below.' : 'Not scanned yet.'}</p>`
+      : s.hosts.map((h) => `<label class="lm-host"><input type="radio" name="lm-host" value="${esc(h.url)}" ${trimUrl((input as HTMLInputElement).value) === h.url ? 'checked' : ''}><span>${fmtHost(h)}</span></label>`).join('');
+    const sel = s.hosts.find((h) => h.url === trimUrl((input as HTMLInputElement).value));
+    if (sel?.needsKey) $('.lm-keyhint', el).textContent = 'this host needs one';
+    clearTimeout(polling);
+    if (s.scanning) polling = setTimeout(load, 2000);
+  }
+  const trimUrl = (u) => { u = String(u || '').trim().replace(/\/+$/, ''); return u && !/^https?:\/\//i.test(u) ? 'http://' + u : u; };
+  const load = () => api('/api/local-models').then(draw).catch((e) => { st.textContent = e.message; });
+  async function save(body, msg) {
+    try { await api('/api/settings', { method: 'PUT', body }); draw(await api('/api/local-models/check', { method: 'POST' })); if (msg) toast(msg); }
+    catch (err) { toast(err.message); }
+  }
+  async function doScan() {
+    list.innerHTML = '<p class="muted small">Looking on this computer and your network… (about 20 seconds)</p>';
+    try { draw(await api('/api/local-models/scan', { method: 'POST' })); } catch (err) { toast(err.message); }
+  }
+  async function test() {
+    const url = trimUrl((input as HTMLInputElement).value);
+    if (!url) { input.focus(); return toast('Pick a host or type its address'); }
+    (saveBtn as HTMLButtonElement).disabled = true; tested = '';
+    checks.innerHTML = '<li class="run">Testing… (sending a short message can take a minute while the model loads)</li>';
+    try {
+      const r = await api('/api/local-models/test', { method: 'POST', body: { url, key: (keyIn as HTMLInputElement).value.trim() } });
+      checks.innerHTML = r.steps.map((x) => `<li class="${!x.ok ? 'bad' : x.warn ? 'warn' : 'ok'}">${esc(x.text)}${x.fix && (!x.ok || x.warn) ? `<span>${esc(x.fix)}</span>` : ''}</li>`).join('');
+      if (r.ok) { tested = r.url; (saveBtn as HTMLButtonElement).disabled = false; saveBtn.focus(); }
+    } catch (err) { checks.innerHTML = `<li class="bad">${esc(err.message)}</li>`; }
+  }
+  el.addEventListener('change', (e) => {
+    if (e.target.name === 'lm-host') { (input as HTMLInputElement).value = e.target.value; checks.innerHTML = ''; (saveBtn as HTMLButtonElement).disabled = true; if (last) draw(last); keyIn.focus(); }
+  });
+  input.addEventListener('input', () => { checks.innerHTML = ''; (saveBtn as HTMLButtonElement).disabled = true; el.querySelectorAll('[name=lm-host]').forEach((r) => { r.checked = r.value === trimUrl((input as HTMLInputElement).value); }); });
+  keyIn.addEventListener('input', () => { checks.innerHTML = ''; (saveBtn as HTMLButtonElement).disabled = true; });
+  for (const f of [input, keyIn]) f.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); test(); } });
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) { clearTimeout(polling); stopMon(); return closeModal(); }
+    if (e.target.closest('[data-scan]')) return doScan();
+    if (e.target.closest('[data-test]')) return test();
+    if (e.target.closest('[data-clear]')) return save({ local_model_url: '', local_model_key: '' }, 'Disconnected: Local bots use Claude');
+    if (e.target.closest('[data-save]') && tested) {
+      const body: {local_model_url:string;local_model_key?:string} = { local_model_url: tested };
+      if ((keyIn as HTMLInputElement).value.trim()) body.local_model_key = (keyIn as HTMLInputElement).value.trim();
+      await save(body, 'Connected. Set a bot’s Provider to Local model host to use it.');
+      (keyIn as HTMLInputElement).value = ''; checks.innerHTML = ''; (saveBtn as HTMLButtonElement).disabled = true; (box as HTMLDetailsElement).open = false;
+    }
+  });
+  auto.addEventListener('change', () => save({ local_model_auto: (auto as HTMLInputElement).checked ? '1' : '0' }, (auto as HTMLInputElement).checked ? 'Auto-pick on' : 'Auto-pick off'));
+  load().then(() => api('/api/local-models').then((s) => { if (!s.scannedAt && !s.scanning) doScan(); }));
+}
+
+function claudeModal() {
+  const c = S.data.claude || { mode: 'none' };
+  const status = c.mode === 'token' ? `✅ Connected with a Claude token${c.at ? ` since ${new Date(c.at * 1000).toLocaleDateString()}` : ''}. All bots use this account.`
+    : c.mode === 'login' ? '✅ Using the server’s own Claude Code login. Paste a token below to use a different account instead.'
+    : '⚠ No Claude account yet. Bots can’t run until you connect one.';
+  const el = modal(`<div class="modal-head"><h2>Claude account</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <p>${status}</p>
+    <ol class="steps-list">
+      <li>On any computer with Claude Code, open a terminal and run <code>claude setup-token</code>. No Claude Code? <code>npm install -g @anthropic-ai/claude-code</code></li>
+      <li>Sign in with your Claude account (Pro or Max) in the browser window that opens.</li>
+      <li>Copy the line that starts with <code>sk-ant-oat</code> and paste it here.</li>
+    </ol>
+    <label class="field">${c.mode === 'token' ? 'Replace token' : 'Token'}<input id="cl-token" type="password" autocomplete="off" placeholder="sk-ant-oat01-…"></label>
+    <p class="muted small">Stored encrypted on your Nimbus server and never shown again. The token lasts about a year.</p>
+    <div class="modal-foot">${c.mode === 'token' ? '<button class="btn danger left" data-disconnect>Remove token</button>' : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" data-save>${c.mode === 'token' ? 'Replace' : 'Connect'}</button></div>`);
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    try {
+      if (e.target.closest('[data-disconnect]')) {
+        if (!await askConfirm('Remove the Claude token? Bots fall back to the server’s own Claude login, if it has one.', { ok: 'Remove' })) return;
+        await api('/api/claude-account', { method: 'DELETE' }); closeModal(); await refreshState(); renderMain(); return toast('Token removed');
+      }
+      if (e.target.closest('[data-save]')) {
+        await api('/api/claude-account', { method: 'PUT', body: { token: ($('#cl-token', el) as HTMLInputElement).value } });
+        closeModal(); await refreshState(); renderMain(); buzz(10); toast('Claude account connected');
+      }
+    } catch (err) { toast(err.message); }
+  });
+}
+
+// ---------- activity log ----------
+// Everything bots did lately: each run (who asked, how long, outcome) and each approval decision.
+async function activityLogModal() {
+  const el = modal(`<div class="modal-head"><h2>Activity log</h2>
+      <div class="seg"><button data-days="1" aria-pressed="false">Today</button><button data-days="7" aria-pressed="true">7 days</button><button data-days="30" aria-pressed="false">30 days</button></div>
+      <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><div id="log-body" class="muted">Loading…</div>`, { wide: true });
+  const load = async (days) => {
+    const { runs, approvals } = await api('/api/activity?days=' + days);
+    const byRun = {};
+    for (const a of approvals) (byRun[a.run_id] ||= []).push(a);
+    const src = (r) => r.parent_run ? 'from another bot' : r.thread.startsWith('room:') ? 'group chat' : /^\(Scheduled/.test(r.prompt) ? 'routine' : 'you';
+    const icon = { done: '✓', error: '✗', stopped: '■', interrupted: '⚠', running: '…', queued: '…', merged: '↪' };
+    $('#log-body', el).innerHTML = runs.length ? `<div class="log">${runs.map((r) => {
+      const b = bot(r.bot_id), secs = r.ended_at && r.started_at ? r.ended_at - r.started_at : null;
+      return `<div class="log-row ${r.status}"><span class="li">${icon[r.status] || '·'}</span>${avatar(b, 22)}
+        <div class="lt"><div><b>${esc(b?.name || 'Deleted bot')}</b> <span class="muted">${esc(src(r))} · ${stamp(r.started_at)}${secs != null ? ` · ${secs >= 60 ? Math.round(secs / 60) + ' min' : secs + 's'}` : ''} · ${esc(r.status)}</span></div>
+        <div class="lp">${esc(r.prompt.replace(/^\(Scheduled[^)]*\)\s*/, ''))}</div>
+        ${(byRun[r.id] || []).map((a) => `<div class="la ${a.status}">${ICON.lock} ${esc(describeTool(a.tool, (() => { try { return JSON.parse(a.input); } catch { return {}; } })()))} — <b>${esc(a.status)}</b>${a.note ? ` · “${esc(a.note)}”` : ''}</div>`).join('')}</div>
+        <button class="btn small" data-open="${esc(r.thread)}">Open</button></div>`; }).join('')}</div>` : '<p class="muted">Nothing in this period.</p>';
+  };
+  load(7).catch((e) => { $('#log-body', el).textContent = e.message; });
+  el.addEventListener('click', (e) => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.close !== undefined) return closeModal();
+    if (t.dataset.days) { el.querySelectorAll('[data-days]').forEach((x) => x.setAttribute('aria-pressed', x === t)); load(Number(t.dataset.days)); }
+    if (t.dataset.open) { closeModal(); openThread(t.dataset.open); }
+  });
+}
+
+// ---------- server settings ----------
+async function serverModal(part = 'computers') {
+  let v;
+  try { v = await api('/api/settings'); } catch (err) { return toast(err.message); }
+  if (part === 'security') api('/api/sandbox').then((sb) => { const h = document.getElementById('s-sandbox-status'); if (h) h.textContent = sb.works ? `✅ bwrap works (${sb.bwrap}). Bots set to the sandbox now: ${sb.bots.length ? sb.bots.map((i) => '#' + i).join(', ') : 'none'}.` : `⚠ bwrap doesn’t work here (${sb.bwrap}). Bots set to the sandbox won’t run.`; }).catch(() => {});
+  const secret = (k) => `type="password" autocomplete="off" placeholder="${v[k] ? 'Saved · paste to replace' : ''}"`;
+  // One pane per part (see SET_NAV). Each field saves as soon as it changes: no Save button.
+  const PANE_COMPUTERS = `
+    <h3>Bot computers</h3>
+    <p class="muted">The VM that runs each bot’s own desktop. See deploy/computer/README.md to set it up.</p>
+    <label class="field">Agent URL<input id="s-agent_url" value="${esc(v.agent_url)}" placeholder="http://192.0.2.60:8788"></label>
+    <label class="field">Agent token<input id="s-agent_token" ${secret('agent_token')}></label>
+    <label class="field">Callback URL<input id="s-callback_url" value="${esc(v.callback_url)}" placeholder="http://192.0.2.160:8787"><span class="hint">How the VM reaches this Nimbus for approvals.</span></label>
+    <div class="update-box"><button class="btn small" data-test>Test computer VM</button></div>
+    <div class="update-box"><button class="btn small" data-update>Update computers</button><span class="muted" id="upd-status">Rebuilds them with the latest Claude Code and Chromium. Files, browsers and sign-ins are kept; computers restart.</span></div>
+`;
+  const PANE_CHATS = `
+    <label class="field">Threads at once per bot<select id="s-thread_limit">${['1', '2', '3'].map((n) => `<option value="${n}" ${String(v.thread_limit || '2') === n ? 'selected' : ''}>${n}${n === '1' ? ' (threads take turns)' : n === '2' ? ' (default)' : ''}</option>`).join('')}</select><span class="hint">Only your own messages use the extra slots. Routines and requests from other bots always take turns.</span></label>
+    <label class="field">Usage guard (% of the 5-hour limit left)<input id="s-usage_guard_pct" type="number" min="0" max="90" value="${esc(v.usage_guard_pct || '15')}"><span class="hint">Below this much left, a bot’s threads take turns again to save your plan.</span></label>
+    <label class="field">Auto-compact at (% of context)<input id="s-auto_compact_pct" type="number" min="0" max="95" value="${esc(v.auto_compact_pct || '20')}"><span class="hint">When a chat’s context passes this, Nimbus compacts it between messages. 0 turns it off. You can also type <code>/compact</code> in any chat.</span></label>
+`;
+  const PANE_MEMORY = `
+    <label class="field">Short-term memory size (lines)<input id="s-memory_cap" type="number" min="5" max="200" value="${esc(v.memory_cap || '40')}"><span class="hint">Each bot’s MEMORY.md is loaded on every run, so keep it short. When it grows past this, its oldest unpinned lines move to LONG_MEMORY.md, which bots search when they need something. Lines ending in <code>[pin]</code> never move.</span></label>
+    <label class="field">Keep new lines short-term for (days)<input id="s-memory_min_days" type="number" min="0" max="365" value="${esc(v.memory_min_days || '') || '7'}"><span class="hint">A line has to be at least this old before it can move to long-term memory, so recent lessons get used first. 0 means no wait.</span></label>
+`;
+  const PANE_SECURITY = `
+    <label class="field">Trusted proxies<input id="s-trusted_proxies" value="${esc(v.trusted_proxies || '')}" placeholder="192.0.2.40"><span class="hint">Reverse proxies in front of Nimbus (e.g. Nginx Proxy Manager). Their requests are counted by the real device’s address, so wrong passwords from one device don’t lock out everyone.</span></label>
+    <label class="field">Trusted bots<input id="s-trusted_bots" value="${esc(v.trusted_bots || '')}" placeholder="3"><span class="hint">Bot numbers allowed to read Nimbus’s private data and change its code (e.g. a manager bot). Other bots can’t touch data/, .env or Nimbus’s files; their own folder, uploads and data/shared stay open.</span></label>
+    <label class="field">Bot sandbox<input id="s-sandbox" value="${esc(v.sandbox || '')}" placeholder="off"><span class="hint"><code>off</code>, <code>all</code>, bot numbers like <code>5,9</code>, or <code>all,-3</code> for every bot except #3. Sandboxed bots only see their own folder and Nimbus’s tools; the rest of the home folder (keys, ~/.ssh, other bots) is hidden. Needs bubblewrap: <code>apt install bubblewrap</code>, or without root unpack Debian’s package into <code>~/opt/bubblewrap</code>. A bot set to the sandbox never runs without it. Bots on bot computers aren’t affected. Each bot’s settings also has a <b>Run in the sandbox</b> switch.</span><span class="hint" id="s-sandbox-status">Checking bwrap…</span></label>
+`;
+  const PANES = { computers: { title: 'Bot computers', html: PANE_COMPUTERS }, chats: { title: 'Chats and limits', html: PANE_CHATS }, memory: { title: 'Memory and compaction', html: PANE_MEMORY }, security: { title: 'Trusted bots and sandbox', html: PANE_SECURITY } };
+  const pane = PANES[part] || PANES.computers;
+  pane.html = pane.html.replace(/<h3>[^<]*<\/h3>/, ''); // the pane title above already says this
+  const el = modal(`<h3 class="pane-title">${pane.title} <span class="set-status" id="set-status" aria-live="polite"></span></h3>${pane.html}`);
+  const windowsDownload = el.querySelector('a[href="/NimbusSetup.exe"]');
+  if (windowsDownload) api('/api/desktop/version').then(({ version }) => {
+    if (/^\d+\.\d+\.\d+$/.test(version)) {
+      $('#pc-version', el).textContent = 'Version ' + version + ' · Windows x64';
+      windowsDownload.download = 'NimbusSetup-' + version + '.exe';
+      windowsDownload.href = '/NimbusSetup.exe?v=' + version;
+    }
+  }).catch(() => {});
+  const status = (t) => { const s = $('#set-status', el); if (s) s.textContent = t; };
+  const saveField = async (i) => {
+    const key = i.id.slice(2);
+    if (i.type === 'password' && !i.value) return; // an empty secret keeps the saved one
+    status('Saving…');
+    try { await api('/api/settings', { method: 'PUT', body: { [key]: i.value } }); status('✓ Saved'); }
+    catch (err) { status('✗ ' + err.message); }
+  };
+  let typing = null;
+  el.addEventListener('change', (e) => { if (e.target.id?.startsWith('s-')) saveField(e.target); });
+  el.addEventListener('input', (e) => {
+    const i = e.target; if (!i.id?.startsWith('s-') || i.type === 'password') return;
+    clearTimeout(typing); status('…'); typing = setTimeout(() => saveField(i), 700);
+  });
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    try {
+      if (e.target.closest('[data-update]')) {
+        if (!await askConfirm('Update all bot computers now? Each one restarts, so any task running on a computer is interrupted. It takes a few minutes.', { ok: 'Update now', danger: false })) return;
+        await api('/api/computers/update', { method: 'POST' });
+        const st = $('#upd-status', el), btn = e.target.closest('[data-update]');
+        btn.disabled = true;
+        const poll = async () => {
+          const u = await api('/api/computers/update').catch(() => null);
+          if (!document.body.contains(st)) return;
+          if (u?.running) { st.textContent = 'Updating… ' + (u.log.trim().split('\n').pop() || ''); return setTimeout(poll, 4000); }
+          btn.disabled = false;
+          st.textContent = u?.ok ? '✓ Computers updated.' : '✗ Update failed: ' + (u?.log.trim().split('\n').pop() || 'unknown error');
+        };
+        st.textContent = 'Updating…'; return poll();
+      }
+      if (e.target.closest('[data-test]')) {
+        const h = await api('/api/settings/test-agent', { method: 'POST' });
+        return toast(h.ok ? 'Computer VM is reachable' : 'Computer VM answered, but isn’t healthy');
+      }
+    } catch (err) { toast(err.message); }
+  });
+}
+
+// ---------- bot computers ----------
+async function computerModal(b) {
+  if (!window.isSecureContext && !S.httpsPort) S.httpsPort = (await api('/api/https-port').catch(() => ({}))).port;
+  const el = modal(`<div class="modal-head"><h2>${esc(b.name)}’s computer</h2>
+      <div class="seg cm-tabs"><button data-tab="screen" aria-pressed="true">Screen</button><button data-tab="files" aria-pressed="false">Files</button></div>
+      <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <div id="cm-body"><div class="muted">Checking…</div></div>`, { wide: true, cls: 'computer' });
+  let tab = 'screen', dir = 'Downloads', info = null;
+  const drawScreen = (c) => {
+    $('#cm-body', el).innerHTML = !c.exists
+      ? `<p>${esc(b.name)} doesn’t have a computer yet. It gets one automatically on its next task, or you can start it now to sign it into websites first.</p>
+         <div class="modal-foot"><button class="btn primary" data-start>Start computer</button></div>`
+      : !c.running
+      ? `<p>😴 ${esc(b.name)}’s computer is asleep to save memory. It wakes up by itself on the next task, with its files, browser and sign-ins as they were.</p>
+         <div class="modal-foot"><button class="btn primary" data-start>Wake it now</button></div>`
+      : !window.isSecureContext
+      ? `<p>The desktop needs a secure (HTTPS) connection, and this page is plain HTTP.</p>
+         <p class="muted">Open Nimbus over HTTPS instead. The first time, your browser warns that the certificate isn’t trusted: choose <b>Advanced → Proceed</b>. It’s Nimbus’s own certificate on your network.</p>
+         <div class="modal-foot"><a class="btn primary" href="https://${location.hostname}:${S.httpsPort || 8443}/#bot:${b.id}">Open Nimbus over HTTPS</a></div>`
+      : `<div class="screen"><iframe src="/computer/${b.id}/" title="${esc(b.name)}’s screen" allow="clipboard-read; clipboard-write"></iframe></div>
+         <div class="cm-info">
+           <span class="muted">Shown through Nimbus, so no sign-in needed. Direct link: ${esc(c.url)} (user <code>${esc(c.user)}</code>, password <button class="link" data-reveal="${esc(c.password)}">show</button>)</span>
+           <span class="grow"></span>
+           <a class="btn small" href="/computer/${b.id}/" target="_blank" rel="noopener">Open in new tab</a>
+           <button class="btn small danger" data-delete>Delete computer</button>
+         </div>
+         <p class="muted">You can use this screen yourself, for example to sign ${esc(b.name)} into a website. Anything the bot opens in its browser shows up here.</p>`;
+  };
+  // Files: the bot's home folder on its computer. Downloads first, since that's where browser downloads land.
+  const drawFiles = async () => {
+    const body = $('#cm-body', el);
+    if (!info?.exists) { body.innerHTML = `<p class="muted">${esc(b.name)} doesn’t have a computer yet.</p>`; return; }
+    body.innerHTML = '<div class="muted">Loading files…</div>';
+    let r;
+    try { r = await api(`/api/bots/${b.id}/files?dir=${encodeURIComponent(dir)}`); } catch (err) { body.innerHTML = `<p class="muted">${esc(err.message)}</p>`; return; }
+    const parts = r.dir ? r.dir.split('/') : [];
+    const crumbs = [`<button class="link" data-dir="">Home</button>`, ...parts.map((p, i) => `<button class="link" data-dir="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</button>`)].join(' / ');
+    const hidden = new Set(['browser-profile', 'ssl', 'Templates', 'Public']);
+    const nimbusFiles = new Set(['CLAUDE.md', 'MEMORY.md', 'ask-bot.mjs']); // Nimbus's own files in ~/work
+    const items = r.items.filter((it) => (r.dir ? !(r.dir === 'work' && nimbusFiles.has(it.name)) : !hidden.has(it.name)));
+    body.innerHTML = `<div class="files-bar"><span>${crumbs}</span><span class="grow"></span>
+        ${['Downloads', 'work', 'Desktop'].map((d) => `<button class="btn small ${r.dir === d ? 'primary' : ''}" data-dir="${d}">${d === 'work' ? 'Bot’s work' : d}</button>`).join('')}
+        <button class="icon-btn" data-dir="${esc(r.dir)}" title="Refresh" aria-label="Refresh">↻</button></div>
+      ${r.error ? `<p class="muted">${esc(r.error === 'Folder not found' ? 'This folder is empty or doesn’t exist yet.' : r.error)}</p>` : ''}
+      <div class="file-list">${items.length ? items.map((it) => {
+        const rel = (r.dir ? r.dir + '/' : '') + it.name;
+        return it.dir
+          ? `<button class="file-row" data-dir="${esc(rel)}"><span class="fi">📁</span><span class="fn">${esc(it.name)}</span><span class="fm">${timeAgo(it.mtime)}</span></button>`
+          : `<a class="file-row" href="/api/bots/${b.id}/file?path=${encodeURIComponent(rel)}" download><span class="fi">📄</span><span class="fn">${esc(it.name)}</span><span class="fm">${fmtSize(it.size)} · ${timeAgo(it.mtime)}</span><span class="fd">⬇</span></a>`;
+      }).join('') : (r.error ? '' : '<p class="muted">Nothing here yet. When the bot downloads or saves files here, you can download them.</p>')}</div>`;
+  };
+  const draw = () => (tab === 'screen' ? drawScreen(info) : drawFiles());
+  const load = async (method = 'GET') => {
+    try { info = await api(`/api/bots/${b.id}/computer`, { method }); draw(); }
+    catch (err) { $('#cm-body', el).innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
+  };
+  load();
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    const tb = e.target.closest('[data-tab]');
+    if (tb) { tab = tb.dataset.tab; el.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-pressed', x === tb)); return info ? draw() : load(); }
+    const dv = e.target.closest('[data-dir]');
+    if (dv) { dir = dv.dataset.dir; return drawFiles(); }
+    const rv = e.target.closest('[data-reveal]');
+    if (rv) { rv.outerHTML = `<code class="secret-inline">${esc(rv.dataset.reveal)}</code>`; return; }
+    if (e.target.closest('[data-start]')) { $('#cm-body', el).innerHTML = '<div class="muted">Starting… this can take up to a minute.</div>'; return load('POST'); }
+    if (e.target.closest('[data-delete]')) {
+      if (!await askConfirm(`Delete ${b.name}’s computer? Its files, browser and sign-ins are erased. The bot stays, and works on this PC until you turn “Own computer” back on.`)) return;
+      try { await api(`/api/bots/${b.id}/computer`, { method: 'DELETE' }); closeModal(); await refreshState(); renderMain(); toast('Computer deleted'); }
+      catch (err) { toast(err.message); }
+    }
+  });
+}
+
+// ---------- two-factor ----------
+function loadQrLib() {
+  if (window.QRCode) return Promise.resolve();
+  return new Promise((ok, fail) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
+    sc.onload = ok; sc.onerror = fail; document.head.append(sc);
+  });
+}
+async function mfaModal() {
+  const st = await api('/api/mfa');
+  const head = `<div class="modal-head"><h2>Two-factor authentication</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>`;
+  if (!st.available) {
+    const el = modal(`${head}<p>Two-factor isn’t available for this account.</p>
+      <p class="muted">Authenticator codes here are for email + password accounts.</p><div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
+    return el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeModal(); });
+  }
+  if (st.enabled) {
+    const el = modal(`${head}<p><span class="on-pill">On</span> Signing in with your password also asks for a code from your authenticator app.</p>
+      <p class="muted">${st.recoveryLeft} of 8 recovery codes left.</p>
+      <details class="adv"><summary>Turn off two-factor</summary>
+        <label class="field">Password<input type="password" id="mf-pw" autocomplete="current-password"></label>
+        <label class="field">Current code (or a recovery code)<input id="mf-code" inputmode="numeric" autocomplete="one-time-code"></label>
+        <div class="modal-foot"><button class="btn danger" id="mf-off">Turn off</button></div>
+      </details>
+      <div class="modal-foot"><button class="btn primary" data-close>Done</button></div>`);
+    return el.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-close]')) return closeModal();
+      if (e.target.id === 'mf-off') {
+        try { await api('/api/mfa/disable', { method: 'POST', body: { password: ($('#mf-pw', el) as HTMLInputElement).value, code: ($('#mf-code', el) as HTMLInputElement).value } }); closeModal(); toast('Two-factor is off'); }
+        catch (err) { toast(err.message); }
+      }
+    });
+  }
+  const setup = await api('/api/mfa/setup', { method: 'POST' });
+  const el = modal(`${head}
+    <p>1. Scan this with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy…).</p>
+    <div class="qr-wrap"><div id="mf-qr"></div></div>
+    <details class="adv"><summary>Can’t scan? Enter this key instead</summary><code class="secret">${esc(setup.secret.match(/.{1,4}/g).join(' '))}</code></details>
+    <label class="field">2. Enter the 6-digit code the app shows<input id="mf-code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456"></label>
+    <div class="modal-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="mf-on">Turn on</button></div>`);
+  loadQrLib().then(() => new window.QRCode($('#mf-qr', el), { text: setup.uri, width: 184, height: 184, colorDark: '#000000', colorLight: '#ffffff' }))
+    .catch(() => { $('#mf-qr', el).innerHTML = '<p class="muted">Couldn’t load the QR code. Use the key below instead.</p>'; el.querySelector('.adv').open = true; });
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) return closeModal();
+    if (e.target.id !== 'mf-on') return;
+    try {
+      const { recovery } = await api('/api/mfa/enable', { method: 'POST', body: { code: ($('#mf-code', el) as HTMLInputElement).value } });
+      const done = modal(`<div class="modal-head"><h2>Two-factor is on</h2></div>
+        <p>Save these recovery codes somewhere safe, like a password manager. Each one works once if you lose your phone. You won’t see them again.</p>
+        <pre class="codes">${recovery.map(esc).join('\n')}</pre>
+        <div class="modal-foot"><button class="btn" id="mf-copy">Copy</button><button class="btn primary" data-close>I saved them</button></div>`, { sticky: true });
+      done.addEventListener('click', (ev) => {
+        if (ev.target.id === 'mf-copy') clip(recovery.join('\n')).then((ok) => toast(ok ? 'Copied' : 'Copy failed; select and copy them instead'));
+        if (ev.target.closest('[data-close]')) closeModal();
+      });
+    } catch (err) { toast(err.message); }
+  });
+}
+
+function rejectModal(id) {
+  const el = modal(`<div class="modal-head"><h2>Reject</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <label class="field">Tell the bot why or what to do instead (optional)<textarea id="rj" rows="3" placeholder="Don't offer a discount above 10%."></textarea></label>
+    <div class="modal-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="rj-go">Reject</button></div>`);
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) closeModal();
+    if (e.target.id === 'rj-go') { await decide(id, 'reject', { note: ($('#rj', el) as HTMLInputElement).value.trim() }); closeModal(); }
+  });
+}
+async function decide(id, decision, extra = {}) {
+  JUST.set(id, decision); setTimeout(() => JUST.delete(id), 4000);
+  document.querySelector(`[data-approve="${id}"]`)?.closest('.approval')?.classList.add('going', decision);
+  try { await api(`/api/approvals/${id}`, { method: 'POST', body: { decision, ...extra } }); }
+  catch (e) { toast(e.message); }
+}
+
+export { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal };

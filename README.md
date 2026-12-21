@@ -273,6 +273,8 @@ or clone the repo inside its folder.
 
 ## Developing
 
+- See the [TypeScript development guide](docs/typescript.md). Run `npm ci` once, then `npm run build` after editing TypeScript and `npm run typecheck` before committing.
+
 - `npm test` starts a throwaway copy on port 8795 with an empty data folder and checks login, lockout, hooks, files,
   redact, skills and settings over the API (about 10 seconds, no Claude usage). Add a check when you add a feature.
 - [docs/API.md](docs/API.md) lists every API route; regenerate it with `node bin/api-docs.mjs`.

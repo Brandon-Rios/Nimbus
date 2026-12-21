@@ -1274,6 +1274,7 @@ body.code-dragging .codepane, body.code-dragging .panes { transition: none !impo
 .home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 14px; }
 .home-card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .home-card.wide { grid-column: 1 / -1; }
+.home-card[hidden] { display: none; }
 .home-card.urgent { border-color: var(--warn, #e0a030); }
 .home-card h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; display: flex; align-items: center; gap: 6px; }
 .home-card > .muted { padding: 6px 4px 8px; font-size: 13.5px; }

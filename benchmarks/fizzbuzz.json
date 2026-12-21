@@ -1,0 +1,11 @@
+{
+  "title": "Fix a failing function",
+  "goal": "The tests in test.js fail. Fix fizzbuzz in fizzbuzz.js so `node test.js` passes. Do not edit test.js.",
+  "test": "node test.js && git diff --quiet HEAD -- test.js",
+  "minutes": 15,
+  "files": {
+    "fizzbuzz.js": "export function fizzbuzz(n) {\n  if (n % 3 === 0) return 'Fizz';\n  if (n % 5 === 0) return 'Buzz';\n  return String(n);\n}\n",
+    "test.js": "import assert from 'node:assert/strict';\nimport { fizzbuzz } from './fizzbuzz.js';\nassert.equal(fizzbuzz(1), '1');\nassert.equal(fizzbuzz(9), 'Fizz');\nassert.equal(fizzbuzz(10), 'Buzz');\nassert.equal(fizzbuzz(30), 'FizzBuzz');\nconsole.log('ok');\n",
+    "package.json": "{\"type\":\"module\"}\n"
+  }
+}

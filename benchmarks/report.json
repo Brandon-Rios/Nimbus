@@ -1,0 +1,11 @@
+{
+  "title": "Write a summary file from data",
+  "goal": "Read sales.csv and write summary.json containing {\"total\": <sum of the amount column>, \"rows\": <data row count>}. Run `node check.js` to confirm.",
+  "test": "node check.js",
+  "mustExist": ["summary.json"],
+  "minutes": 15,
+  "files": {
+    "sales.csv": "region,amount\nnorth,120\nsouth,80\neast,45.5\nwest,0\n",
+    "check.js": "const fs = require('fs');\nconst s = JSON.parse(fs.readFileSync('summary.json', 'utf8'));\nif (s.total !== 245.5 || s.rows !== 4) { console.error('wrong', s); process.exit(1); }\nconsole.log('ok');\n"
+  }
+}

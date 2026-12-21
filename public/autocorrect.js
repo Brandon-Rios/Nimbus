@@ -1,3 +1,4 @@
+// Generated from src/public/autocorrect.ts by npm run build. Edit the TypeScript source.
 // Fixes common typos in the message box as you type, when a word is finished (space or punctuation).
 // Backspace right after a fix puts your original word back, and that word is left alone afterwards.
 const WORDS = `
@@ -26,51 +27,57 @@ lenght:length mesage:message messgae:message mesages:messages pasword:password p
 proxmxo:proxmox serivce:service servcie:service sevrer:server settigns:settings setings:settings shoudl:should shuold:should
 coudl:could woudl:would whould:would updtae:update upadte:update uplaod:upload vesion:version verison:version
 `.trim().split(/\s+/).map((p) => p.split(':')).reduce((m, [a, b]) => (m[a] = b.replace(/_/g, ' '), m), {});
-
 const skip = new Set(); // words the user un-did; left alone for the rest of the session
-let last = null;        // { el, start, fixed, original } for Backspace-to-undo
-
+let last = null; // { el, start, fixed, original } for Backspace-to-undo
 function matchCase(orig, fix) {
-  if (orig === orig.toUpperCase() && orig.length > 1) return fix.toUpperCase();
-  if (orig[0] === orig[0].toUpperCase()) return fix[0].toUpperCase() + fix.slice(1);
-  return fix;
+    if (orig === orig.toUpperCase() && orig.length > 1)
+        return fix.toUpperCase();
+    if (orig[0] === orig[0].toUpperCase())
+        return fix[0].toUpperCase() + fix.slice(1);
+    return fix;
 }
-
 export function attachAutocorrect(el) {
-  if (el.dataset.autocorrect) return;
-  el.dataset.autocorrect = '1';
-  el.setAttribute('spellcheck', 'true');
-  el.setAttribute('autocapitalize', 'sentences');
-  el.setAttribute('autocorrect', 'on');
-  el.addEventListener('keydown', (e) => {
-    if (e.key === 'Backspace' && last && last.el === el && el.selectionStart === el.selectionEnd && el.selectionStart === last.start + last.fixed.length + 1) {
-      e.preventDefault();
-      const v = el.value, sep = v[last.start + last.fixed.length];
-      el.value = v.slice(0, last.start) + last.original + sep + v.slice(last.start + last.fixed.length + 1);
-      const pos = last.start + last.original.length + 1;
-      el.setSelectionRange(pos, pos);
-      skip.add(last.original.toLowerCase());
-      last = null;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      return;
-    }
-    if (e.key !== 'Backspace') last = null;
-  });
-  el.addEventListener('input', (e) => {
-    if (e.inputType !== 'insertText' || !/^[\s.,!?;:)]$/.test(e.data || '')) return;
-    const pos = el.selectionStart, v = el.value;
-    const m = v.slice(0, pos - 1).match(/(^|[\s(“"'])([A-Za-z]+)$/);
-    if (!m) return;
-    const word = m[2], key = word.toLowerCase();
-    // A lone "i" becomes "I"; everything else comes from the list above.
-    let fix = key === 'i' ? 'I' : WORDS[key];
-    if (!fix || skip.has(key) || /[`/@#]/.test(v.slice(Math.max(0, pos - 40), pos))) return; // leave code, paths and @mentions alone
-    if (key !== 'i') fix = matchCase(word, fix);
-    if (fix === word) return;
-    const start = pos - 1 - word.length;
-    el.value = v.slice(0, start) + fix + v.slice(pos - 1);
-    const np = start + fix.length + 1;
-    el.setSelectionRange(np, np);
-    last = { el, start, fixed: fix, original: word };
-  });
+    if (el.dataset.autocorrect)
+        return;
+    el.dataset.autocorrect = '1';
+    el.setAttribute('spellcheck', 'true');
+    el.setAttribute('autocapitalize', 'sentences');
+    el.setAttribute('autocorrect', 'on');
+    el.addEventListener('keydown', (e) => {
+        if (e.key === 'Backspace' && last && last.el === el && el.selectionStart === el.selectionEnd && el.selectionStart === last.start + last.fixed.length + 1) {
+            e.preventDefault();
+            const v = el.value, sep = v[last.start + last.fixed.length];
+            el.value = v.slice(0, last.start) + last.original + sep + v.slice(last.start + last.fixed.length + 1);
+            const pos = last.start + last.original.length + 1;
+            el.setSelectionRange(pos, pos);
+            skip.add(last.original.toLowerCase());
+            last = null;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+        }
+        if (e.key !== 'Backspace')
+            last = null;
+    });
+    el.addEventListener('input', (e) => {
+        if (e.inputType !== 'insertText' || !/^[\s.,!?;:)]$/.test(e.data || ''))
+            return;
+        const pos = el.selectionStart, v = el.value;
+        const m = v.slice(0, pos - 1).match(/(^|[\s(“"'])([A-Za-z]+)$/);
+        if (!m)
+            return;
+        const word = m[2], key = word.toLowerCase();
+        // A lone "i" becomes "I"; everything else comes from the list above.
+        let fix = key === 'i' ? 'I' : WORDS[key];
+        if (!fix || skip.has(key) || /[`/@#]/.test(v.slice(Math.max(0, pos - 40), pos)))
+            return; // leave code, paths and @mentions alone
+        if (key !== 'i')
+            fix = matchCase(word, fix);
+        if (fix === word)
+            return;
+        const start = pos - 1 - word.length;
+        el.value = v.slice(0, start) + fix + v.slice(pos - 1);
+        const np = start + fix.length + 1;
+        el.setSelectionRange(np, np);
+        last = { el, start, fixed: fix, original: word };
+    });
 }

@@ -1,0 +1,8 @@
+# Compiled runtime copies. Review their TypeScript sources under src/.
+/*.js linguist-generated=true
+/public/*.js linguist-generated=true
+/bin/*.mjs linguist-generated=true
+/hooks/*.js linguist-generated=true
+/deploy/computer/*.mjs linguist-generated=true
+/test/*.mjs linguist-generated=true
+/test/fixtures/*.mjs linguist-generated=true

@@ -144,3 +144,15 @@
 .gal-tags button[aria-pressed=true] { background:color-mix(in srgb, var(--accent) 18%, var(--panel)); border-color:var(--accent); }
 .gal-tags.in-viewer { margin:0; }
 .gal-tagging { color:var(--muted); font-size:12px; margin-left:4px; }
+/* Documents inside Files */
+.library.embedded { height:auto; overflow:visible; background:none; }
+.library.embedded .lib-inner { padding-top:12px; }
+.lib-head-actions { display:flex; gap:8px; justify-content:flex-end; margin-bottom:6px; }
+.lib-bots { display:flex; flex-wrap:wrap; gap:6px; margin:-8px 0 16px; }
+.lib-bots:empty { display:none; }
+.lib-bots button { display:inline-flex; align-items:center; gap:6px; padding:5px 11px; border:1px solid var(--line); border-radius:999px; font-size:13px; color:var(--muted); }
+.lib-bots button[aria-pressed=true] { color:var(--text); border-color:var(--accent, #2d9cdb); background:color-mix(in srgb, var(--accent, #2d9cdb) 10%, transparent); }
+.lib-bots small { opacity:.7; }
+.lib-dot { width:9px; height:9px; border-radius:50%; flex:none; }
+.lib-group { grid-column:1 / -1; margin:14px 0 4px; font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+.lib-group:first-child { margin-top:0; }

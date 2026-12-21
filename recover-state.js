@@ -1,0 +1,63 @@
+// Generated from src/recover-state.ts by npm run build. Edit the TypeScript source.
+function isObject(value) {
+    return !!value && typeof value === 'object';
+}
+function isQueueEntry(value) {
+    return isObject(value) && Number.isSafeInteger(value.msgId) && Number.isSafeInteger(value.botId)
+        && typeof value.thread === 'string' && typeof value.text === 'string' && typeof value.suffix === 'string';
+}
+export function recoverQueue(q, record) {
+    const jobs = [];
+    // Chat messages that were waiting their turn go back in the queue, in order; everything else was cut off.
+    const unfinished = q(`SELECT id, bot_id, thread, status, queue_json FROM runs
+    WHERE status IN ('running','queued') ORDER BY id`).all();
+    q('UPDATE messages SET queued=0 WHERE queued=1').run();
+    for (const r of unfinished) {
+        let p;
+        if (r.status === 'queued' && typeof r.queue_json === 'string') {
+            try {
+                p = JSON.parse(r.queue_json);
+            }
+            catch { /* Interrupt this entry and continue recovery. */ }
+        }
+        if (!isQueueEntry(p) || p.botId !== r.bot_id || p.thread !== r.thread
+            || !q('SELECT 1 FROM messages WHERE id=? AND thread=?').get(p.msgId, r.thread)
+            || !q('SELECT 1 FROM bots WHERE id=?').get(r.bot_id)) {
+            const reason = r.status === 'queued' && r.queue_json != null
+                ? 'interrupted (invalid saved queue entry)' : 'interrupted (Nimbus restarted)';
+            q("UPDATE runs SET status='interrupted', ended_at=unixepoch(), fail_reason=? WHERE id=?").run(reason, r.id);
+            record(Number(r.id), 'run_end', { status: 'interrupted', reason });
+            continue;
+        }
+        jobs.push({ runId: Number(r.id), entry: p });
+        q('UPDATE messages SET queued=1 WHERE id=?').run(p.msgId);
+    }
+    return jobs;
+}
+// Ignore damaged records so one bad trace cannot prevent startup.
+export function recoverTraces(q) {
+    const traces = q(`SELECT id, body FROM messages WHERE kind='trace'
+    AND (body LIKE '%"running"%' OR body LIKE '%"stopping"%')`).all();
+    for (const m of traces) {
+        if (typeof m.body !== "string")
+            continue;
+        let body;
+        try {
+            body = JSON.parse(m.body);
+        }
+        catch {
+            continue;
+        }
+        if (!isObject(body) || (body.status !== 'running' && body.status !== 'stopping'))
+            continue;
+        body.status = 'interrupted';
+        body.interruptedByRestart = true;
+        const steps = Array.isArray(body.steps) ? body.steps.filter(isObject) : [];
+        body.steps = steps;
+        for (const step of steps) {
+            if (step.state === 'running' || step.state === 'waiting')
+                step.state = 'error';
+        }
+        q('UPDATE messages SET body=? WHERE id=?').run(JSON.stringify(body), m.id);
+    }
+}

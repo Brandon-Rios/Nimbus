@@ -1,0 +1,37 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": true
+  },
+  "include": [
+    "src/context-report.ts",
+    "src/database.ts",
+    "src/gate.ts",
+    "src/http-response.ts",
+    "src/memory.ts",
+    "src/mentions.ts",
+    "src/mission-plan.ts",
+    "src/providers.ts",
+    "src/recover-state.ts",
+    "src/redact.ts",
+    "src/run-queue.ts",
+    "src/stream.ts",
+    "src/public/dashboard.ts",
+    "src/public/dom.ts",
+    "src/public/hl.ts",
+    "src/public/markdown.ts",
+    "src/public/missions.ts",
+    "src/public/shortcuts.ts",
+    "types/**/*.ts",
+    "tools/**/*.mts",
+    "src/bin/ask-bot.mts",
+    "src/bin/facts.mts",
+    "src/bin/make-image.mts",
+    "src/bin/netbridge.mts",
+    "src/bin/nimbus.mts",
+    "src/bin/send-file.mts",
+    "src/bin/skill.mts",
+    "src/test/provider-models.mts",
+    "src/test/fixtures/fake-codex.mts"
+  ]
+}
