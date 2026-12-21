@@ -11,7 +11,7 @@ set -euo pipefail
 REPO_URL="${NIMBUS_REPO_URL:-https://github.com/Brandon-Rios/nimbus.git}"
 DIR="${NIMBUS_DIR:-$HOME/nimbus}"
 YES=0
-MODE=${NIMBUS_MODE:-server}
+MODE=${NIMBUS_MODE:-}
 for option in "$@"; do
   case "$option" in
     --yes) YES=1 ;;
@@ -35,6 +35,18 @@ ask() {
 yesno() { case "${1,,}" in y|yes|true|1) return 0;; *) return 1;; esac; }
 have() { command -v "$1" >/dev/null 2>&1; }
 SUDO=""; if [ "$(id -u)" != 0 ]; then have sudo && SUDO="sudo"; fi
+
+if [ -z "$MODE" ]; then
+  if [ $YES = 1 ] || [ ! -r /dev/tty ]; then MODE=server
+  else
+    printf '\n\033[1mHow will you use Nimbus?\033[0m\n'
+    printf '  1) Server - other devices on your network or VPN connect to it (default)\n'
+    printf '  2) Solo   - only this computer, at http://127.0.0.1:8787\n'
+    printf '  3) Client - add a shortcut to a Nimbus server that is already running\n'
+    read -r -p "  Choose 1, 2 or 3 [1]: " pick < /dev/tty || true
+    case "${pick:-1}" in 1|server) MODE=server ;; 2|solo) MODE=solo ;; 3|client) MODE=client ;; *) MODE=$pick ;; esac
+  fi
+fi
 
 [ "$(uname -s)" = Linux ] || die "Nimbus runs on Linux. (On Windows use WSL; on macOS run server.js by hand.)"
 

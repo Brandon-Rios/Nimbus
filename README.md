@@ -64,16 +64,18 @@ Run as the Linux user who will own the workspace. The installer selects apt-get,
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Brandon-Rios/nimbus/main/install.sh -o nimbus-install.sh
-bash nimbus-install.sh --server
+bash nimbus-install.sh
 ```
 
-Choose one of the following options for the second command.
+The installer asks how you will use Nimbus:
 
-| Option | What happens |
+| Choice | What happens |
 | --- | --- |
-| `--server` (default) | Install the backend, configure sign-in and optionally enable the systemd service at boot. Use the printed HTTPS address on your LAN or VPN. |
-| `--solo` | Run on this computer only. Open `http://127.0.0.1:8787` in a browser. If skipping systemd, use the full startup command printed by the installer. |
-| `--client` | Enter the server URL to add a Nimbus Client shortcut to the Linux applications menu. It uses the default browser through xdg-open and requires no local backend. |
+| **1) Server** (default) | Install the backend, configure sign-in and optionally enable the systemd service at boot. Use the printed HTTPS address on your LAN or VPN. |
+| **2) Solo** | Run on this computer only. Open `http://127.0.0.1:8787` in a browser. If skipping systemd, use the full startup command printed by the installer. |
+| **3) Client** | Enter the server URL to add a Nimbus Client shortcut to the Linux applications menu. It uses the default browser through xdg-open and requires no local backend. |
+
+To skip the question, pass the choice as a parameter: `--server`, `--solo` or `--client` (for example `bash nimbus-install.sh --solo`). With `--yes` or no terminal, it uses Server.
 
 Solo and Server share the same Linux installation and systemd unit. Re-run setup and enable the service to change its mode. The installer can also install Claude Code, dictation and Office tools. Keep server ports off the public internet.
 
