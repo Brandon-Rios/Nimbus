@@ -1998,6 +1998,12 @@ function closeModal(all = false) {
   const back = MODAL_BACK; MODAL_BACK = null; if (back?.isConnected) back.focus(); // focus returns to what opened it
 }
 let MODAL_BACK = null;
+// Every window's ✕ and Cancel close it, even if its own code doesn't handle them. This runs after the window's own
+// handlers; if they already closed or replaced it, there is nothing left to do. Settings screens handle their own.
+document.addEventListener('click', (e) => {
+  const b = closestHtml(e.target, '#modal-root [data-close]');
+  if (b?.isConnected && !MODAL_HOST?.isConnected) closeModal();
+});
 document.addEventListener('keydown', (e) => { const m = $('#modal-root .scrim:not(.closing) .modal'); if (m && !document.querySelector('.confirm-scrim')) trapTab(e, m); });
 // The thread arrow is a span inside the row button, so Enter/Space are wired by hand.
 document.addEventListener('keydown', (e) => { const c = closestHtml(e.target, '[data-expand]'); if (c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); c.click(); } }, true);

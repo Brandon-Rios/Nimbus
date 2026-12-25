@@ -73,6 +73,23 @@ async function main() {
   check('right-click a link opens Copy link / Open link', await evaluate(`!!document.querySelector('.ctx-menu [data-lk="copy"]') && !!document.querySelector('.ctx-menu [data-lk="open"]')`));
   await evaluate(`document.querySelector(".popover")?.remove()`);
 
+  console.log('Delete bot window');
+  const openDelete = async () => {
+    await evaluate(`document.querySelector('.side-item[data-key="bot:1"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 200 }))`);
+    await evaluate(`document.querySelector('[data-bm="delete"]').click()`); await sleep(300);
+    return evaluate(`!!document.querySelector('#del-step1')`);
+  };
+  for (const [name, sel] of [['the X', '.modal-head [data-close]'], ['Keep bot', '#del-step1 [data-close]']]) {
+    const opened = await openDelete();
+    await evaluate(`document.querySelector('${sel}').click()`); await sleep(400);
+    check(name + ' closes the delete window', opened && await evaluate(`!document.querySelector('#modal-root .scrim')`));
+  }
+  await openDelete();
+  await evaluate(`document.querySelector('#del-next').click()`);
+  check('Yes, continue asks for the name', await evaluate(`document.querySelector('#del-step1').offsetHeight === 0 && document.querySelector('#del-step2').offsetHeight > 0 && document.activeElement.id === 'del-name' && document.querySelector('#del-go').disabled`));
+  await evaluate(`document.querySelector('#del-step2 [data-close]').click()`); await sleep(400);
+  check('Cancel on the name step closes it', await evaluate(`!document.querySelector('#modal-root .scrim')`));
+
   console.log('Model and effort in the chat header');
   await go('/#bot:1');
   check('bot header has a Model button next to Effort', await evaluate(`!!document.querySelector('[data-act="model-menu"]') && !!document.querySelector('[data-act="effort-menu"]')`));
