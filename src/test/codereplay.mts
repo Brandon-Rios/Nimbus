@@ -72,6 +72,7 @@ try {
         const copy = R.saveRecording(T.taskFor('t:1').id, 'Tap Save twice ' + width, { width, height: width < 600 ? 844 : 800, mobile: width < 600 }, raw);
         const r = await R.replayPair({ cwd: repo, baseCommit: base, cmd: 'node server.js', recordingId: copy.id });
         assert.equal(r.base.ok, false, JSON.stringify(r.base));
+        assert.ok(!r.base.error, "the replay itself failed: " + r.base.error);
         assert.match(r.base.steps[r.base.failedAt].error, /Found 2, expected 1/);
         assert.equal(r.cand.ok, true, JSON.stringify(r.cand));
         assert.equal(r.diverge, copy.steps.findIndex((s) => s.kind === 'count'));
