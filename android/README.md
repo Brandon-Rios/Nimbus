@@ -1,6 +1,6 @@
 # Nimbus Android app
 
-[Download the Android preview](https://github.com/Brandon-Rios/nimbus/releases/download/apps-preview-1/Nimbus.apk) on Android 10 or newer. Connect to your server over its private network or VPN. Check the fingerprint before accepting a self-signed certificate. Solo stays local to the host computer.
+[Download the Android preview](https://github.com/Brandon-Rios/nimbus/releases/latest/download/Nimbus.apk) on Android 10 or newer. Connect to your server over its private network or VPN. Check the fingerprint before accepting a self-signed certificate. Solo stays local to the host computer.
 
 A small Java app (no third-party libraries) that shows Nimbus in a WebView and adds what a browser tab can't:
 microphone access for dictation, file uploads from the phone, and notifications for approvals and bot replies

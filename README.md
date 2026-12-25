@@ -8,14 +8,14 @@ Run your AI team on one computer, host it for always-on routines, or connect to 
 
 | Platform | Get started |
 | --- | --- |
-| Windows x64 | [Download NimbusSetup.exe](https://github.com/Brandon-Rios/nimbus/releases/download/apps-preview-1/NimbusSetup.exe) · [Setup guide](desktop/README.md) |
-| Android 10+ | [Download the signed APK](https://github.com/Brandon-Rios/nimbus/releases/download/apps-preview-1/Nimbus.apk) · [Client guide](android/README.md) |
-| Debian, Ubuntu | [.deb for x86_64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.1/nimbus_2.7.1-1_amd64.deb) · [.deb for arm64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.1/nimbus_2.7.1-1_arm64.deb) · [Setup](#linux-packages) |
-| Fedora, openSUSE | [.rpm for x86_64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.1/nimbus-2.7.1-1.x86_64.rpm) · [.rpm for arm64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.1/nimbus-2.7.1-1.aarch64.rpm) · [Setup](#linux-packages) |
-| Arch | [.pkg.tar.zst for x86_64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.1/nimbus-2.7.1-1-x86_64.pkg.tar.zst) · [Setup](#linux-packages) |
+| Windows x64 | [Download NimbusSetup.exe](https://github.com/Brandon-Rios/nimbus/releases/latest/download/NimbusSetup.exe) · [Setup guide](desktop/README.md) |
+| Android 10+ | [Download the signed APK](https://github.com/Brandon-Rios/nimbus/releases/latest/download/Nimbus.apk) · [Client guide](android/README.md) |
+| Debian, Ubuntu | [.deb for x86_64](https://github.com/Brandon-Rios/nimbus/releases/latest/download/nimbus_amd64.deb) · [.deb for arm64](https://github.com/Brandon-Rios/nimbus/releases/latest/download/nimbus_arm64.deb) · [Setup](#linux-packages) |
+| Fedora, openSUSE | [.rpm for x86_64](https://github.com/Brandon-Rios/nimbus/releases/latest/download/nimbus.x86_64.rpm) · [.rpm for arm64](https://github.com/Brandon-Rios/nimbus/releases/latest/download/nimbus.aarch64.rpm) · [Setup](#linux-packages) |
+| Arch | [.pkg.tar.zst for x86_64](https://github.com/Brandon-Rios/nimbus/releases/latest/download/nimbus.x86_64.pkg.tar.zst) · [Setup](#linux-packages) |
 | Other Linux | [Install script](#quick-install) |
 
-The Windows and Android apps are [preview builds with SHA-256 checksums](https://github.com/Brandon-Rios/nimbus/releases/tag/apps-preview-1). Windows is unsigned. The native Windows shell uses WebView2 and Android uses WebView. Windows service startup and Android device behavior still need real-device testing.
+Everything is on the [latest release page](https://github.com/Brandon-Rios/nimbus/releases/latest) with SHA-256 checksums. The Windows and Android apps are previews. Windows is unsigned. The native Windows shell uses WebView2 and Android uses WebView. Windows service startup and Android device behavior still need real-device testing.
 
 **Solo** keeps the workspace on your computer. Keep it awake for scheduled work. On Windows, closing the window leaves Nimbus in the tray.
 
@@ -63,13 +63,13 @@ For a manual backend install, use **Node 22.13+** and **Claude Code**. The Codex
 
 ## Linux packages
 
-Download the file for your system from the [latest Linux release](https://github.com/Brandon-Rios/nimbus/releases/tag/v2.7.1), then install it and run setup:
+Download the file for your system from the [latest release](https://github.com/Brandon-Rios/nimbus/releases/latest), then install it and run setup:
 
 ```bash
 sudo apt install ./nimbus_*.deb                          # Debian 12+, Ubuntu 22.04+
-sudo dnf install ./nimbus-*.rpm                          # Fedora
-sudo zypper install --allow-unsigned-rpm ./nimbus-*.rpm  # openSUSE Tumbleweed
-sudo pacman -U ./nimbus-*.pkg.tar.zst                    # Arch
+sudo dnf install ./nimbus.*.rpm                          # Fedora
+sudo zypper install --allow-unsigned-rpm ./nimbus.*.rpm  # openSUSE Tumbleweed
+sudo pacman -U ./nimbus.*.pkg.tar.zst                    # Arch
 sudo nimbus setup
 ```
 

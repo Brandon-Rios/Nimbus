@@ -238,7 +238,7 @@ if [ "$MODE" = solo ]; then
 fi
 
 bold "6/6  Android app (optional)"
-echo "  Download https://github.com/Brandon-Rios/nimbus/releases/download/apps-preview-1/Nimbus.apk or build with a configured signing key:"
+echo "  Download https://github.com/Brandon-Rios/nimbus/releases/latest/download/Nimbus.apk or build with a configured signing key:"
 echo "    $DIR/android/setup-toolchain.sh && $DIR/android/build.sh"
 
 IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)

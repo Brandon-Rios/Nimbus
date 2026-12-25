@@ -1,0 +1,149 @@
+name: Release
+
+# Builds the Linux packages and the Windows installer and tests them on real systems. A v* tag also publishes one
+# GitHub release with those and the Android app.
+on:
+  push:
+    tags: ['v*']
+    branches: [release-all-platforms]
+  pull_request:
+    paths: ['packaging/**', 'desktop/**', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The Android signing key never leaves its owner's computer, so CI publishes the APK signed there.
+# After changing the Android app: build it with android/build.sh, attach it to a release, and update these three.
+env:
+  APK_URL: https://github.com/Brandon-Rios/Nimbus/releases/download/apps-preview-1/Nimbus.apk
+  APK_SHA256: fa1a6f08f12e8f7c635cedc3fb157ce5a90ef4142354d01abd831718f7fba34b
+  APK_COMMIT: dedc571b5115a8e157d3c76b37423ed84f54b026
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get nfpm
+        run: |
+          curl -fsSLo /tmp/nfpm.tgz https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  /tmp/nfpm.tgz" | sha256sum -c
+          mkdir -p /tmp/bin && tar xzf /tmp/nfpm.tgz -C /tmp/bin nfpm
+      - name: Build the packages, and an older version to test upgrades from
+        env:
+          NFPM: /tmp/bin/nfpm
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.2' }}
+        run: |
+          packaging/linux/build.sh "$VERSION" dist &
+          new=$!
+          packaging/linux/build.sh 0.0.1 dist-old
+          wait $new
+      - uses: actions/upload-artifact@v4
+        with: { name: packages, path: dist, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        with: { name: packages-old, path: dist-old, compression-level: 0, retention-days: 1 }
+
+  windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the installer's version is the commit count
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - run: NIMBUS_OUTPUT_DIR="$PWD/dist-windows" bash desktop/build.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist-windows/NimbusSetup.exe, compression-level: 0 }
+
+  test-windows:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: dist-windows }
+      - shell: pwsh
+        run: desktop/test.ps1 dist-windows/NimbusSetup.exe
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Get the signed app, and stop if its code changed since it was built
+        run: |
+          git diff --exit-code --stat "$APK_COMMIT" HEAD -- android ':!android/README.md' || { echo "::error::Android code changed since the signed APK was built. Build a new one."; exit 1; }
+          mkdir dist-android && curl -fsSLo dist-android/Nimbus.apk "$APK_URL"
+          echo "$APK_SHA256  dist-android/Nimbus.apk" | sha256sum -c
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: dist-android/Nimbus.apk, compression-level: 0 }
+
+  # TEMPORARY: find the flaky test
+  flaky:
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          for i in 1 2 3 4 5; do
+            for t in codereplay autolearn trajectory missions checks; do
+              node test/$t.mjs > out.txt 2>&1 || { echo "::error title=flaky $t::$(tail -n 40 out.txt | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+            done
+          done
+
+  test:
+    needs: build
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04]
+        image: ['debian:12', 'debian:13', 'ubuntu:22.04', 'ubuntu:24.04', 'fedora:latest', 'opensuse/tumbleweed', 'archlinux:latest']
+        include:
+          - { runner: ubuntu-24.04-arm, image: 'debian:13' }
+          - { runner: ubuntu-24.04-arm, image: 'fedora:latest' }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: packages-old, path: dist-old }
+      - run: packaging/linux/test.sh '${{ matrix.image }}' dist-old dist
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [test, test-windows, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: android, path: dist }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Nimbus ${GITHUB_REF_NAME#v}" --notes-file packaging/RELEASE.md

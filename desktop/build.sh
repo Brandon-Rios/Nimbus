@@ -11,6 +11,7 @@ NODE_VER="${NODE_VER:-22.23.5}"
 NODE_ZIP="$HOME/opt/node-win/node-v$NODE_VER-win-x64.zip"
 mkdir -p "$(dirname "$NODE_ZIP")"
 [ -f "$NODE_ZIP" ] || curl -fsSL -o "$NODE_ZIP" "https://nodejs.org/dist/v$NODE_VER/node-v$NODE_VER-win-x64.zip"
+if [ "$NODE_VER" = 22.23.5 ]; then echo "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3  $NODE_ZIP" | sha256sum -c --quiet; fi
 STAGE=$(mktemp -d)
 mkdir -p "$STAGE/node" "$STAGE/server"
 unzip -q -j "$NODE_ZIP" "node-v$NODE_VER-win-x64/node.exe" -d "$STAGE/node"

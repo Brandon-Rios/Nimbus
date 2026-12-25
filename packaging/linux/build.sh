@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the Linux packages: packaging/linux/build.sh <version> [output folder]
 # Makes .deb and .rpm for x86_64 and arm64, and an Arch package for x86_64. Needs git, curl, tar, xz and nfpm.
+# File names carry no version, so links to the latest release keep working; the package itself has it.
 # Node is bundled because most distributions ship one older than the 22.13 Nimbus needs.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -14,8 +15,8 @@ declare -A NODE_SHA=(
 )
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 build() {
-  local arch=$1 node_arch tarball
-  node_arch=${arch/amd64/x64}
+  local arch=$1 node_arch=x64 rpm_arch=x86_64 tarball
+  if [ "$arch" = arm64 ]; then node_arch=arm64 rpm_arch=aarch64; fi
   export PKG_ARCH=$arch STAGE=$work/$arch
   mkdir -p "$STAGE/app" "$STAGE/node"
   # Only committed files, so nothing private in the folder (.env, data/) can end up in a package.
@@ -27,11 +28,11 @@ build() {
   tar xJf "$work/$tarball" -C "$STAGE/node" --strip-components=1
   rm -rf "$STAGE/node"/{include,share,CHANGELOG.md,README.md}
   chmod -R u=rwX,go=rX "$STAGE"
-  "$NFPM" package -f packaging/linux/nfpm.yaml -p deb -t "$out"
-  "$NFPM" package -f packaging/linux/nfpm.yaml -p rpm -t "$out"
-  if [ "$arch" = amd64 ]; then "$NFPM" package -f packaging/linux/nfpm.yaml -p archlinux -t "$out"; fi
+  "$NFPM" package -f packaging/linux/nfpm.yaml -p deb -t "$out/nimbus_$arch.deb"
+  "$NFPM" package -f packaging/linux/nfpm.yaml -p rpm -t "$out/nimbus.$rpm_arch.rpm"
+  if [ "$arch" = amd64 ]; then "$NFPM" package -f packaging/linux/nfpm.yaml -p archlinux -t "$out/nimbus.x86_64.pkg.tar.zst"; fi
 }
 build amd64 & a=$!
 build arm64 & b=$!
 wait $a; wait $b
-(cd "$out" && sha256sum nimbus*.deb nimbus*.rpm nimbus*.pkg.tar.zst > SHA256SUMS && cat SHA256SUMS)
+ls -l "$out"
