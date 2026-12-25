@@ -2511,7 +2511,6 @@ document.addEventListener('click', async (e) => {
     case 'about-you': return youPage();
     case 'pro-tour': closeModal(); return setTimeout(() => tour(), 200);
     case 'pro-search': $('#side').classList.remove('open'); return searchPage();
-    case 'home-ask': return homeAsk();
     case 'claude': return openSettings('claude'); // one settings place: opens as a section of Settings
     case 'docs': $('#side').classList.remove('open'); return openHome('documents');
     case 'images': $('#side').classList.remove('open'); return openHome('images');
@@ -3423,7 +3422,7 @@ function renderHome() {
         <input type="hidden" id="home-bot" value="${hb ? hb.id : ''}">
         <button type="button" class="home-pickbot" data-act="home-bots" aria-label="Choose a bot">${hb ? avatar(hb, 24) + `<span>${esc(hb.name)}</span>` : 'Bot'} ${ICON.chevron}</button>
         <input id="home-q" value="${esc(S.homeDraft || '')}" placeholder="Ask ${hb ? esc(hb.name) : 'a bot'}…" aria-label="Message">
-        <button class="btn primary" data-act="home-ask" type="submit">Send</button>
+        <button class="btn primary" type="submit">Send</button>
       </form>` : '<button class="btn primary" data-act="new-bot">Create a bot</button>'}
       </div>
       <div class="bot-strip" role="list" aria-label="Your bots">${d.bots.map((b) => `<button role="listitem" class="bs-bot ${b.status.state}" data-open="bot:${b.id}" title="${esc(b.name)}: ${esc(b.status.state === 'idle' ? 'idle' : b.status.label || b.status.state)}">${avatar(b, 34)}<span>${esc(b.name.replace(/ (Manager|Assistant)$/, ''))}</span></button>`).join('')}</div>

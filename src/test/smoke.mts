@@ -121,6 +121,18 @@ async function main() {
   check('status line reports the save', await evaluate(`document.querySelector('#set-status')?.textContent.includes('Saved')`), '(status: ' + await evaluate(`String(document.querySelector('#set-status')?.textContent)`) + ')');
   if (process.env.SMOKE_SHOT) { const s = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(process.env.SMOKE_SHOT, Buffer.from(s.result.data, 'base64')); }
 
+  console.log('Home sends a question once');
+  for (const how of ['clicking Send', 'pressing Enter']) {
+    await go('/#home');
+    await evaluate(`(() => { const real = window.fetch; window.homePosts = 0; window.fetch = (u, o) => {
+      if (o?.method === 'POST' && String(u).endsWith('/messages')) { window.homePosts++; return Promise.resolve(new Response('{}', { headers: { 'content-type': 'application/json' } })); }
+      return real(u, o); }; const i = document.querySelector('#home-q'); i.value = 'hello'; i.focus(); })()`);
+    if (how === 'clicking Send') await evaluate(`document.querySelector('#home-ask button[type=submit]').click()`);
+    else for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
+    await sleep(500);
+    check(how + ' posts the question once', await evaluate('window.homePosts') === 1, '(posts: ' + await evaluate('window.homePosts') + ')');
+  }
+
   console.log('Home has no blank cards');
   await go('/#home');
   await sleep(1500);
