@@ -72,9 +72,26 @@ When Nimbus finds a host on your network that isn't connected yet, **Home** offe
 
 Open a bot's settings and set **Provider** to **Local model host**. Then pick a model. Bots set to Claude stay on Claude.
 
-If the host goes down, Local bots fall back to your Claude account, so they never get stuck. Nimbus checks the host every minute and switches back as soon as it answers.
+If the host goes down, Local bots (unless [Local models only](#local-models-only) is on) fall back to your Claude account, so they never get stuck. Nimbus checks the host every minute and switches back as soon as it answers.
 
 **Pick a model that can use tools.** Bots read files, run commands and search, and they do all of that through tools. Coding models such as Qwen3-Coder, GLM or gpt-oss work well. Small chat-only models may answer but can't do the work.
+
+## Local models only
+
+Turn on **Settings → Local model host → Local models only** and Nimbus uses no cloud model at all. You don't need a Claude account, plan or sign-in. Nimbus still uses the free Claude Code program to run your bots' tools, pointed at your own host.
+
+While it's on:
+
+- Your Claude, ChatGPT and Gemini bots move to your local host. They go back to what they were when you turn it off, unless you gave them a local model in the meantime.
+- If your host is down, bots stop and say so. They never fall back to Claude.
+- Automatic learning and image tags run on your local model. Image tags need a model that can see; Nimbus tests that first and leaves them off if it can't.
+- **Smart auto-approve** sends you every command its rules can't decide. You can let your local model decide, but small models make mistakes.
+- Making images is off, because it uses ChatGPT.
+- A host on a public internet address isn't used, and neither are Ollama's cloud models (names ending in `-cloud`).
+
+What it doesn't do: it doesn't take your bots offline. They can still open websites and use the plugins you connect, and Nimbus still checks GitHub for updates unless you turn that off. Claude Code's own web search may not work, because it needs a host that provides one. If your host is LiteLLM or another gateway, make sure it isn't passing requests on to a cloud model; Nimbus can't see that.
+
+During setup, choose local models only when asked, or set `NIMBUS_LOCAL_ONLY=1`.
 
 ## Live monitor
 

@@ -11,6 +11,7 @@ import { createStreamReader, toolText } from './stream.js';
 import { buildCommand, createProviderReader, PROVIDERS, codexImages, missionSupports } from './providers.js';
 import { saveUpload, addVersion, uploadPath, readUpload } from './files.js';
 import { activeLocalUrl, localKey } from './localhost.js';
+import { localGuard, localOnlyEnv, HOST_DOWN, Refused } from './localonly.js';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, VISIBLE_BOTS_SQL } from './db.js';
+import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, VISIBLE_BOTS_SQL, localOnly } from './db.js';
 import { installedSkills, matchSkills } from './skill-match.js';
 import { logProcedure, recallFor, pastMessages } from './learn.js';
 import { redact } from './redact.js';
@@ -179,10 +180,12 @@ export function boxedAuthEnv(id) {
 // Settings → Claude account → Local model host (e.g. PolyStrata on this PC at http://127.0.0.1:8080). When set, runs go to that
 // host instead of Anthropic, and no Claude token is sent. The base URL decides where requests go, so this holds for boxed runs too.
 // useLocal: the bot is set to the Local provider. Claude bots never go to the local host.
-export function modelEnv(id, inBox, useLocal = false): NodeJS.ProcessEnv {
+// Local models only: the host, or an error; never a Claude login.
+export function modelEnv(id, inBox, useLocal = false, model = ''): NodeJS.ProcessEnv {
   const url = useLocal ? activeLocalUrl() : null; // localhost.js: only a host that is up right now, else Claude
   // No attribution header: it changes every request, so local hosts couldn't reuse their prompt cache (LM Studio, vLLM advise this).
-  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: localKey(), CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_ATTRIBUTION_HEADER: '0' };
+  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: localKey(), CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ...(localOnly() ? localOnlyEnv(model) : {}) };
+  if (localOnly()) throw new Refused(HOST_DOWN);
   return inBox ? boxedAuthEnv(id) : claudeEnv();
 }
 export const holdBoxedAuth = (id) => claudeLive.add(String(id));
@@ -456,6 +459,8 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       q('UPDATE runs SET prompt=? WHERE id=?').run(redact(prompt), runId);
       for (const p of parts) setQueued(p.msgId, 0);
     }
+    await localGuard(bot);
+    if (q('SELECT status FROM runs WHERE id=?').get(runId)?.status !== 'queued') return resolve(); // stopped while the host was checked
     // Nimbus Code threads run locally, inside the repo (or the thread's branch folder); the bot's own folder stays reachable.
     const ct = Code.threadCode(thread);
     const ownDir = writeBotBrief(bot, !ct && computersOn() && !!bot.computer);
@@ -515,7 +520,8 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     const hookPath = remote ? '/opt/nimbus/approval-hook.js' : HOOK;
     if (mission && preference==='economy') bot.effort='low';
     const settings = {
-      hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node "${hookPath}"`, timeout: 86400 }] }] }
+      hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node "${hookPath}"`, timeout: 86400 }] }] },
+      ...(localOnly() ? { skipWebFetchPreflight: true } : {}) // that check asks Anthropic about every site a bot opens
     };
     const args = ['-p', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'bypassPermissions',
@@ -535,6 +541,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     if (routed) args.push('--model', routed); else if (bot.model && !(bot.provider === 'local' && !activeLocalUrl())) args.push('--model', bot.model); // a Local bot on Claude fallback: Claude's default model
     if (session) args.push('--resume', session);
     if (ct) { args.push('--add-dir', ownDir); try { await Code.checkpointBefore(runId, thread); } catch (e) { console.error('checkpoint before run', runId, e.message); } }
+    await localGuard(bot); // again: the switch or the host may have changed while waiting. Nothing below waits.
 
     // Only if still queued: Stop pressed while the checkpoint was being taken wins.
     if (!q("UPDATE runs SET status='running', started_at=unixepoch(), effort=? WHERE id=? AND status='queued'").run(bot.effort, runId).changes) return resolve();
@@ -572,14 +579,14 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       netPorts.push(Number(process.env.PORT || 8787));
     }
     const boxNet = netOff && provider !== 'openai' ? { netOff: true, ports: netPorts } : {};
-    const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: (PROVIDERS[prov] as {home?:string; homes?:string[]}).homes || (PROVIDERS[prov].home ? [PROVIDERS[prov].home] : []), ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? wrap(CLAUDE_BIN, args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
+    const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: (PROVIDERS[prov] as {home?:string; homes?:string[]}).homes || (PROVIDERS[prov].home ? [PROVIDERS[prov].home] : []), ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? wrap(CLAUDE_BIN, args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), sharedLogin: !localOnly() && !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
 
     q('INSERT OR REPLACE INTO run_models VALUES (?,?,?)').run(runId,bot.provider==='local'&&!activeLocalUrl()?'claude':bot.provider||'claude',routed||bot.model||'default');
     const child = remote
-      ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...claudeEnv(), ...hookEnv, NIMBUS_URL: agentConfig().callback })
+      ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...(localOnly() ? modelEnv(runId, false, true, bot.model) : claudeEnv()), ...hookEnv, NIMBUS_URL: agentConfig().callback })
       : spawn(cmd, cmdArgs, {
         cwd,
-        env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov ? {} : modelEnv(runId, inBox, bot.provider === 'local')), ...hookEnv, NIMBUS_URL: `http://127.0.0.1:${process.env.PORT || 8787}`, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox),
+        env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov ? {} : modelEnv(runId, inBox, bot.provider === 'local', bot.model)), ...hookEnv, NIMBUS_URL: `http://127.0.0.1:${process.env.PORT || 8787}`, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox),
         stdio: ['pipe', 'pipe', 'pipe']
       });
     procs.set(runId, child);
@@ -736,10 +743,10 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     };
   } catch (e) {
     // Something failed before Claude Code started (a missing folder, a bad setting): fail this run, free the queue.
-    console.error('run start', runId, e.stack || e);
+    if (!e.refused) console.error('run start', runId, e.stack || e);
     if (!procs.has(runId)) {
-      q("UPDATE runs SET status='error', ended_at=unixepoch(), fail_reason=? WHERE id=? AND status IN ('queued','running')").run('crashed: ' + String(e.message || e).slice(0, 200), runId);
-      try { addMessage(thread, 'system', 'error', `Couldn’t start this task: ${e.message || e}`); } catch {}
+      q("UPDATE runs SET status='error', ended_at=unixepoch(), fail_reason=? WHERE id=? AND status IN ('queued','running')").run((e.refused ? 'refused: ' : 'crashed: ') + String(e.message || e).slice(0, 200), runId);
+      try { addMessage(thread, 'system', 'error', e.refused ? e.message : `Couldn’t start this task: ${e.message || e}`); } catch {}
     }
     resolve();
   } });
@@ -766,10 +773,11 @@ export function recoverRuns() {
   }
 }
 
-export function contextReport(botId, thread, extraEnv = {}) {
+export async function contextReport(botId, thread, extraEnv = {}) {
+  const bot = parseBot(q('SELECT * FROM bots WHERE id=?').get(botId));
+  if (!bot) throw new Error('No such bot');
+  await localGuard(bot);
   return new Promise((resolve, reject) => {
-    const bot = parseBot(q('SELECT * FROM bots WHERE id=?').get(botId));
-    if (!bot) return reject(new Error('No such bot'));
     if (thread.startsWith('room:')) return reject(new Error('Context details are available in one-to-one chats.'));
     if (q("SELECT 1 FROM runs WHERE bot_id=? AND thread=? AND status IN ('running','queued')").get(botId, thread)) return reject(new Error('The bot is working. Try again when it finishes.'));
     const session = q('SELECT session_id FROM sessions WHERE bot_id=? AND thread=?').get(botId, thread)?.session_id;
@@ -780,10 +788,10 @@ export function contextReport(botId, thread, extraEnv = {}) {
     if (Object.keys(mcp).length) args.push('--mcp-config', JSON.stringify({ mcpServers: mcp }));
     if (bot.model && !(bot.provider === 'local' && !activeLocalUrl())) args.push('--model', bot.model);
     const inBox = sandboxed(botId);
-    const [cmd, cmdArgs] = inBox ? wrap(CLAUDE_BIN, args, cwd, { homeRo: sandboxAccess(botId), sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN }) : [CLAUDE_BIN, args];
+    const [cmd, cmdArgs] = inBox ? wrap(CLAUDE_BIN, args, cwd, { homeRo: sandboxAccess(botId), sharedLogin: !localOnly() && !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN }) : [CLAUDE_BIN, args];
     const ctxId = `c${Date.now()}`;
     if (inBox) holdBoxedAuth(ctxId);
-    const child = spawn(cmd, cmdArgs, { cwd, env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...modelEnv(ctxId, inBox, bot.provider === 'local'), ...extraEnv }, cwd, inBox), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, cmdArgs, { cwd, env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...modelEnv(ctxId, inBox, bot.provider === 'local', bot.model), ...extraEnv }, cwd, inBox), stdio: ['ignore', 'pipe', 'pipe'] });
     child.on('close', () => releaseBoxedAuth(ctxId));
     let out = '', err = '';
     const timer = setTimeout(() => child.kill(), 60_000);

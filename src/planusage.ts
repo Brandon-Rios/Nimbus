@@ -1,13 +1,15 @@
 // Claude plan usage: the same numbers as Claude Code's /usage (% of the 5-hour and weekly limits used),
 // from Anthropic's OAuth usage endpoint with the login Claude Code keeps in ~/.claude/.credentials.json.
 // The endpoint isn't a documented API, so callers treat failures as "unknown".
-import { localKey } from './localhost.js';
+import { isCloudModel, localKey } from './localhost.js';
+import { localOnly } from './db.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
 let planCache = null; // { at, data }
 export async function getPlanUsage() {
+  if (localOnly()) return { ok: false, error: 'Local models only is on' };
   if (planCache && Date.now() - planCache.at < 60_000) return planCache.data;
   let data;
   try {
@@ -37,11 +39,12 @@ async function localModels(url) {
     const r = await fetch(`${url}/v1/models?limit=100`, { headers: { 'x-api-key': localKey(), authorization: `Bearer ${localKey()}`, 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(`Local model list failed (${r.status})`);
     const u = await r.json();
-    return { ok: true, models: (u.data || []).map((m) => ({ id: m.id, name: m.display_name || m.id })) };
+    return { ok: true, models: (u.data || []).filter((m) => !localOnly() || !isCloudModel(m.id)).map((m) => ({ id: m.id, name: m.display_name || m.id })) };
   } catch (e) { return { ok: false, error: e.message, models: [] }; }
 }
 export async function getModels(token = null, localUrl = '') {
   if (localUrl) return localModels(localUrl);
+  if (localOnly()) return { ok: false, error: 'Local models only is on', models: [] };
   const key = token || '';
   const hit = modelCaches.get(key);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data;

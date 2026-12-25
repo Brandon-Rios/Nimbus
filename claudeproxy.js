@@ -6,6 +6,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { claudeToken } from './claudeauth.js';
 import { redact } from './redact.js';
+import { localOnly } from './db.js';
 export const DUMMY_PREFIX = 'sk-ant-oat01-nimbus-';
 let port = 0;
 // Masks secrets (keys, tokens, passwords) in every string of a JSON request body, so a credential a bot read from a file
@@ -32,6 +33,10 @@ export function startClaudeProxy(listenPort, check) {
         if (!tok.startsWith(DUMMY_PREFIX) || !check(tok.slice(DUMMY_PREFIX.length))) {
             res.writeHead(401, { 'content-type': 'application/json' });
             return res.end('{"type":"error","error":{"type":"authentication_error","message":"Not a live Nimbus run"}}');
+        }
+        if (localOnly()) {
+            res.writeHead(403, { 'content-type': 'application/json' });
+            return res.end('{"type":"error","error":{"type":"permission_error","message":"Local models only is on"}}');
         }
         const real = claudeToken();
         if (!real || !req.url.startsWith('/v1/')) {

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR, getSetting, setSetting } from './db.js';
+import { DATA_DIR, getSetting, setSetting, localOnly } from './db.js';
 const KEY_FILE = path.join(DATA_DIR, 'secret.key');
 if (!fs.existsSync(KEY_FILE))
     fs.writeFileSync(KEY_FILE, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
@@ -38,8 +38,8 @@ export function claudeToken() {
         return null;
     }
 }
-// Extra environment for every Claude Code process.
-export const claudeEnv = () => { const t = claudeToken(); return t ? { CLAUDE_CODE_OAUTH_TOKEN: t } : {}; };
+// Extra environment for every Claude Code process. Local models only: nothing gets the Claude login.
+export const claudeEnv = () => { const t = localOnly() ? null : claudeToken(); return t ? { CLAUDE_CODE_OAUTH_TOKEN: t } : {}; };
 export function claudeStatus() {
     if (claudeToken())
         return { mode: 'token', at: Number(getSetting('claude_token_at')) || null };

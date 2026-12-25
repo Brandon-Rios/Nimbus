@@ -5,15 +5,43 @@
 //   - local_model_auto ('1' = on, the default): when your host is down or none is picked, use any host the scan found that is up.
 // A background check every minute keeps activeLocalUrl() current, so runner.js can read it without waiting on the network.
 import os from 'node:os';
-import { getSetting } from './db.js';
+import { getSetting, localOnly } from './db.js';
 export const SCAN_PORTS = [8080, 4000, 8000, 11434, 1234];
 const PROBE_MS = 900, CONCURRENCY = 96, CHECK_EVERY = 60_000, RESCAN_EVERY = 15 * 60_000;
-const state = { active: '', found: [], scannedAt: 0, scanning: null, up: new Map() }; // up: url -> boolean (last check)
+const state = { active: '', found: [], scannedAt: 0, scanning: null, up: new Map(), models: new Map(), info: new Map() }; // up: url -> boolean (last check)
 export const trimUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
 const configured = () => trimUrl(getSetting('local_model_url', 'NIMBUS_LOCAL_MODEL_URL'));
 const autoOn = () => String(getSetting('local_model_auto') ?? '1') !== '0';
 // The API key a host wants (e.g. PolyStrata with a key set). Hosts without one ignore it. Sent as x-api-key and as a Bearer token.
 export const localKey = () => String(getSetting('local_model_key', 'NIMBUS_LOCAL_MODEL_KEY') || '').trim() || 'local-model';
+// ---------- local models only (localonly.js) ----------
+// Is this address on this machine, the home network or a private VPN? Anything else isn't a local host.
+export function isPrivateUrl(url) {
+    let h;
+    try {
+        h = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    }
+    catch {
+        return false;
+    }
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(h))
+        return /^(127|10|192\.168|169\.254|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(h);
+    if (h.includes(':'))
+        return h === '::1' || /^f[cd]|^fe[89ab]/.test(h);
+    return !h.includes('.') || /\.(local|lan|home|internal|localdomain|home\.arpa|ts\.net)$/.test(h);
+}
+// Ollama lists models it runs in its own cloud next to the ones on your disk.
+export const isCloudModel = (id) => /[:-]cloud$/i.test(String(id || ''));
+const CLAUDE_NAME = /^(claude|haiku|sonnet|opus|fable|default|inherit)\b/i;
+// The model to ask this host for: the wanted one, or (none set, or a Claude name the host doesn't have) the loaded one, else its first.
+export function hostModel(url, wanted = '') {
+    const ids = (state.models.get(url) || []).filter((m) => !isCloudModel(m));
+    if (wanted && (ids.includes(wanted) || !CLAUDE_NAME.test(wanted)))
+        return wanted;
+    const loaded = state.info.get(url)?.model || state.found.find((f) => f.url === url)?.model;
+    return ids.includes(loaded) ? loaded : ids.find((m) => !/embed|rerank|whisper|tts/i.test(m)) || '';
+}
+const mayUse = (url) => !localOnly() || isPrivateUrl(url);
 const keyRejected = new Set(); // hosts that answered 401/403: up, but the key is missing or wrong
 // Does this URL serve Anthropic-style models? It must list models at /v1/models and have a /v1/messages route:
 // an empty POST there gets a 4xx error from a compatible server, and 404/405 from one that only speaks OpenAI.
@@ -39,7 +67,9 @@ export async function probe(url, ms = PROBE_MS, key = localKey()) {
             return denied ? null : { url, models: j.data.map((x) => x.id).filter(Boolean).slice(0, 50), noAnthropic: true };
         if (denied)
             return { url, models: [], needsKey: true };
-        return { url, models: j.data.map((x) => x.id).filter(Boolean).slice(0, 50) };
+        const models = j.data.map((x) => x.id).filter(Boolean).slice(0, 50);
+        state.models.set(url, models);
+        return { url, models };
     }
     catch {
         return null;
@@ -156,10 +186,10 @@ export async function scan({ subnets = localSubnets(), ports = SCAN_PORTS } = {}
 // Chooses the host runs use now: yours if it is up, else (auto on) the first found host that is up, else none (Claude).
 function pick() {
     const c = configured();
-    if (c && state.up.get(c))
+    if (c && state.up.get(c) && mayUse(c))
         return (state.active = c);
     if (autoOn()) {
-        const f = state.found.find((h) => state.up.get(h.url));
+        const f = state.found.find((h) => state.up.get(h.url) && mayUse(h.url));
         if (f)
             return (state.active = f.url);
     }
@@ -179,12 +209,14 @@ export async function check() {
         }
     }));
     pick();
+    if (localOnly() && state.active)
+        state.info.set(state.active, await identify(state.active)); // which model is loaded: the default for bots and helpers
     if (!state.active && autoOn() && Date.now() - state.scannedAt > RESCAN_EVERY)
         scan().catch(() => { });
     return status();
 }
-// The host runs go to right now, or '' for Claude. Synchronous: it reads the last check.
-export const activeLocalUrl = () => state.active;
+// The host runs go to right now, or '' for Claude (with local models only on: for nothing). Synchronous: it reads the last check.
+export const activeLocalUrl = () => (state.active && mayUse(state.active) ? state.active : '');
 // The host's live monitor numbers (PolyStrata's /metrics: state, speed, GPU, memory, history, recent requests), for the
 // monitor in Settings → Local model host. Fetched here with the key, so the browser never needs the key or plain HTTP.
 // The host in use, else the preferred one. Only the parts the monitor shows are passed on.
@@ -302,7 +334,7 @@ export async function testHost(rawUrl, typedKey = '') {
 }
 export function status() {
     return {
-        active: state.active, configured: configured(), auto: autoOn(),
+        active: activeLocalUrl(), configured: configured(), auto: autoOn(), configuredPublic: !!configured() && !isPrivateUrl(configured()),
         configuredUp: configured() ? !!state.up.get(configured()) : null,
         keyRejected: configured() ? keyRejected.has(configured()) : false, hasKey: localKey() !== 'local-model',
         hosts: state.found.map((f) => ({ ...f, up: !!state.up.get(f.url) })),

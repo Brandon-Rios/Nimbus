@@ -79,7 +79,7 @@ sudo pacman -U ./nimbus.*.pkg.tar.zst                    # Arch
 sudo nimbus setup
 ```
 
-Setup asks for Server or Solo and your login, installs Claude Code and starts Nimbus at boot. The package includes the Node.js it needs.
+Setup asks for Server or Solo, whether to use only models on your own hardware, and your login. It installs Claude Code and starts Nimbus at boot. The package includes the Node.js it needs.
 
 - Nimbus runs as its own `nimbus-server` user. Chats and bot files are in `/var/lib/nimbus`, settings in `/etc/nimbus/nimbus.env`.
 - `sudo nimbus login` signs in to Claude Code, `sudo nimbus logs` follows the log, and `nimbus help` lists the rest.
@@ -185,6 +185,7 @@ journalctl -u nimbus -f      # logs
 | `NIMBUS_WINDOW_BUDGET_USD` | — | If set, the sidebar meter shows % of this per 5 hours |
 | `NIMBUS_RUN_TIMEOUT_MIN` | `45` | Kill a run that takes longer than this |
 | `CLAUDE_BIN` | `claude` | Path to Claude Code |
+| `NIMBUS_LOCAL_ONLY` | — | `1` = local models only: no cloud model, no Claude account. The switch in Settings wins over this |
 | `NIMBUS_HTTPS_PORT` | `8443` | HTTPS port with a self-signed certificate (`0` = off) |
 | `NIMBUS_HOST` | `0.0.0.0` | Address Nimbus listens on: `0.0.0.0` = every interface, `127.0.0.1` = this machine only (use behind a local proxy) |
 | `NIMBUS_TRUSTED_PROXIES` | — | Reverse proxies in front of Nimbus (IPs, comma-separated), so login limits count the real device |
@@ -246,6 +247,11 @@ LiteLLM, on this machine or another one on your network.
 - Nimbus re-checks every minute and uses a host only while it answers. When none is up, bots use your Claude account,
   so a host going down never stops your bots. With nothing up, it rescans every 15 minutes.
 - While a local host is in use, the Model list shows that host's models and model routing is off.
+
+**No cloud at all:** turn on **Local models only** there, or choose it during setup. No bot or helper then uses a cloud
+model, bots stop instead of falling back to Claude, and you don't need a Claude account, plan or sign-in. Claude Code must
+still be installed, because it runs the bots' tools. Bots can still open websites. See the
+[guide](docs/guide/local-models.md#local-models-only).
 
 A host on another machine must listen on the network (`0.0.0.0`), not only on `127.0.0.1`.
 

@@ -8,10 +8,11 @@ usage() {
   cat <<'U'
 Usage: nimbus <command>
 
-  setup [--server|--solo] [--email you@example.com] [--yes]
+  setup [--server|--solo] [--local-models] [--email you@example.com] [--yes]
              Choose the login, install Claude Code and start Nimbus. Run it again to change these.
                --server  other devices on your network or VPN can connect (default)
                --solo    only this computer, at http://127.0.0.1:8787
+               --local-models  use only AI models on your own hardware: no Claude account needed
                --yes     no questions; without --email it makes a password
   login      Sign in to Claude Code as the Nimbus service user
   tui        Chat in the terminal
@@ -34,11 +35,12 @@ conf() { [ ! -f "$CONF" ] || sed -n "s/^$1=//p" "$CONF" | tail -1; }  # empty be
 
 setup() {
   need_root
-  local mode="" email="" yes=0 pick tz pw="" extra=""
+  local mode="" email="" yes=0 pick tz pw="" extra="" only=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --server|--solo) mode=${1#--} ;;
       --email) [ $# -ge 2 ] || die "--email needs an address"; email=$2; shift ;;
+      --local-models) only=1 ;;
       --yes) yes=1 ;;
       *) usage >&2; exit 2 ;;
     esac
@@ -60,6 +62,15 @@ Use that one, or back up its data folder and remove that file first."
       case "${pick:-1}" in 1) mode=server ;; 2) mode=solo ;; *) die "choose 1 or 2" ;; esac
     fi
   fi
+  if [ -z "$only" ]; then only=$(conf NIMBUS_LOCAL_ONLY)
+    if [ $yes = 0 ]; then
+      echo "Which AI will your bots use?"
+      echo "  1) Claude, ChatGPT, Gemini or your own models, chosen per bot (default)"
+      echo "  2) Only models on your own hardware (Ollama, LM Studio, llama.cpp, vLLM...), no Claude account needed"
+      read -r -p "Choose 1 or 2 [$([ "$only" = 1 ] && echo 2 || echo 1)]: " pick
+      case "$pick" in '') ;; 1) only=0 ;; 2) only=1 ;; *) die "choose 1 or 2" ;; esac
+    fi
+  fi
   if [ -z "$email" ]; then email=$(conf NIMBUS_ALLOWED_EMAILS); pw=$(conf NIMBUS_PASSWORD)
     if [ $yes = 0 ]; then
       read -r -p "Email(s) allowed to create an account, comma-separated${email:+ [$email]} (empty = shared password): " pick
@@ -76,10 +87,11 @@ Use that one, or back up its data folder and remove that file first."
   install -d -m 0755 /etc/nimbus
   local tmp; tmp=$(mktemp /etc/nimbus/.nimbus.env.XXXXXX)
   {
-    if [ -f "$CONF" ]; then grep -vE '^(NIMBUS_ALLOWED_EMAILS|NIMBUS_PASSWORD|NIMBUS_HOST|NIMBUS_DESKTOP_PORT|NIMBUS_HTTPS_PORT|TZ)=' "$CONF" || true
+    if [ -f "$CONF" ]; then grep -vE '^(NIMBUS_ALLOWED_EMAILS|NIMBUS_PASSWORD|NIMBUS_HOST|NIMBUS_DESKTOP_PORT|NIMBUS_HTTPS_PORT|NIMBUS_LOCAL_ONLY|TZ)=' "$CONF" || true
     else echo "# Nimbus settings, one NAME=value per line. See the README for the list. Apply with: sudo nimbus restart"; fi
     if [ -n "$email" ]; then echo "NIMBUS_ALLOWED_EMAILS=$email"; else echo "NIMBUS_PASSWORD=$pw"; fi
     [ -z "$tz" ] || echo "TZ=$tz"
+    [ "$only" != 1 ] || echo "NIMBUS_LOCAL_ONLY=1"
     printf '%s' "$extra"
   } > "$tmp"
   chmod 0600 "$tmp"; mv -f "$tmp" "$CONF"
@@ -90,7 +102,7 @@ Use that one, or back up its data folder and remove that file first."
     as_nimbus npm install -g --prefix "$HOME_DIR/.local" --no-audit --no-fund @anthropic-ai/claude-code >/dev/null ||
       echo "Couldn't install Claude Code. Check the internet connection and run 'sudo nimbus setup' again." >&2
   fi
-  if [ $yes = 0 ] && [ ! -f "$HOME_DIR/.claude/.credentials.json" ]; then
+  if [ $yes = 0 ] && [ "$only" != 1 ] && [ ! -f "$HOME_DIR/.claude/.credentials.json" ]; then
     read -r -p "Sign in to Claude now? You can also do it later in Nimbus under Settings. (y/n) [y]: " pick
     case "${pick:-y}" in [Yy]*) echo "Claude Code opens now. Sign in, then type /exit."; as_nimbus claude || true ;; esac
   fi
@@ -114,6 +126,7 @@ Use that one, or back up its data folder and remove that file first."
   fi
   if [ -n "$email" ]; then echo "  Choose Create account and use $email."
   else echo "  Password: $pw"; fi
+  [ "$only" != 1 ] || echo "  Then connect your model server in Settings > Local model host."
 }
 
 cmd=${1:-help}; [ $# -eq 0 ] || shift

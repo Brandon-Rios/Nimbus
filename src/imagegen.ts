@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { localOnly } from './db.js';
 import { PROVIDERS, parseLine, codexImages } from './providers.js';
 
 const MAX_AT_ONCE = 2;
@@ -25,6 +26,7 @@ export async function makeImage(description, { inputs = [], timeoutMs = 4 * 60 *
   const desc = String(description || '').trim();
   if (!desc) throw new Error('Describe the image to make');
   if (desc.length > 4000) throw new Error('Keep the description under 4,000 characters');
+  if (localOnly()) throw new Error('Local models only is on, and making images uses ChatGPT');
   if (running >= MAX_AT_ONCE) throw new Error('Two images are already being made; try again in a minute');
   running++;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-image-'));

@@ -1,8 +1,8 @@
 // Generated from src/db.ts by npm run build. Edit the TypeScript source.
 // The database (data/nimbus.db, SQLite built into Node): tables, settings, cached queries, each bot's folder and
 // the CLAUDE.md brief Nimbus writes for it.
-import { db, DATA_DIR, settingNumber, getSetting } from './database.js';
-export { db, DATA_DIR, settingNumber, getSetting, setSetting } from './database.js';
+import { db, DATA_DIR, settingNumber, getSetting, localOnly } from './database.js';
+export { db, DATA_DIR, settingNumber, getSetting, setSetting, localOnly } from './database.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promoteMemory } from './memory.js';
@@ -155,8 +155,8 @@ export function codeAgentId() {
     const r = q('SELECT id FROM bots WHERE hidden = 1 ORDER BY id LIMIT 1').get();
     if (r)
         return r.id;
-    return Number(q("INSERT INTO bots (name, role, color, effort, model, hidden, approval_rules) VALUES (?, 'Coding agent', '#8fb8ff', 'medium', 'sonnet', 1, ?)")
-        .run(CODE_AGENT_NAME, JSON.stringify(['Bash(git push*)', 'Bash(rm -rf*)', 'Bash(*gh pr merge*)'])).lastInsertRowid);
+    return Number(q("INSERT INTO bots (name, role, color, effort, model, provider, hidden, approval_rules) VALUES (?, 'Coding agent', '#8fb8ff', 'medium', ?, ?, 1, ?)")
+        .run(CODE_AGENT_NAME, ...(localOnly() ? ['', 'local'] : ['sonnet', 'claude']), JSON.stringify(['Bash(git push*)', 'Bash(rm -rf*)', 'Bash(*gh pr merge*)'])).lastInsertRowid);
 }
 function codeAgentBrief(bot) {
     return `# You are Code, the coding agent in Nimbus Code

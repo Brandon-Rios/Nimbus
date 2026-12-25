@@ -8,7 +8,9 @@
 // One Haiku call at a time, with daily caps (skill_learn_daily, default 5; user_learn_daily, default 10).
 import os from 'node:os';
 import { spawn } from 'node:child_process';
-import { q, db, getSetting, setSetting } from './db.js';
+import { q, db, getSetting, setSetting, localOnly } from './db.js';
+import { activeLocalUrl } from './localhost.js';
+import { localCall } from './localonly.js';
 import { afterRun, addMessage, CLAUDE_BIN, isUserSource } from './runner.js';
 import { readTrajectory, record } from './trajectory.js';
 import { claudeEnv } from './claudeauth.js';
@@ -67,8 +69,9 @@ export function afterRunLearn({ botId, thread, msg, source, runId, stopped }) {
 afterRun.push(afterRunLearn);
 
 // ---------- the cheap model call ----------
-// Haiku, no tools, no session, prompt on stdin. Resolves the reply text, or null on any failure.
+// Haiku (local models only: your host's model), no tools, no session, prompt on stdin. Resolves the reply text, or null on any failure.
 export function cheapCall(prompt) {
+  if (localOnly()) return localCall(prompt);
   return new Promise((ok) => {
     let out = '', done = false;
     const child = spawn(CLAUDE_BIN, ['-p', '--model', 'haiku', '--tools', '', '--no-session-persistence', '--output-format', 'json', '--strict-mcp-config'],
@@ -133,7 +136,7 @@ export async function kick() {
   try {
     for (;;) {
       const job = q("SELECT * FROM learn_jobs WHERE status='queued' ORDER BY id LIMIT 1").get();
-      if (!job) break;
+      if (!job || (localOnly() && !activeLocalUrl())) break; // host down: the job waits for the next sweep
       const kind = job.kind, switchOn = on(kind === 'user' ? 'user_learn' : 'skill_learn');
       if (!switchOn || usedToday(GROUP[kind]) >= (kind === 'user' ? userCap() : skillCap())) {
         q("UPDATE learn_jobs SET status='capped', done_at=unixepoch() WHERE id=?").run(job.id); continue;

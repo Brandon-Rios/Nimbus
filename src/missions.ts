@@ -13,7 +13,7 @@ type MissionDraft = Omit<Mission, 'id' | 'steps'> & {
 import { parsePlan, step } from './mission-plan.js';
 export { parsePlan };
 import { redact } from './redact.js';
-import { db, q } from './db.js';
+import { db, q, localOnly } from './db.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -240,7 +240,7 @@ export function importTeam(cfg) {
   const made = [];
   for (const b of cfg.bots) {
     check(typeof b.name === 'string' && b.name.trim(), 'Every bot needs a name.');
-    const provider = ['claude', 'local', 'openai', 'gemini'].includes(b.provider) ? b.provider : 'claude';
+    const provider = localOnly() ? 'local' : ['claude', 'local', 'openai', 'gemini'].includes(b.provider) ? b.provider : 'claude';
     const rules = (r) => JSON.stringify(Array.isArray(r) ? r.filter((x) => typeof x === 'string').slice(0, 100) : JSON.parse(typeof r === 'string' ? r : '[]'));
     const id = Number(
       q('INSERT INTO bots(name,role,instructions,color,effort,model,approval_rules,allow_rules,shape,template,provider) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(

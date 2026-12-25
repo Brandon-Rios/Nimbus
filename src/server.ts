@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, q, parseBot, botDir, writeBotBrief, DATA_DIR, getSetting, setSetting, codeAgentId, VISIBLE_BOTS_SQL, Capped } from './db.js';
+import { db, q, parseBot, botDir, writeBotBrief, DATA_DIR, getSetting, setSetting, codeAgentId, VISIBLE_BOTS_SQL, Capped, localOnly } from './db.js';
 import { registerMissions, registerInsights } from './missions.js';
 import { registerRunHistory } from './run-history.js';
 import { registerBoard } from './board.js';
@@ -34,6 +34,7 @@ import { startSignIn, submitSignInCode, cancelSignIn, signInState } from './sign
 import { sandboxStatus, sandboxWanted, toggleSandboxList, accessPath } from './sandbox.js';
 import { startScheduler, nextRun, isValidCron } from './scheduler.js';
 import { getPlanUsage, getModels } from './planusage.js';
+import { localOnlyStatus, setLocalOnly, startLocalOnly } from './localonly.js';
 import { activeLocalUrl, startLocalHosts, testHost, metrics as localMetrics, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
 import { registerPages } from './pages.js';
 import { registerUpdates, startUpdates } from './updates.js';
@@ -68,6 +69,7 @@ const ALLOWED_EMAILS = (process.env.NIMBUS_ALLOWED_EMAILS || '').split(',').map(
 const WINDOW_BUDGET = Number(process.env.NIMBUS_WINDOW_BUDGET_USD || 0);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
+startLocalOnly(); // local models only, when chosen during setup (localonly.js)
 recoverRuns();
 startScheduler();
 startLocalHosts(); // keeps the local model host in use current (localhost.js)
@@ -138,7 +140,7 @@ function state(req) {
   const codeAgent = botViews([parseBot(q('SELECT * FROM bots WHERE id=?').get(codeAgentId()))])[0];
   // How each thread's last run ended (Nimbus Code shows Failed on a session whose last run errored).
   const lastRun = Object.fromEntries(q("SELECT thread, status FROM runs WHERE id IN (SELECT MAX(id) FROM runs WHERE thread LIKE 't:%' GROUP BY thread)").all().map((r) => [r.thread, r.status]));
-  return { codeAgent, lastRun, moods: moods(), busyThreads, sideOrder, sideGroups, threads, projects, threadLimit: threadLimit(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: computersOn(), claude: claudeStatus(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
+  return { codeAgent, lastRun, moods: moods(), busyThreads, sideOrder, sideGroups, threads, projects, threadLimit: threadLimit(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: computersOn(), localOnly: localOnly(), claude: claudeStatus(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
 }
 
 function postToThread(thread, text, files = [], voice = null) {
@@ -546,19 +548,32 @@ route('GET', '/api/models', async (req, res, p, url) => {
   json(res, 200, await getModels(claudeEnv().CLAUDE_CODE_OAUTH_TOKEN || null, ''));
 });
 // Local model hosts (localhost.js): what is found and in use, re-check now, scan the network.
-route('GET', '/api/local-models', (req, res) => json(res, 200, localStatus()));
+route('GET', '/api/local-models', (req, res) => json(res, 200, { ...localStatus(), only: localOnlyStatus() }));
+// Local models only: { on, move } (move: cloud bots switch to the host, and back when it is turned off). Cloud runs under way are stopped.
+route('PUT', '/api/local-models/only', async (req, res) => {
+  const { on, move = true, smartApprove } = await body(req);
+  if (typeof smartApprove === 'boolean') setSetting('local_smart_approve', smartApprove ? '1' : '');
+  if (typeof on === 'boolean' && on !== localOnly()) {
+    const cloudRuns = on ? q("SELECT r.id FROM runs r LEFT JOIN run_models m ON m.run_id=r.id WHERE r.status='running' AND COALESCE(m.provider,'claude') != 'local'").all() : [];
+    setLocalOnly(on, move !== false);
+    for (const r of cloudRuns) stopRun(r.id);
+    await checkLocal().catch(() => {});
+    broadcast('state_changed', {});
+  }
+  json(res, 200, { ...localStatus(), only: localOnlyStatus() });
+});
 // Installers and app updates come from the build matching the address the request used (app-downloads.js).
 function appDirectory(req) {
   return downloadsFor(req.headers.host, isHttps(req), PUBLIC);
 }
 route('POST', '/api/local-models/test', async (req, res) => { const { url = '', key = '' } = await body(req); json(res, 200, await testHost(url, key)); });
 route('GET', '/api/local-models/metrics', async (req, res) => json(res, 200, await localMetrics()));
-route('POST', '/api/local-models/check', async (req, res) => json(res, 200, await checkLocal()));
-route('POST', '/api/local-models/scan', async (req, res) => { await scanLocal(); json(res, 200, localStatus()); });
+route('POST', '/api/local-models/check', async (req, res) => json(res, 200, { ...(await checkLocal()), only: localOnlyStatus() }));
+route('POST', '/api/local-models/scan', async (req, res) => { await scanLocal(); json(res, 200, { ...localStatus(), only: localOnlyStatus() }); });
 // Which AI providers can run, and whether each is signed in (providers.js).
 route('GET', '/api/providers', (req, res) => json(res, 200, providerIds().map((id) => ({ id, name: PROVIDERS[id].name, signedIn: id === 'local' ? !!activeLocalUrl() : signedIn(id) }))));
 // Sign-in for the OpenAI and Gemini CLIs (signin.js): start, paste the code, cancel, and what Settings shows.
-const providerRun = (fn) => (req, res, p) => { if (!providerIds().includes(p.id) || ['claude', 'local'].includes(p.id)) return json(res, 404, { error: 'No such provider' }); try { return fn(req, res, p); } catch (e) { return json(res, 400, { error: e.message }); } };
+const providerRun = (fn) => (req, res, p) => { if (!providerIds().includes(p.id) || ['claude', 'local'].includes(p.id)) return json(res, 404, { error: 'No such provider' }); if (localOnly() && req.method !== 'DELETE') return json(res, 409, { error: 'Local models only is on' }); try { return fn(req, res, p); } catch (e) { return json(res, 400, { error: e.message }); } };
 route('GET', '/api/providers/:id/models', providerRun((req, res, p) => json(res, 200, providerModels(p.id))));
 route('GET', '/api/providers/:id/signin', providerRun((req, res, p) => json(res, 200, signInState(p.id))));
 route('POST', '/api/providers/:id/signin', providerRun((req, res, p) => json(res, 200, startSignIn(p.id))));
@@ -618,6 +633,7 @@ route('POST', '/api/bots', async (req, res) => {
   const defaults = JSON.stringify(['Bash(git push*)', 'Bash(rm -rf*)', 'Bash(*gh pr merge*)', 'mcp__*send*', 'mcp__*delete*', 'mcp__*pay*', 'mcp__*create_event*']);
   const r = q('INSERT INTO bots (name, approval_rules) VALUES (?,?)').run(b.name.trim(), defaults);
   setBotSandbox(r.lastInsertRowid, b);
+  if (localOnly()) b.provider = 'local';
   json(res, 200, saveBot(r.lastInsertRowid, cleanBot(b)));
 });
 // Bot settings' "Run in the sandbox" box edits the one sandbox setting (sandbox.js toggleSandboxList), so Server settings stays in step.
@@ -897,6 +913,7 @@ route('POST', '/api/hook/browser', async (req, res) => {
 // `claude mcp list` health-checks each one, so it's slow: cache it and refresh in the background.
 let connCache = { at: 0, list: [], loading: null };
 function loadConnectors() {
+  if (localOnly()) return Promise.resolve(connCache.list = []); // the check signs in to claude.ai
   if (connCache.loading) return connCache.loading;
   connCache.loading = new Promise((resolve) => {
     execFile(CLAUDE_BIN, ['mcp', 'list'], { timeout: 90_000, cwd: DATA_DIR, env: { ...process.env, ...claudeEnv() } }, (err, out = '') => {
@@ -914,6 +931,7 @@ function loadConnectors() {
 }
 loadConnectors();
 async function claudeConnectors(fresh) {
+  if (localOnly()) return [];
   if (fresh || !connCache.at) await loadConnectors();
   else if (Date.now() - connCache.at > 5 * 60_000) loadConnectors();
   return connCache.list;
@@ -952,7 +970,7 @@ route('POST', '/api/templates/:id/add', (req, res, p) => {
     const pl = PLUGINS.find((x) => x.id === pid);
     if (pl && (pl.kind === 'claude' || installed.has(pid))) q('INSERT OR IGNORE INTO bot_plugins VALUES (?,?)').run(id, pid);
   }
-  json(res, 200, saveBot(id, {}));
+  json(res, 200, saveBot(id, localOnly() ? { provider: 'local' } : {}));
 });
 route('POST', '/api/plugins/:id', async (req, res, p) => {
   const pl = PLUGINS.find((x) => x.id === p.id);

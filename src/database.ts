@@ -94,6 +94,8 @@ export function setSetting(key: string, value: unknown) {
   if (value === '' || value == null) db.prepare('DELETE FROM settings WHERE key=?').run(key);
   else db.prepare('INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
 }
+// Local models only: no bot or helper may use a cloud model (localonly.js).
+export const localOnly = () => getSetting('local_only', 'NIMBUS_LOCAL_ONLY') === '1';
 
 if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'files')) db.exec("ALTER TABLE messages ADD COLUMN files TEXT DEFAULT '[]'");
 if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'queued')) db.exec('ALTER TABLE messages ADD COLUMN queued INTEGER DEFAULT 0');

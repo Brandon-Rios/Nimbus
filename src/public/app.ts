@@ -261,7 +261,8 @@ async function localAiCard() {
   const spare = s.hosts.filter((h) => h.url !== s.active);
   const sig = spare.map((h) => h.url).sort().join(' ');
   let html = '';
-  if (s.configured && s.keyRejected) html = `<h3>🔑 Your local AI needs its key</h3><p class="muted"><code>${esc(s.configured)}</code> is on but ${s.hasKey ? 'turned down the saved key' : 'wants an API key'}. Local bots use Claude until it’s fixed.</p>`;
+  if (s.configured && s.keyRejected) html = `<h3>🔑 Your local AI needs its key</h3><p class="muted"><code>${esc(s.configured)}</code> is on but ${s.hasKey ? 'turned down the saved key' : 'wants an API key'}. ${s.only.on ? 'Bots can’t run' : 'Local bots use Claude'} until it’s fixed.</p>`;
+  else if (s.only.on && !s.active) html = '<h3>Connect your local model host</h3><p class="muted">Local models only is on, so bots run once your host is connected and answering.</p>';
   else if (!s.active && spare.length && localStorage.localAiDismissed !== sig) {
     const h = spare[0];
     html = `<h3>Found an AI model on your network</h3><p class="muted">${esc(h.kind || 'A model host')} at <code>${esc(h.url.replace(/^https?:\/\//, ''))}</code>${h.model ? ` · ${esc(h.model)}` : ''}${h.context ? ` · ${Math.round(h.context / 1024)}K context` : ''}${spare.length > 1 ? ` and ${spare.length - 1} more` : ''}. Bots you set to <b>Local model host</b> can run on it, free and on your own hardware.</p>`;
@@ -2097,6 +2098,7 @@ function botModal(b?) {
   const isNew = !b;
   b = b || { name: '', role: '', instructions: '', color: characters.cloud[1], shape: 'none/none/cloud/calm/none', effort: 'medium', model: '',
     approval_rules: ['Bash(git push*)', 'Bash(rm -rf*)', 'Bash(*gh pr merge*)', 'mcp__*send*', 'mcp__*delete*', 'mcp__*pay*', 'mcp__*create_event*'], allow_rules: [] };
+  const was = isNew && S.data.localOnly ? 'local' : b.provider || 'claude';
   let color = b.color;
   const look = outfit(b);
   let autoColor = color === characters[look.body][1], autoFace = look.face === characters[look.body][2];
@@ -2116,7 +2118,7 @@ function botModal(b?) {
     <label class="field">Role (one line)<input id="f-role" value="${esc(b.role)}" placeholder="Gets my inbox to zero and drafts replies"></label>
     <label class="field">Instructions<textarea id="f-instr" rows="6" placeholder="What this bot is for, how it should work, what tools or folders to use…">${esc(b.instructions)}</textarea></label>
     <div class="two">
-      <label class="field">Provider<select id="f-provider">${[['claude', 'Claude'], ['local', 'Local model host'], ['openai', 'OpenAI (ChatGPT plan)'], ['gemini', 'Gemini (Google plan)']].map(([v, l]) => `<option value="${v}" ${(b.provider || 'claude') === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">OpenAI and Gemini bots run on your ChatGPT or Google plan. Sign in first in Settings → Account.</span></label>
+      <label class="field">Provider<select id="f-provider">${[['claude', 'Claude'], ['local', 'Local model host'], ['openai', 'OpenAI (ChatGPT plan)'], ['gemini', 'Gemini (Google plan)']].filter(([v]) => !S.data.localOnly || v === 'local' || v === was).map(([v, l]) => `<option value="${v}" ${was === v ? 'selected' : ''}>${l}${S.data.localOnly && v !== 'local' ? ' (off)' : ''}</option>`).join('')}</select><span class="hint">${S.data.localOnly ? 'Local models only is on, so bots run on your own host.' : 'OpenAI and Gemini bots run on your ChatGPT or Google plan. Sign in first in Settings → Account.'}</span></label>
       <label class="field">Effort<select id="f-effort">${EFFORTS.map(([v, l]) => `<option value="${v}" ${b.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">Lower effort uses less of your plan.</span></label>
       <label class="field">Model<span id="f-model-wrap"></span></label>
     </div>
@@ -2168,7 +2170,7 @@ function botModal(b?) {
     const mine = (b.provider || 'claude') === (local ? 'local' : 'claude') ? b.model || '' : '';
     if (!r?.ok) {
       if (!local) { hint.textContent = `Couldn’t load models (${r?.error || 'unknown error'}); Default is used.`; return; }
-      hint.innerHTML = 'No local model host is connected yet, so this bot runs on Claude until one is. <button type="button" class="link" data-local-setup>Set one up</button>';
+      hint.innerHTML = `No local model host is connected yet, so this bot ${S.data.localOnly ? 'can’t run' : 'runs on Claude'} until one is. <button type="button" class="link" data-local-setup>Set one up</button>`;
       (hint.querySelector('[data-local-setup]') as HTMLElement).onclick = () => localModelModal({ setup: true });
       return;
     }
@@ -2176,7 +2178,7 @@ function botModal(b?) {
     sel.innerHTML = `<option value="">Default</option>${mine && !known.has(mine) ? `<option value="${esc(mine)}">${esc(mine)}</option>` : ''}`
       + r.models.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
     (sel as HTMLInputElement).value = mine;
-    hint.textContent = local ? 'Models on your local model host. When it’s down, this bot runs on Claude.' : 'Models available on your Claude plan.';
+    hint.textContent = local ? `Models on your local model host. When it’s down, this bot ${S.data.localOnly ? 'stops and says so' : 'runs on Claude'}.` : 'Models available on your Claude plan.';
   }).catch((e) => { $('#f-model-hint', el).textContent = `Couldn’t load models (${e.message}); Default is used.`; });
   const provField = (prov) => {
     if (prov === 'claude' || prov === 'local') { $('#f-model-wrap', el).innerHTML = '<select id="f-model"><option value="">Default</option></select><span class="hint" id="f-model-hint">Loading models…</span>'; return loadClaudeModels(prov === 'local'); }
@@ -2207,7 +2209,7 @@ function botModal(b?) {
     hint.textContent = s.works ? 'Sees only its own folder and Nimbus’s tools. Your keys, ~/.ssh, other bots and Nimbus’s data stay hidden.'
       : 'bwrap doesn’t work on this server, so a bot set to the sandbox won’t run. See Server settings → Bot sandbox.';
   }).catch((e) => { $('#f-sandbox-hint', el).textContent = `Couldn’t check the sandbox (${e.message}).`; });
-  provField(b.provider || 'claude');
+  provField(was);
   el.addEventListener('input', (e) => { if (e.target.id === 'f-color') { autoColor = false; setColor(e.target.value); } });
   el.addEventListener('click', async (e) => {
     const sw = e.target.closest('[data-color]');

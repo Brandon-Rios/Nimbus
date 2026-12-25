@@ -2,7 +2,7 @@
 import { parsePlan, step } from './mission-plan.js';
 export { parsePlan };
 import { redact } from './redact.js';
-import { db, q } from './db.js';
+import { db, q, localOnly } from './db.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -225,7 +225,7 @@ export function importTeam(cfg) {
     const made = [];
     for (const b of cfg.bots) {
         check(typeof b.name === 'string' && b.name.trim(), 'Every bot needs a name.');
-        const provider = ['claude', 'local', 'openai', 'gemini'].includes(b.provider) ? b.provider : 'claude';
+        const provider = localOnly() ? 'local' : ['claude', 'local', 'openai', 'gemini'].includes(b.provider) ? b.provider : 'claude';
         const rules = (r) => JSON.stringify(Array.isArray(r) ? r.filter((x) => typeof x === 'string').slice(0, 100) : JSON.parse(typeof r === 'string' ? r : '[]'));
         const id = Number(q('INSERT INTO bots(name,role,instructions,color,effort,model,approval_rules,allow_rules,shape,template,provider) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(b.name.trim().slice(0, 60), String(b.role || '').slice(0, 200), String(b.instructions || '').slice(0, 20000), /^#[0-9a-f]{6}$/i.test(b.color) ? b.color : '#c9c2f0', ['low', 'medium', 'high', 'xhigh', 'max'].includes(b.effort) ? b.effort : 'medium', String(b.model || '').slice(0, 100), rules(b.approval_rules), rules(b.allow_rules), String(b.shape || 'blob').slice(0, 20), String(b.template || '').slice(0, 60), provider).lastInsertRowid);
         for (const sk of (b.skills || []).slice(0, 30)) {

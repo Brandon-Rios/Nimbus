@@ -477,6 +477,10 @@ export function providerModal(id) {
 function localModelModal({ setup = false } = {}) {
     const el = modal(`<div class="modal-head"><h2>Local model host</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
     <p class="lm-status">Loading…</p>
+    <label class="toggle-row lm-only"><span class="p-icon" style="width:34px;height:34px;background:#1f5b46">${ICON.lock}</span>
+      <span class="m-text"><b>Local models only</b><span class="lm-only-note">No bot or helper uses a cloud model. No Claude account needed.</span></span>
+      <input type="checkbox" class="switch" id="lm-only" disabled></label>
+    <div class="lm-only-more" hidden></div>
     <div class="lm-monitor"></div>
     <details class="lm-connect"><summary>Connect a host</summary>
       <p class="muted small">Run AI models on your own computer (for example with PolyStrata) and Nimbus bots set to <b>Local model host</b> use it.
@@ -502,7 +506,7 @@ function localModelModal({ setup = false } = {}) {
       </ol>
     </details>
     <label class="check"><input type="checkbox" id="lm-auto"> If the saved host is down, use another working host found on the network</label>
-    <p class="muted small">Local bots run on the host only while it answers. When it’s down they use your Claude account.</p>
+    <p class="muted small lm-fallback"></p>
     <div class="modal-foot"><button class="btn left" data-clear>Disconnect</button><button class="btn" data-close>Close</button></div>`);
     const stopMon = mountMonitor($('.lm-monitor', el), { api, esc });
     new MutationObserver((_, o) => { if (!el.isConnected) {
@@ -515,11 +519,56 @@ function localModelModal({ setup = false } = {}) {
     const fmtHost = (h) => `<b>${esc(h.kind || 'Model host')}</b> <code>${esc(h.url.replace(/^https?:\/\//, ''))}</code>
     <span class="muted">${h.model ? esc(h.model) : h.models?.[0] ? esc(h.models[0]) : ''}${h.context ? ` · ${Math.round(h.context / 1024)}K context` : ''}</span>
     ${h.tooOld || h.noAnthropic ? '<span class="lm-badge key">needs an update</span>' : h.needsKey ? '<span class="lm-badge key">needs a key</span>' : h.up ? '<span class="lm-badge ok">ready</span>' : ''}`;
+    const only = $('#lm-only', el), more = $('.lm-only-more', el);
+    function drawOnly(s) {
+        const o = s.only;
+        only.checked = o.on;
+        only.disabled = false;
+        $('.lm-fallback', el).textContent = o.on ? 'When your host is down, bots stop and say so. Nothing goes to a cloud model.'
+            : 'Local bots run on the host only while it answers. When it’s down they use your Claude account.';
+        more.hidden = !o.on;
+        if (!o.on)
+            return;
+        const warn = s.configuredPublic ? 'Your saved host has a public internet address, so it isn’t used in this mode.'
+            : o.cloudBots.length ? `Still set to a cloud model, so they won’t run: ${o.cloudBots.join(', ')}.` : '';
+        more.innerHTML = `${warn ? `<p class="small">⚠ ${esc(warn)}</p>` : ''}
+      <p class="muted small">${o.model ? `Bots without a model of their own, and the helpers, use <code>${esc(o.model)}</code>.` : 'No model to use yet.'}
+        ${o.sees === false ? ' It can’t see images, so image tags are off.' : ''} Making images needs ChatGPT, so it’s off. Bots can still open websites.</p>
+      <label class="check"><input type="checkbox" id="lm-smart" ${o.smartApprove ? 'checked' : ''}> Let this model decide on commands in Smart auto-approve. Small models make mistakes; off means those commands ask you.</label>`;
+    }
+    only.addEventListener('change', async () => {
+        const on = only.checked, names = last?.only.cloudBots || [];
+        if (on && !await askConfirm(`Turn on Local models only?${names.length ? ` These bots move to your local host: ${names.join(', ')}. They go back to what they were when you turn this off.` : ''} Cloud tasks running now are stopped.`, { ok: 'Turn on' })) {
+            only.checked = false;
+            return;
+        }
+        try {
+            draw(await api('/api/local-models/only', { method: 'PUT', body: { on } }));
+            toast(on ? 'Local models only is on' : 'Local models only is off');
+        }
+        catch (err) {
+            toast(err.message);
+            load();
+        }
+    });
+    more.addEventListener('change', async (e) => {
+        if (e.target.id !== 'lm-smart')
+            return;
+        try {
+            draw(await api('/api/local-models/only', { method: 'PUT', body: { smartApprove: e.target.checked } }));
+            toast('Saved');
+        }
+        catch (err) {
+            toast(err.message);
+            load();
+        }
+    });
     function draw(s) {
         last = s;
+        drawOnly(s);
         st.innerHTML = s.active ? `✅ Connected: ${s.configuredHost ? esc(s.configuredHost.kind) + ' at ' : ''}<code>${esc(s.active)}</code>${s.active !== s.configured ? ' (found on the network)' : ''}`
             : s.configured && s.keyRejected ? `🔑 <code>${esc(s.configured)}</code> is on but ${s.hasKey ? 'turned down the API key' : 'wants an API key'}. Paste it below and test.`
-                : s.configured && s.configuredUp === false ? `⚠ <code>${esc(s.configured)}</code> isn’t answering. Local bots use Claude until it’s back.`
+                : s.configured && s.configuredUp === false ? `⚠ <code>${esc(s.configured)}</code> isn’t answering. ${s.only.on ? 'Bots can’t run' : 'Local bots use Claude'} until it’s back.`
                     : 'Not connected. Follow the steps below to use a model running on your own computer.';
         $('.lm-monitor', el).hidden = !s.active;
         if (!s.active && !s.configured || setup && !box.dataset.initialized)
@@ -611,12 +660,12 @@ function localModelModal({ setup = false } = {}) {
         if (e.target.closest('[data-test]'))
             return test();
         if (e.target.closest('[data-clear]'))
-            return save({ local_model_url: '', local_model_key: '' }, 'Disconnected: Local bots use Claude');
+            return save({ local_model_url: '', local_model_key: '' }, last?.only.on ? 'Disconnected' : 'Disconnected: Local bots use Claude');
         if (e.target.closest('[data-save]') && tested) {
             const body = { local_model_url: tested };
             if (keyIn.value.trim())
                 body.local_model_key = keyIn.value.trim();
-            await save(body, 'Connected. Set a bot’s Provider to Local model host to use it.');
+            await save(body, last?.only.on ? 'Connected. Your bots use it now.' : 'Connected. Set a bot’s Provider to Local model host to use it.');
             keyIn.value = '';
             checks.innerHTML = '';
             saveBtn.disabled = true;
@@ -629,7 +678,7 @@ function localModelModal({ setup = false } = {}) {
 }
 function claudeModal() {
     const c = S.data.claude || { mode: 'none' };
-    const status = c.mode === 'token' ? `✅ Connected with a Claude token${c.at ? ` since ${new Date(c.at * 1000).toLocaleDateString()}` : ''}. All bots use this account.`
+    const status = S.data.localOnly ? 'Local models only is on, so no Claude account is needed or used. You can change that in Settings → Local model host.' : c.mode === 'token' ? `✅ Connected with a Claude token${c.at ? ` since ${new Date(c.at * 1000).toLocaleDateString()}` : ''}. All bots use this account.`
         : c.mode === 'login' ? '✅ Using the server’s own Claude Code login. Paste a token below to use a different account instead.'
             : '⚠ No Claude account yet. Bots can’t run until you connect one.';
     const el = modal(`<div class="modal-head"><h2>Claude account</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>

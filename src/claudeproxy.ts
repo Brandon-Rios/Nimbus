@@ -5,6 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { claudeToken } from './claudeauth.js';
 import { redact } from './redact.js';
+import { localOnly } from './db.js';
 
 export const DUMMY_PREFIX = 'sk-ant-oat01-nimbus-';
 let port = 0;
@@ -30,6 +31,7 @@ export function startClaudeProxy(listenPort, check) {
       res.writeHead(401, { 'content-type': 'application/json' });
       return res.end('{"type":"error","error":{"type":"authentication_error","message":"Not a live Nimbus run"}}');
     }
+    if (localOnly()) { res.writeHead(403, { 'content-type': 'application/json' }); return res.end('{"type":"error","error":{"type":"permission_error","message":"Local models only is on"}}'); }
     const real = claudeToken();
     if (!real || !req.url.startsWith('/v1/')) { res.writeHead(404); return res.end(); }
     const chunks = [];

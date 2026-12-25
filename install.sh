@@ -121,7 +121,9 @@ else
   grep -q '.npm-global/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> "$HOME/.bashrc"
   have claude && ok "Claude Code installed" || die "Claude Code didn't install. Try: npm install -g @anthropic-ai/claude-code"
 fi
-if [ -f "$HOME/.claude/.credentials.json" ]; then ok "Claude Code is logged in"
+ask NIMBUS_LOCAL_ONLY "Use only AI models on your own hardware, with no Claude account? (y/n)" "$(grep -q '^NIMBUS_LOCAL_ONLY=1' .env 2>/dev/null && echo y || echo n)"
+if yesno "$NIMBUS_LOCAL_ONLY"; then ok "Local models only: no Claude sign-in needed. Connect your model server in Settings → Local model host"
+elif [ -f "$HOME/.claude/.credentials.json" ]; then ok "Claude Code is logged in"
 else
   warn "Claude Code isn't logged in yet. It opens now: sign in with your Claude account, then type /exit."
   if [ $YES = 0 ] && [ -r /dev/tty ]; then claude < /dev/tty > /dev/tty || true; fi
@@ -145,6 +147,8 @@ else
   } > .env
   ok "Wrote .env"
 fi
+sed -i '/^NIMBUS_LOCAL_ONLY=/d' .env
+if yesno "$NIMBUS_LOCAL_ONLY"; then echo "NIMBUS_LOCAL_ONLY=1" >> .env; fi
 
 bold "4/6  Voice dictation (optional, ~1 GB, runs on this server)"
 ask NIMBUS_DICTATION "Set up voice dictation with whisper.cpp? (y/n)" "y"

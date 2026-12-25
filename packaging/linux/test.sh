@@ -59,9 +59,13 @@ up "answers after the upgrade"
 check "the new version is running" '[ "$(systemctl show -p MainPID --value nimbus)" != "$(cat /root/pid)" ]'
 check "reports the new version" "nimbus api GET /api/update > /root/update; grep -Eq '\"version\": *\"[0-9]' /root/update && ! grep -Eq '\"version\": *\"0\.0\.1\"' /root/update"
 check "chats and settings kept" 'nimbus api GET /api/state | grep -q "Upgrade test" && grep -q test@example.com /etc/nimbus/nimbus.env'
-run 'nimbus setup --yes --solo'
+run 'nimbus setup --yes --solo --local-models'
 up "Solo answers"
 check "Solo listens on this computer only" '! ss -Hltn | grep -E ":(8787|8443) " | grep -v "127.0.0.1:"'
+
+check "local models only is on, without a Claude sign-in" 'nimbus api GET /api/local-models | tr -d " \n" | grep -q "\"only\":{\"on\":true"'
+run 'nimbus setup --yes --solo'
+check "a later setup keeps local models only" 'grep -qx NIMBUS_LOCAL_ONLY=1 /etc/nimbus/nimbus.env'
 
 step "Remove"
 run "$del"

@@ -16,6 +16,7 @@ function page(title, intro, wide = true) {
 }
 // ---------- Auto-approve ----------
 export async function autoApprovePage() {
+    const judge = (by) => (by === 'haiku' ? 'Haiku' : by === 'local' ? 'local model' : 'rule');
     const el = page('Auto-approve', 'Fewer interruptions: commands that clearly can’t hurt anything run without asking you. Pushes, sends, payments, deletes outside /tmp, restarts and stops always ask.');
     const draw = async () => {
         let d;
@@ -30,10 +31,10 @@ export async function autoApprovePage() {
         el.querySelector('.ex-main').innerHTML = `<div class="aa-opts">
       ${opt('off', 'Off', 'Every gated command asks you, like before.')}
       ${opt('rules', 'Rules only (free)', 'Read-only commands (status, logs, ls, cat, GET requests) and clearing scratch folders in /tmp run on their own. No Claude used.')}
-      ${opt('smart', 'Smart', 'Rules first; anything they can’t decide gets a quick Haiku check (a few cents a week). Haiku can only say “safe” or “ask you”, and when it asks, it says why.')}</div>
+      ${opt('smart', 'Smart', 'Rules first; anything they can’t decide gets a quick ' + (!d.localOnly ? 'Haiku check (a few cents a week). Haiku can only say “safe” or “ask you”, and when it asks, it says why.' : d.localSmart ? 'check by your local model, which can only say “safe” or “ask you”.' : 'check. Local models only is on and your local model isn’t allowed to decide, so those ask you. Change that in Settings → Local model host.'))}</div>
       <p class="small muted">This week: ${wk('rules', 'allow')} approved by rules${d.mode === 'smart' || wk('haiku', 'allow') + wk('haiku', 'ask') ? ` · ${wk('haiku', 'allow')} approved by Haiku · ${wk('haiku', 'ask')} sent to you by Haiku` : ''}.</p>
       <h3 class="ex-h">Recent decisions</h3>
-      <div class="ex-list">${d.log.map((a) => `<div class="ex-row"><span class="ex-dot ${a.verdict === 'allow' ? 'up' : 'down'}"></span><span class="ex-grow"><b>${X.esc(a.bot || '')} <span class="muted">· ${a.verdict === 'allow' ? 'ran without asking' : 'asked you'} · ${a.by === 'haiku' ? 'Haiku' : 'rule'} · ${ago(a.at)}</span></b><code class="aa-cmd">${X.esc(a.input.slice(0, 300))}</code>${a.why ? `<small>${X.esc(a.why)}</small>` : ''}</span></div>`).join('') || '<p class="muted">Nothing yet.</p>'}</div>`;
+      <div class="ex-list">${d.log.map((a) => `<div class="ex-row"><span class="ex-dot ${a.verdict === 'allow' ? 'up' : 'down'}"></span><span class="ex-grow"><b>${X.esc(a.bot || '')} <span class="muted">· ${a.verdict === 'allow' ? 'ran without asking' : 'asked you'} · ${judge(a.by)} · ${ago(a.at)}</span></b><code class="aa-cmd">${X.esc(a.input.slice(0, 300))}</code>${a.why ? `<small>${X.esc(a.why)}</small>` : ''}</span></div>`).join('') || '<p class="muted">Nothing yet.</p>'}</div>`;
     };
     el.addEventListener('change', async (e) => {
         if (e.target.name !== 'aa')
