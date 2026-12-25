@@ -27,12 +27,14 @@ test('Codex passes the model when a bot picks one', () => {
   eq(c.args[c.args.indexOf('-m') + 1], 'gpt-5');
 });
 
-test('Gemini runs headless with stream JSON and its approval mode set to ask', () => {
-  const c = buildCommand('gemini', { prompt: 'hi', cwd: '/tmp/bot', model: 'gemini-2.5-pro' });
-  eq(c.args[c.args.indexOf('-o') + 1], 'stream-json');
-  eq(c.args[c.args.indexOf('--approval-mode') + 1], 'default');
+test('Gemini runs through Antigravity headless with stream JSON, resuming its conversation', () => {
+  const c = buildCommand('gemini', { prompt: 'hi', cwd: '/tmp/bot', model: 'gemini-2.5-pro', resume: 'conv-1' });
+  eq(c.args[c.args.indexOf('--output-format') + 1], 'stream-json');
   eq(c.args[c.args.indexOf('-p') + 1], 'hi', 'prompt');
-  eq(c.args[c.args.indexOf('-m') + 1], 'gemini-2.5-pro');
+  eq(c.args[c.args.indexOf('--conversation') + 1], 'conv-1');
+  eq(c.args.includes('--mode'), false, 'default mode');
+  eq(c.args.includes('--disable-slash-commands'), false, 'that flag would switch plan mode off');
+  eq(c.args.includes('--model'), false, 'an old Gemini CLI model id falls back to the default');
 });
 
 test('Claude is not built here (runner.js still owns it)', () => {
@@ -67,28 +69,38 @@ test('Codex: session start gives its id (where images are saved); turn start is 
   eq(parseLine('openai', '{"type":"turn.started"}'), []);
 });
 
-test('Gemini: an assistant message becomes a text event', () => {
-  eq(parseLine('gemini', '{"type":"message","role":"assistant","content":"Hi there","delta":true}'), [{ kind: 'text', text: 'Hi there' }]);
+test('Gemini: the init event carries the conversation to resume', () => {
+  eq(parseLine('gemini', '{"event":"init","conversation_id":"c1","init":{"cwd":"/tmp"}}'), [{ kind: 'session', id: 'c1' }]);
 });
 
-test('Gemini: a user message is ignored (it is the prompt echoed back)', () => {
-  eq(parseLine('gemini', '{"type":"message","role":"user","content":"hi"}'), []);
+test('Gemini: text arrives in pieces on agent_response steps', () => {
+  eq(parseLine('gemini', '{"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"PO"}}'), [{ kind: 'text', text: 'PO' }]);
+  eq(parseLine('gemini', '{"event":"step_update","step_update":{"conversation_id":"c1","step_index":0,"state":"DONE","step_type":"user_input"}}'), []);
 });
 
-test('Gemini: a tool call and its result', () => {
-  eq(parseLine('gemini', '{"type":"tool_use","tool_name":"run_shell_command","tool_id":"g1","parameters":{"command":"pwd"}}'),
-    [{ kind: 'tool', id: 'g1', name: 'Bash', input: { command: 'pwd' } }]);
-  eq(parseLine('gemini', '{"type":"tool_result","tool_id":"g1","status":"success","output":"/tmp\\n"}'),
-    [{ kind: 'tool_result', id: 'g1', ok: true, text: '/tmp\n' }]);
+test('Gemini: a tool step, and a refused one', () => {
+  eq(parseLine('gemini', '{"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"pwd"}}}}'),
+    [{ kind: 'tool', id: 'c1:2', name: 'Bash', input: { command: 'pwd' } }, { kind: 'tool_result', id: 'c1:2', ok: true, text: '' }]);
+  const ev = parseLine('gemini', '{"event":"step_update","step_update":{"conversation_id":"c1","step_index":3,"state":"ERROR","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"/x"},"error":{"message":"denied"}}}}');
+  eq(ev[0].kind === 'tool' && ev[0].name, 'Write');
+  eq(ev[1], { kind: 'tool_result', id: 'c1:3', ok: false, text: 'denied' });
 });
 
-test('Gemini: the result line is the done event with token counts', () => {
-  const ev = parseLine('gemini', '{"type":"result","status":"success","stats":{"input_tokens":80,"output_tokens":12}}');
-  eq(ev, [{ kind: 'done', ok: true, usage: { input: 80, output: 12 } }]);
+test('Gemini: the result is the done event with token counts', () => {
+  eq(parseLine('gemini', '{"event":"result","result":{"status":"SUCCESS","response":"PONG","usage":{"input_tokens":80,"output_tokens":12}}}'),
+    [{ kind: 'done', ok: true, usage: { input: 80, output: 12 } }]);
+  eq(parseLine('gemini', '{"event":"result","result":{"status":"ERROR","error":"Rate limit hit"}}')[1], { kind: 'error', message: 'Rate limit hit' });
 });
 
-test('Gemini: an error line is an error event', () => {
-  eq(parseLine('gemini', '{"type":"error","message":"Rate limit hit"}'), [{ kind: 'error', message: 'Rate limit hit' }]);
+test('Gemini: the reader shows each tool once and joins the text pieces', () => {
+  const trace = { steps: [] as {state?:string; cmd?:string}[] }, r = createProviderReader('gemini', trace as never);
+  const step = (o) => JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'c1', ...o } }) + '\n';
+  const tool = { step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'ls' } } };
+  r.feed(step({ step_index: 1, state: 'ACTIVE', ...tool }) + step({ step_index: 1, state: 'DONE', ...tool }));
+  r.feed(step({ step_index: 2, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'PO' }) + step({ step_index: 2, state: 'DONE', step_type: 'agent_response', text_delta: 'NG' }));
+  eq(r.result.finalText, 'PONG');
+  eq(trace.steps.length, 1, 'each tool shows once');
+  eq([trace.steps[0].cmd, trace.steps[0].state], ['ls', 'done']);
 });
 
 test('unknown events and non-JSON lines are ignored, never thrown', () => {
@@ -128,9 +140,8 @@ test('reader: a Codex run fills the trace steps and the final text, across split
 test('reader: a failed command is an error step; a turn failure is an error result', () => {
   const trace = { steps: [] };
   const r = createProviderReader('gemini', trace, {});
-  r.feed('{"type":"tool_use","tool_name":"run_shell_command","tool_id":"g1","parameters":{"command":"false"}}\n');
-  r.feed('{"type":"tool_result","tool_id":"g1","status":"error","output":"exit 1"}\n');
-  r.feed('{"type":"error","message":"Rate limit hit"}\n');
+  r.feed('{"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"false"},"error":{"message":"exit 1"}}}}\n');
+  r.feed('{"event":"result","result":{"status":"ERROR","error":"Rate limit hit"}}\n');
   eq(trace.steps[0].state, 'error');
   eq(r.result.isError, true);
   eq(r.result.finalText, 'Rate limit hit', 'the error text is the reply when there is no text');

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createThread, threadBot, canUseProject } from './threads.js';
 import * as Code from './code.js';
+import { lookup, withdraw } from './checks.js';
 import { bwrapWorks } from './sandbox.js';
 import { isValidCron } from './scheduler.js';
 import { botDir } from './db.js';
@@ -119,19 +120,17 @@ export function routingNote(x, route) {
 }
 const hasChecks = (m) => !!(m.checks && (m.checks.tests || m.checks.files.length || m.checks.health));
 const preparing = new Set(); // threads whose isolated worktree is being created
-const checking = new Map(); // `${mission}:${step}` -> { ok, detail } once the async checks finish
+const setupFailed = new Map(); // thread -> why its isolated worktree couldn't be created
+const probing = new Map(); // `${mission}:${step}` -> null while the probes run, then their evidence
 // Server-side evidence: the tool trace and a bot's report can't establish correctness by themselves.
-export async function runChecks(m, s) {
+// Probes: instant looks at files the task must leave behind and an address that must respond.
+async function probe(m, s) {
     const out = [];
     const cwd = Code.workDir(s.thread).cwd;
     for (const f of m.checks.files) {
         const full = path.resolve(cwd, f);
         const ok = full.startsWith(path.resolve(cwd) + path.sep) && fs.existsSync(full);
         out.push({ check: 'file ' + f, ok });
-    }
-    if (m.checks.tests) {
-        const r = await Code.runTests(s.thread).catch((e) => ({ ok: false, out: e.message, cmd: '' }));
-        out.push({ check: 'tests ' + (r.cmd || ''), ok: r.ok, detail: clip(r.out, 1500) });
     }
     if (m.checks.health) {
         let ok = false, detail = '';
@@ -145,7 +144,33 @@ export async function runChecks(m, s) {
         }
         out.push({ check: 'health ' + m.checks.health, ok, detail });
     }
-    return { ok: out.every((x) => x.ok), detail: out };
+    return out;
+}
+// The project's tests for a finished task. The step keeps the check's id, so a restart picks up where it was.
+// Returns null until there is an answer.
+function testEvidence(s) {
+    const start = (tries) => { s.tests = { id: Code.startTests(s.thread), tries }; return null; };
+    try {
+        if (!s.tests)
+            return start(1);
+        const r = lookup(s.tests.id);
+        if (!r || r.state === 'interrupted')
+            return start(s.tests.tries); // Nimbus restarted: that run proves nothing
+        if (r.state === 'waiting' || r.state === 'running')
+            return null;
+        // Files changed while the tests ran: once more, since the result may be about neither version.
+        if (r.moved && s.tests.tries < 2)
+            return start(2);
+        return { check: 'tests ' + r.cmd, ok: r.state === 'passed', detail: clip(r.out, 1500), ...(r.moved ? { note: 'Files changed during the check.' } : {}) };
+    }
+    catch (e) {
+        return { check: 'tests', ok: false, detail: clip(e.message, 1500) };
+    }
+}
+function stopChecks(s) {
+    if (s.tests)
+        withdraw(s.tests.id);
+    delete s.tests;
 }
 // Branch and changed files a finished step leaves for the steps that depend on it.
 function artifacts(s) {
@@ -351,8 +376,8 @@ export function advance(m, { runBot, stopRun }) {
     for (const s of m.steps.filter((x) => x.status === 'preparing')) {
         if (preparing.has(s.thread))
             continue;
-        const failed = checking.get('prep:' + s.thread);
-        checking.delete('prep:' + s.thread);
+        const failed = setupFailed.get(s.thread);
+        setupFailed.delete(s.thread);
         if (Code.threadCode(s.thread)?.t.worktree && !failed)
             s.status = 'waiting';
         else {
@@ -367,22 +392,24 @@ export function advance(m, { runBot, stopRun }) {
         if (s.status !== 'verifying')
             continue;
         const key = m.id + ':' + i;
-        const r = checking.get(key);
-        if (!r) {
-            checking.set(key, null);
-            runChecks(m, s).then((x) => checking.set(key, x), (e) => checking.set(key, { ok: false, detail: [{ check: 'checks', ok: false, detail: e.message }] }));
+        if (!probing.has(key)) {
+            probing.set(key, null);
+            probe(m, s).then((x) => probing.set(key, x), (e) => probing.set(key, [{ check: 'checks', ok: false, detail: e.message }]));
         }
+        const probes = probing.get(key);
+        const tests = m.checks.tests ? testEvidence(s) : undefined;
+        if (!probes || tests === null)
+            continue;
+        probing.delete(key);
+        delete s.tests;
+        s.evidence = tests ? [...probes, tests] : probes;
+        if (s.evidence.every((x) => x.ok))
+            s.status = 'done';
         else {
-            checking.delete(key);
-            s.evidence = r.detail;
-            if (r.ok)
-                s.status = 'done';
-            else {
-                s.status = 'blocked';
-                s.reason = 'Server checks failed: ' + r.detail.filter((x) => !x.ok).map((x) => x.check).join(', ');
-                if (m.state !== 'limit')
-                    m.state = 'blocked';
-            }
+            s.status = 'blocked';
+            s.reason = 'Server checks failed: ' + s.evidence.filter((x) => !x.ok).map((x) => x.check).join(', ');
+            if (m.state !== 'limit')
+                m.state = 'blocked';
         }
     }
     if (m.steps.some(active) && Date.now() - m.start >= m.minutes * 60000) {
@@ -437,7 +464,7 @@ export function advance(m, { runBot, stopRun }) {
                 const id = Number(s.thread.slice(2));
                 preparing.add(s.thread);
                 Code.setupThread(id, true)
-                    .catch((e) => checking.set('prep:' + s.thread, e.message))
+                    .catch((e) => setupFailed.set(s.thread, e.message))
                     .finally(() => preparing.delete(s.thread));
                 continue;
             }
@@ -515,6 +542,10 @@ export function registerMissions(route, services) {
                 m.state = 'cancelled';
                 m.steps.filter((s) => active(s) || s.status === 'starting').forEach((s) => {
                     stopRun(s.run);
+                    s.status = 'cancelled';
+                });
+                m.steps.filter((s) => s.status === 'verifying').forEach((s) => {
+                    stopChecks(s);
                     s.status = 'cancelled';
                 });
             }

@@ -572,7 +572,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       netPorts.push(Number(process.env.PORT || 8787));
     }
     const boxNet = netOff && provider !== 'openai' ? { netOff: true, ports: netPorts } : {};
-    const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: PROVIDERS[prov].home ? [PROVIDERS[prov].home] : [], ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? wrap(CLAUDE_BIN, args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
+    const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: (PROVIDERS[prov] as {home?:string; homes?:string[]}).homes || (PROVIDERS[prov].home ? [PROVIDERS[prov].home] : []), ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? wrap(CLAUDE_BIN, args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), sharedLogin: !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
 
     q('INSERT OR REPLACE INTO run_models VALUES (?,?,?)').run(runId,bot.provider==='local'&&!activeLocalUrl()?'claude':bot.provider||'claude',routed||bot.model||'default');
     const child = remote
@@ -684,7 +684,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       let reply = finalText;
       if (stopped) reply = reply || 'Stopped.';
       else if (reply == null || (code !== 0 && !reply)) {
-        reply = `Something went wrong running Claude Code (exit ${code}).\n\n${stderr.trim().split('\n').slice(-6).join('\n') || 'No error output.'}`;
+        reply = `Something went wrong running ${prov ? PROVIDERS[prov].name : 'Claude Code'} (exit ${code}).\n\n${stderr.trim().split('\n').slice(-6).join('\n') || 'No error output.'}`;
       }
       // Quiet checks that found nothing wrong are kept as a small note, without a notification.
       const allClear = quiet && !isError && code === 0 && /^\s*ALL_CLEAR\b/.test(reply);

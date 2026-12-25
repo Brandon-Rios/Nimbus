@@ -46,7 +46,7 @@ These are [preview builds with SHA-256 checksums](https://github.com/Brandon-Rio
 
 **New here?** Read the [user guide](docs/guide/index.md). It's also under **Help** in the app.
 
-For a manual backend install, use **Node 22.13+** and **Claude Code**. The Codex CLI (ChatGPT) and Gemini CLI are optional.
+For a manual backend install, use **Node 22.13+** and **Claude Code**. The Codex CLI (ChatGPT) and Antigravity CLI (Gemini) are optional.
 
 ## Screenshots
 
@@ -165,10 +165,12 @@ that provider offers on your plan, read live, so new models appear without a Nim
 |---|---|---|---|
 | Claude | Claude Code | **Settings → Claude account** (token from `claude setup-token`, or the server's own login) | Your Claude plan |
 | ChatGPT plan | Codex CLI | **Settings → ChatGPT plan**: open the link, enter the code | `codex debug models` for your account |
-| Google plan | Gemini CLI | **Settings → Google plan (Gemini)**: open Google sign-in, paste the authorization code | The installed Gemini CLI |
+| Google plan | Antigravity CLI (`agy`) | **Settings → Google plan (Gemini)**: open Google sign-in, paste the authorization code | `agy models` for your account |
 
-Logins belong to the user Nimbus runs as (`~/.codex`, `~/.gemini`). Set `CODEX_BIN` or `GEMINI_BIN` if the CLIs
-aren't in `~/opt`. Codex runs commands sandboxed to the bot's folder; Gemini asks before acting.
+Logins belong to the user Nimbus runs as (`~/.codex`, `~/.gemini` and `~/.config/antigravity`). Set `CODEX_BIN` or `GEMINI_BIN`
+if the CLIs aren't in `~/opt` (`~/opt/agy/bin/agy` for Antigravity). Codex runs commands sandboxed to the bot's folder.
+Gemini works in the bot's folder without asking; turn on the bot's sandbox to keep it there. Google retired the old Gemini CLI
+for personal accounts, so Nimbus uses Antigravity.
 
 ### Images
 
@@ -291,7 +293,7 @@ them, not in Nimbus:
 |---|---|
 | Claude | claude.ai → Settings → Privacy → **Help improve Claude** |
 | OpenAI (ChatGPT plan) | chatgpt.com → Settings → Data controls → **Improve the model for everyone** |
-| Gemini | gemini.google.com → Settings → **Activity** (Gemini Apps Activity); the Gemini CLI's `/privacy` command shows which terms apply to your sign-in |
+| Gemini | gemini.google.com → Settings → **Activity** (Gemini Apps Activity); Google's terms for Antigravity apply to your sign-in |
 | Local | Nothing leaves your network: chats go only to the model host you set up |
 
 - The setting covers that account everywhere, so it covers every Nimbus bot that uses it.

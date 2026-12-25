@@ -42,7 +42,11 @@ try {
         json: (res, status, data) => Object.assign(res, { status, data }),
     };
     const routes = {};
+    // This test moves missions along itself. The module's own timer would do the same to the saved copies, and both would start tests.
+    const every = globalThis.setInterval;
+    globalThis.setInterval = (() => ({ unref() { } }));
     registerMissions((method, url, fn) => (routes[method + url] = fn), api);
+    globalThis.setInterval = every;
     const resume = async (m) => {
         const res = {};
         await routes['POST/api/missions']({ id: m.id, state: m.state, action: 'resume' }, res);
@@ -178,8 +182,9 @@ try {
         const cmd = buildCommand('openai', { prompt: 'x', cwd: '/tmp', missionMode: 'observe' });
         assert.equal(cmd.args[cmd.args.indexOf('-s') + 1], 'read-only');
         const g = buildCommand('gemini', { prompt: 'x', cwd: '/tmp', missionMode: 'observe' });
-        assert.equal(g.args[g.args.indexOf('--approval-mode') + 1], 'plan');
-        assert.ok(g.args.includes('none'));
+        assert.equal(g.args[g.args.indexOf('--mode') + 1], 'plan');
+        assert.ok(!g.args.includes('--disable-slash-commands'));
+        assert.throws(() => buildCommand('gemini', { prompt: 'x', cwd: '/tmp', networkOff: true }), /network off/);
         assert.throws(() => buildCommand('openai', { prompt: 'x', cwd: '/tmp', missionMode: 'off' }));
     }
     {
@@ -224,7 +229,7 @@ try {
         fs.mkdirSync(repo, { recursive: true });
         const g = (...a) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: repo });
         g('init', '-q', '-b', 'main');
-        fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'test -f done.txt' } }));
+        fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { test: `echo run >> "${path.join(dir, 'test-runs')}"; sleep 1; test -f done.txt` } }));
         g('add', '.');
         g('commit', '-qm', 'init');
         const pid = Number(q("INSERT INTO projects(name,kind,repo) VALUES ('Demo','code','demo')").run().lastInsertRowid);
@@ -255,7 +260,63 @@ try {
             advance(run, api);
         }
         assert.equal(run.steps[0].status, 'done', JSON.stringify(run.steps[0].evidence));
+        // Tests slower than a scheduler tick run once; later ticks wait for them instead of starting them again.
+        assert.equal(fs.readFileSync(path.join(dir, 'test-runs'), 'utf8').trim().split('\n').length, 1);
         assert.deepEqual(run.steps[0].artifacts.files, ['done.txt']);
+        {
+            // The Tests panel shows the same check, and says so when a restart cut it off.
+            const { info } = await import('../code.js');
+            const last = (await info(run.steps[0].thread)).test.last;
+            assert.deepEqual([last.state, last.ok, last.running, last.moved], ['passed', true, false, false]);
+            q("UPDATE checks SET state='interrupted' WHERE id=(SELECT check_id FROM code_tests WHERE thread=?)").run(run.steps[0].thread);
+            const cut = (await info(run.steps[0].thread)).test.last;
+            assert.deepEqual([cut.state, cut.ok, cut.running], ['interrupted', false, false]);
+        }
+        {
+            // A task that waits for its tests: what a restart, moving files and cancelling do to it.
+            const slow = (name, test) => {
+                const at = path.join(dir, 'code', name);
+                fs.mkdirSync(at);
+                const git = (...a) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: at });
+                git('init', '-q', '-b', 'main');
+                fs.writeFileSync(path.join(at, 'x'), '');
+                git('add', '.');
+                git('commit', '-qm', 'i');
+                const p = Number(q("INSERT INTO projects(name,kind,repo,test_cmd) VALUES (?,'code',?,?)").run(name, name, test).lastInsertRowid);
+                const x = createMission({ ...base, kind: 'direct', review: false, mode: 'normal', project: p, tests: true });
+                advance(x, api);
+                finish(x.steps[0], 'did it\nCOMPLETE');
+                advance(x, api);
+                assert.equal(x.steps[0].status, 'verifying');
+                return x;
+            };
+            const settle = async (x) => { for (let i = 0; i < 100 && x.steps[0].status === 'verifying'; i++) {
+                await new Promise((r) => setTimeout(r, 50));
+                advance(x, api);
+            } return x.steps[0]; };
+            const { lookup, settled } = await import('../checks.js');
+            const restarted = slow('restarted', 'sleep 0.3');
+            const old = restarted.steps[0].tests.id;
+            await settled(old);
+            q("UPDATE checks SET state='interrupted' WHERE id=?").run(old); // what starting Nimbus again does to it
+            advance(restarted, api);
+            assert.notEqual(restarted.steps[0].tests.id, old);
+            assert.equal((await settle(restarted)).status, 'done');
+            const count = path.join(dir, 'moving-runs');
+            const moving = await settle(slow('moving', `echo run >> "${count}"; date +%N > stamp`));
+            assert.equal(moving.status, 'done');
+            assert.match(moving.evidence[0].note, /Files changed/);
+            assert.equal(fs.readFileSync(count, 'utf8').trim().split('\n').length, 2, 'once more, not forever');
+            const none = await settle(slow('none', ''));
+            assert.match(none.evidence[0].detail, /No tests found/);
+            const stop = slow('stop', 'sleep 30');
+            const id = stop.steps[0].tests.id;
+            q('UPDATE missions SET state=?,data=? WHERE id=?').run(stop.state, JSON.stringify(stop), stop.id);
+            const res = {};
+            await routes['POST/api/missions']({ id: stop.id, action: 'cancel' }, res);
+            assert.equal(res.data.steps[0].status, 'cancelled');
+            assert.equal(lookup(id).state, 'cancelled');
+        }
         for (let i = 0; i < 50 && run.steps[1].status !== 'running'; i++) {
             await new Promise((r) => setTimeout(r, 100));
             advance(run, api);

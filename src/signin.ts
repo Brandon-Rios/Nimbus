@@ -1,11 +1,9 @@
-// Sign-in for the OpenAI (Codex CLI) and Gemini CLIs, started from Settings → Account. Each CLI keeps its own login
+// Sign-in for the OpenAI (Codex CLI) and Gemini (Antigravity CLI) plans, started from Settings → Account. Each CLI keeps its own login
 // (ChatGPT for Codex, Google for Gemini). This module starts the CLI's own sign-in, reads the link and code it prints,
 // passes the pasted code back to it, and reports when the login is saved. Nothing secret is stored here.
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
-import { PROVIDERS, signedIn, geminiSignedIn } from './providers.js';
+import { PROVIDERS, signedIn, geminiSignedIn, forgetGeminiSignIn } from './providers.js';
 
 const runs = new Map(); // provider id -> { status, url, code, message, out, child }
 const ANSI = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07/g;
@@ -16,20 +14,8 @@ export function parseSignInText(text) {
   const t = stripAnsi(text);
   const url = (t.match(/https:\/\/[^\s<>"']+/) || [])[0] || null;
   const code = (t.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,}\b/) || [])[0] || null;
-  const asksCode = /Enter the authorization code/i.test(t);
+  const asksCode = /Enter the authorization code|paste the authorization code/i.test(t);
   return { url, code, asksCode };
-}
-
-// Gemini reads its settings from its own folder; the OAuth login is the one that works headless.
-const GEMINI_DIR = path.join(os.homedir(), '.gemini');
-function ensureGeminiOauth() {
-  const f = path.join(GEMINI_DIR, 'settings.json');
-  let j: { security?: any } = {};
-  try { j = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { /* new file */ }
-  if (j.security?.auth?.selectedType === 'oauth-personal') return;
-  j.security = { ...j.security, auth: { ...j.security?.auth, selectedType: 'oauth-personal' } };
-  fs.mkdirSync(GEMINI_DIR, { recursive: true });
-  fs.writeFileSync(f, JSON.stringify(j, null, 2));
 }
 
 // Stops the whole group, so Gemini's own process under `script` ends too.
@@ -38,19 +24,22 @@ function stopChild(child) { try { process.kill(-child.pid, 'SIGTERM'); } catch {
 function refresh(run, id) {
   const p = parseSignInText(run.out);
   run.url = p.url; run.code = p.code;
-  if (id === 'gemini' && p.asksCode && !(run.status === 'checking' && !/Enter the authorization code/i.test(stripAnsi(run.out.slice(run.sentAt || 0))))) run.status = 'code';
+  if (id === 'gemini' && p.asksCode && !(run.status === 'checking' && !/Enter the authorization code|paste the authorization code/i.test(stripAnsi(run.out.slice(run.sentAt || 0))))) run.status = 'code';
   else if (run.url) run.status = 'waiting';
 }
 
-// Starts the CLI's sign-in. Codex prints a code to type at its link. Gemini prints a Google link and asks for the code
-// it shows after you sign in; it runs under `script` so it gets a terminal, as it needs one.
+// Starts the CLI's sign-in. Codex prints a code to type at its link. Antigravity (Gemini), asked for one short answer while
+// signed out, prints a Google link and asks for the code shown after you sign in; it runs under `script` to get a terminal.
 export function startSignIn(id) {
   if (!PROVIDERS[id] || id === 'claude') throw new Error('This provider has no sign-in here');
   const cur = runs.get(id);
   if (cur?.child) return signInState(id);
   let child;
   if (id === 'openai') child = spawn(PROVIDERS.openai.bin, ['login', '--device-auth'], { detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } });
-  else { ensureGeminiOauth(); child = spawn('script', ['-qfc', PROVIDERS.gemini.bin, '/dev/null'], { detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NO_BROWSER: 'true' } }); }
+  else {
+    forgetGeminiSignIn();
+    child = spawn('script', ['-qfc', `${JSON.stringify(PROVIDERS.gemini.bin)} -p "Reply with OK" --print-timeout 900s`, '/dev/null'], { detached: true, cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NO_BROWSER: 'true' } });
+  }
   const run = { status: 'starting', url: null, code: null, message: '', out: '', child };
   runs.set(id, run);
   // Output after the run ended (a CLI printing as it shuts down) must not move a finished sign-in back a step.
@@ -61,6 +50,7 @@ export function startSignIn(id) {
   child.on('exit', () => {
     if (run.child !== child) return; // cancelled or replaced
     run.child = null;
+    if (id === 'gemini') forgetGeminiSignIn();
     if (signedIn(id) === true) { run.status = 'done'; return; }
     run.status = 'failed';
     run.message = stripAnsi(run.out).split('\n').map((l) => l.trim()).filter(Boolean).pop() || 'Sign-in did not finish. Try again.';

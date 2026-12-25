@@ -23,7 +23,7 @@ Whether a provider may use your chats to train its models is a setting on your a
 |---|---|
 | Claude | claude.ai → **Settings → Privacy → Help improve Claude** |
 | OpenAI (ChatGPT plan) | chatgpt.com → **Settings → Data controls → Improve the model for everyone** |
-| Gemini | gemini.google.com → **Settings → Activity** (Gemini Apps Activity). The Gemini CLI's `/privacy` command shows which terms apply to your sign-in. |
+| Gemini | gemini.google.com → **Settings → Activity** (Gemini Apps Activity). Google's terms for Antigravity apply to your sign-in. |
 | Local | Nothing leaves your network. Chats go only to the model host you set up. |
 
 Nimbus turns off Claude Code's telemetry, error reporting and feedback surveys for every Claude and Local bot.

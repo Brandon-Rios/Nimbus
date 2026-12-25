@@ -14,6 +14,9 @@ import { broadcast } from './events.js';
 import { redact } from './redact.js';
 import { botDir } from './db.js';
 import { botEnv } from './sandbox.js';
+import { guidanceFor } from './codeteam.js';
+import { initChecks, lookup, request, runningIn, settled, stopAllChecks } from './checks.js';
+initChecks(db);
 // Per-project settings for Nimbus Code (codeide.js edits them): setup command for new branches, secrets/env vars,
 // tests after every turn, lint command.
 db.exec(`CREATE TABLE IF NOT EXISTS code_settings (project_id INTEGER PRIMARY KEY, setup_cmd TEXT DEFAULT '', env TEXT DEFAULT '{}', auto_test INTEGER DEFAULT 0, lint_cmd TEXT DEFAULT '')`);
@@ -201,7 +204,8 @@ export function codeContext(key) {
         + 'The user watches your edits and the diff live in Nimbus. Make the changes, run the tests if there are any, then reply with a short summary of what changed. '
         + "Don't commit, push or merge unless the user asks: they review, commit and merge from Nimbus. Your own folder (memory, notes, tokens) is still available."
         + (testCommand(c.cwd, c.p) ? ` Tests: \`${testCommand(c.cwd, c.p)}\`.` : '')
-        + (pv ? ` The app is running for preview at http://127.0.0.1:${pv.port} (you can curl it or screenshot it).` : '') + ')\n';
+        + (pv ? ` The app is running for preview at http://127.0.0.1:${pv.port} (you can curl it or screenshot it).` : '') + ')\n'
+        + guidanceFor(key);
 }
 // ---------- git info ----------
 export async function info(key) {
@@ -229,7 +233,7 @@ export async function info(key) {
     return {
         project: { id: c.p.id, name: c.p.name, repo: c.p.repo, path: c.repo }, cwd, branch: branchLine.trim(), base: c.t.base, ownBranch: !!c.t.branch,
         remote: redact(remote.trim()), webUrl: webUrl(remote.trim()), ahead, behind, aheadOfBase, changes, commits,
-        languages: languages(cwd), test: { cmd: testCommand(cwd, c.p), last: testResults.get(key) || null },
+        languages: languages(cwd), test: { cmd: testCommand(cwd, c.p), last: lastTests(key, cwd) },
         preview: previewState(key), agents: agents(c.p.id)
     };
 }
@@ -565,8 +569,8 @@ export async function push(key) {
     return { ok: true, branch, committed };
 }
 // ---------- tests ----------
-const testResults = new Capped(300); // thread -> { ok, code, out, at, cmd }
-const testRuns = new Map();
+// Which check each chat's Tests panel shows: the last one started there.
+db.exec('CREATE TABLE IF NOT EXISTS code_tests (thread TEXT PRIMARY KEY, check_id INTEGER NOT NULL)');
 export function testCommand(cwd, p) {
     if (p?.test_cmd?.trim())
         return p.test_cmd.trim();
@@ -590,37 +594,25 @@ export function testCommand(cwd, p) {
     catch { }
     return '';
 }
-export function runTests(key) {
+// Starts the project's tests on the files as they are now and returns the check's id (see checks.js).
+export function startTests(key) {
     const c = threadCode(key);
     if (!c)
         throw Object.assign(new Error('Not a code thread'), { status: 404 });
     const cmd = testCommand(c.cwd, c.p);
     if (!cmd)
         throw Object.assign(new Error('No tests found. Set a test command in the project settings.'), { status: 400 });
-    if (testRuns.has(key))
-        throw Object.assign(new Error('Tests are already running'), { status: 409 });
-    const started = Date.now();
-    testResults.set(key, { running: true, cmd, at: started });
+    const [id] = request({ folder: c.cwd, cmds: [cmd], env: codeEnv(c.p.id), onChange: () => broadcast('code_changed', { thread: key }) });
+    q('INSERT OR REPLACE INTO code_tests (thread, check_id) VALUES (?,?)').run(key, id);
     broadcast('code_changed', { thread: key });
-    return new Promise((resolve) => {
-        const p = spawn('bash', ['-lc', cmd], { cwd: c.cwd, env: codeEnv(c.p.id, { CI: '1', FORCE_COLOR: '0' }), stdio: ['ignore', 'pipe', 'pipe'] });
-        testRuns.set(key, p);
-        let out = '';
-        const add = (d) => { out += d; if (out.length > 200_000)
-            out = out.slice(-150_000); };
-        p.stdout.on('data', add);
-        p.stderr.on('data', add);
-        const timer = setTimeout(() => p.kill('SIGKILL'), 10 * 60_000);
-        p.on('close', (code) => {
-            clearTimeout(timer);
-            testRuns.delete(key);
-            const r = { ok: code === 0, code, out: redact(out.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')).slice(-60_000), at: Date.now(), secs: Math.round((Date.now() - started) / 1000), cmd };
-            testResults.set(key, r);
-            broadcast('code_changed', { thread: key });
-            resolve(r);
-        });
-        p.on('error', (e) => { testRuns.delete(key); const r = { ok: false, code: -1, out: e.message, at: Date.now(), cmd }; testResults.set(key, r); resolve(r); });
-    });
+    return id;
+}
+function lastTests(key, cwd) {
+    const id = q('SELECT check_id FROM code_tests WHERE thread=?').get(key)?.check_id, r = id && lookup(id);
+    if (!r)
+        return null;
+    const { cmd, state, code, out, secs, at, moved } = r;
+    return { cmd, state, code, out, secs, at, moved, running: state === 'running' || state === 'waiting', ok: state === 'passed', ...(state === 'waiting' ? { behind: runningIn(cwd) } : {}) };
 }
 // ---------- live preview ----------
 // The project's dev server runs on a local port; Nimbus shows it through a port of its own (8900+) that
@@ -769,7 +761,7 @@ export function stopPreview(key) {
     v.closeProxy?.();
     broadcast('code_changed', { thread: key });
 }
-export function stopAll() { for (const k of [...previews.keys()])
+export function stopAll() { stopAllChecks(); for (const k of [...previews.keys()])
     stopPreview(k); for (const t of terms.values())
     t.proc.kill(); }
 // ---------- terminal ----------
@@ -966,7 +958,10 @@ export function registerCode(route, { json, body, addMessage, Code }) {
     route('POST', '/api/code/:thread/push', codeTry(async (k) => { const r = await Code.push(k); addMessage(k, 'system', 'note', r.committed ? `Committed “${r.committed}” and pushed ${r.branch}.` : `Pushed ${r.branch}.`); return r; }));
     route('POST', '/api/code/:thread/undo/:run', codeTry(async (k, req, url, p) => { const r = await Code.undoTurn(p.run); addMessage(k, 'system', 'note', `Undid that turn (${r.files} file${r.files === 1 ? '' : 's'} put back).`); return r; }));
     route('POST', '/api/code/:thread/tests', codeTry(async (k) => {
-        Code.runTests(k).then((r) => addMessage(k, 'system', 'note', r.ok ? `🧪 Tests passed (${r.secs}s)` : `🧪 Tests failed (${r.secs ?? 0}s). See Tests in the code panel.`));
+        void settled(Code.startTests(k)).then((r) => {
+            if (r.state === 'passed' || r.state === 'failed')
+                addMessage(k, 'system', 'note', r.state === 'passed' ? `🧪 Tests passed (${r.secs}s)` : `🧪 Tests failed (${r.secs}s). See Tests in the code panel.`);
+        });
         return { ok: true };
     }));
     route('POST', '/api/code/:thread/preview', codeTry(async (k, req) => ((await body(req)).stop ? (Code.stopPreview(k), { running: false }) : Code.startPreview(k))));

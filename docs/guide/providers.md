@@ -13,7 +13,9 @@ Each bot runs on one AI account. Pick it in the bot's settings under **Provider*
 
 - **Claude.** Paste a token from `claude setup-token`, or use the server's own Claude login.
 - **ChatGPT.** Open the link Nimbus shows, sign in, and enter the code.
-- **Google.** Open Google sign-in, then paste the authorization code back into Nimbus.
+- **Google.** Open Google sign-in, then paste the authorization code back into Nimbus. Gemini bots run through Google's Antigravity CLI, because Google retired the old Gemini CLI for personal accounts.
+
+Gemini bots act in their own folder without asking you first. Turn on the bot's sandbox to keep them there. In a read-only mission they run in Antigravity's plan mode, which refuses edits and commands. They can't run with the network off.
 
 A green check in Settings means the account is connected.
 

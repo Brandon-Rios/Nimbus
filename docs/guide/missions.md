@@ -41,7 +41,7 @@ Missions support server bots. Bot computers are excluded. A Local mission run fa
 
 Pause prevents further dispatch. Already queued or running jobs can finish. **Update instructions** applies to future tasks. Choose **Apply now** to send the update to running Claude and Local tasks while they work; they act on it in the same turn. Codex and Gemini tasks stop and restart with the update, their recorded actions and their earlier session. Cancel requests a stop and leaves previous changes in place.
 
-After a restart, completed tasks stay complete. If a task was interrupted, inspect **Last recorded actions** and the chat before retrying. A trace can be incomplete. Check external systems for effects before resuming. A retry resumes the task's earlier session (Claude, Local or Codex) and includes its recent recorded steps. Tool-free rate limits can retry twice automatically.
+After a restart, completed tasks stay complete. If a task was interrupted, inspect **Last recorded actions** and the chat before retrying. A trace can be incomplete. Check external systems for effects before resuming. A retry resumes the task's earlier session (Claude, Local, Codex or Gemini) and includes its recent recorded steps. Tool-free rate limits can retry twice automatically.
 
 For an interrupted ordinary chat, choose **History → Copy progress to new chat**. Pick a destination bot and review the pinned reference under **Context** before sending. Right-click a message to bookmark it or fork a recent excerpt to a different bot. Pins are shared within the workspace and sent on future user turns. Forks copy text excerpts only.
 
@@ -54,4 +54,4 @@ If the server stops while a task is starting, Nimbus picks up the run it already
 - A real mission with **Network off** couldn't reach the internet, while the model and Nimbus stayed reachable. **Apply now** reached the running task without a restart, and the server's file check passed.
 - Both benchmarks passed their server checks on Claude (Haiku, about $0.003 per verified success) and on Codex.
 - A Codex retry resumed its earlier session.
-- Gemini needs the Antigravity sign-in described in [providers](providers.md).
+- A Gemini bot, through Antigravity, passed a file check and the fizzbuzz benchmark. In read-only mode it changed nothing, and a retry resumed its conversation.

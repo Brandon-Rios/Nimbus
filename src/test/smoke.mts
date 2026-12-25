@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 // Browser smoke test: the few UI paths that broke in practice (approval dock, link menu, model menu).
 // Starts its own server on a temp folder, drives headless Chrome over the DevTools protocol, and cleans up.
 // Run: npm run smoke   (not part of npm test: it needs Chrome; it makes no Claude calls)
@@ -13,12 +14,13 @@ const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const CHROME = process.env.CHROME || path.join(os.homedir(), '.cache/ms-playwright/chromium-1254/chrome-linux64/chrome');
 const PORT = 8796, DEBUG_PORT = 9336, BASE = `http://127.0.0.1:${PORT}`, PW = 'smoke-' + process.pid, HOOK = 'smoke-hook-' + process.pid;
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-smoke-'));
+const CODE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-smoke-code-'));
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-smoke-chrome-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const srv = spawn(process.execPath, ['--no-warnings', 'server.js'], {
   cwd: ROOT,
-  env: { PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(PORT), NIMBUS_HTTPS_PORT: '0', NIMBUS_DATA: DATA, NIMBUS_PASSWORD: PW, NIMBUS_HOOK_TOKEN: HOOK, NIMBUS_TRUSTED_PROXIES: '' },
+  env: { PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(PORT), NIMBUS_HTTPS_PORT: '0', NIMBUS_DATA: DATA, NIMBUS_PASSWORD: PW, NIMBUS_CODE_DIR: CODE_DIR, NIMBUS_PREVIEW_PORT: '8970', NIMBUS_TRUSTED_PROXIES: '', NIMBUS_HOOK_TOKEN: HOOK },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = ''; srv.stdout.on('data', (d) => { log += d; }); srv.stderr.on('data', (d) => { log += d; });
@@ -174,6 +176,104 @@ async function main() {
     check('editing a Word file saves a new version', editing && v2);
   }
 
+  {
+    console.log('Nimbus Code review');
+    // The tool buttons are toggles, and a wide screen reopens the last tools by itself: only click one that is off.
+    const H2 = { 'content-type': 'application/json', cookie: 'nimbus_session=' + token };
+    const call = async (method, p, b?) => (await fetch(BASE + p, { method, headers: H2, body: b && JSON.stringify(b) })).json();
+    const proj = await call('POST', '/api/projects', { name: 'Review demo', code: true, source: 'new', members: [1], testCmd: 'grep -q hello app.txt' });
+    const { key } = await call('POST', '/api/threads', { botId: 1, title: 'Fix save', projectId: proj.id, ownBranch: true });
+    const wt = String(db.prepare('SELECT worktree FROM threads WHERE id=?').get(Number(key.slice(2))).worktree);
+    const T = await import('../codetask.js');
+    fs.writeFileSync(path.join(wt, 'app.txt'), 'one\ntwo\nthree\nfour\nfive\nsix\n');
+    const s0 = await T.snapshot(wt);
+    fs.writeFileSync(path.join(wt, 'app.txt'), 'one\nhello\nthree\nfour\nfive\nsix\n');
+    const s1 = await T.snapshot(wt);
+    const run = Number(db.prepare("INSERT INTO runs (bot_id, thread, status, cost_usd, started_at) VALUES (1, ?, 'done', 0.05, unixepoch())").run(key).lastInsertRowid);
+    db.prepare('INSERT INTO checkpoints (run_id, thread, cwd, before, after) VALUES (?,?,?,?,?)').run(run, key, wt, s0.commit, s1.commit);
+    db.prepare("INSERT INTO messages (thread, author, kind, body, run_id) VALUES (?, '1', 'changes', ?, ?)").run(key, JSON.stringify({ runId: run, files: [{ file: 'app.txt', add: 1, del: 1 }], add: 1, del: 1 }), run);
+    fs.writeFileSync(path.join(wt, 'app.txt'), 'one\nhello\nthree\nfour\nfive\nsix by hand\n');
+    await go('/?review=1#' + key); await sleep(1200);
+    await evaluate(`document.querySelector('[data-bt="review"]:not(.on)')?.click()`); await sleep(1500);
+    let card = false;
+    for (let i = 0; i < 20 && !card; i++) { await sleep(400); card = await evaluate(`!!document.querySelector('.cr-card')`); }
+    check('Review opens on the decision card', card && await evaluate(`document.querySelector('.cr-dec b').textContent === 'Not checked yet'`), '(' + await evaluate(`JSON.stringify({ hash: location.hash, btn: !!document.querySelector('[data-act="code-pane"]'), acts: [...document.querySelectorAll('[data-act]')].map(b => b.dataset.act).filter(a => /code|pane|work/.test(a)), pane: document.querySelector('#codepane, .code-pane, [class*=cp-]')?.className, tabs: [...document.querySelectorAll('[data-cptab]')].map(b => b.dataset.cptab), cr: String(document.querySelector('.cr')?.innerText).slice(0, 200) })`) + ')');
+    check('the project test is listed as an unchecked requirement', await evaluate(`document.querySelector('.cr-r.none')?.innerText.includes('grep -q hello app.txt')`));
+    await evaluate(`document.querySelector('[data-cra="checks"]').click()`);
+    let passedNow = false;
+    for (let i = 0; i < 30 && !passedNow; i++) { await sleep(400); passedNow = await evaluate(`!!document.querySelector('.cr-r.ok') && document.querySelector('.cr-dec b').textContent === 'Ready for your decision'`); }
+    check('running checks proves the requirement on these files', passedNow);
+    if (process.env.SMOKE_REVIEW_SHOT) { const s = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(process.env.SMOKE_REVIEW_SHOT, Buffer.from(s.result.data, 'base64')); }
+    check('the approve button names the revision on screen', await evaluate(`(() => { const b = document.querySelector('[data-cra="approve"]'); return !!b && b.title.includes(document.querySelector('.cr-facts .mono').textContent.replace('rev ', '')); })()`));
+    await evaluate(`document.querySelector('[data-cc-undo]').click()`);
+    let preview = false;
+    for (let i = 0; i < 20 && !preview; i++) { await sleep(400); preview = await evaluate(`!!document.querySelector('[data-undo-go]')`); }
+    check('Undo this turn shows a preview first', preview && await evaluate(`document.querySelector('.cr-undo').innerText.includes('hello')`));
+    check('the preview changed nothing yet', fs.readFileSync(path.join(wt, 'app.txt'), 'utf8').includes('hello'));
+    await evaluate(`document.querySelector('[data-undo-go]').click()`); await sleep(1500);
+    check('undo keeps the later edit by hand', fs.readFileSync(path.join(wt, 'app.txt'), 'utf8') === 'one\ntwo\nthree\nfour\nfive\nsix by hand\n');
+
+    console.log('Nimbus Code team, decisions and editions');
+    const enc = encodeURIComponent(key);
+    const dec = await call('POST', `/api/code3/${enc}/decisions`, { text: 'Greeting stays lowercase', why: 'tests grep for it', files: 'app.txt' });
+    const team = await call('PUT', `/api/code3/${enc}/team`, { mission: 3, paths: 'src/', budget: 1.5, localOnly: true });
+    const ov = await call('GET', `/api/code3/${enc}/task`);
+    check('a decision is saved with the revision and shows on the task', !!dec.id && ov.decisions[0]?.text === 'Greeting stays lowercase' && !!ov.decisions[0].rev);
+    const col = await call('GET', `/api/code3/${enc}/collisions`);
+    check('files outside the allowed paths are flagged', team.localOnly === true && Array.isArray(col.outside) && col.outside.includes('app.txt'), JSON.stringify(col).slice(0, 200));
+    const ho = await call('GET', `/api/code3/${enc}/handoff?provider=claude`);
+    check('a local-only task never hands off to a cloud model', ho.blocked === true && ho.text.includes('Greeting stays lowercase'));
+    const pc = await call('POST', `/api/code3/${enc}/compare`, {});
+    check('compare without a second attempt says how to start one', /second attempt/i.test(pc.error || ''));
+    const dest = path.join(CODE_DIR, 'edition-dest'); fs.mkdirSync(dest);
+    const G = (...a) => execFileSync('git', a, { cwd: dest, env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+    G('init', '-q', '-b', 'main'); G('commit', '-q', '--allow-empty', '-m', 'public base');
+    await call('PUT', `/api/code3/${enc}/editions`, { name: 'demo', dest, branch: 'main', include: ['**'], privateMarkers: ['by hand'], checks: [] });
+    execFileSync('git', ['-C', wt, 'add', '-A']); execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'save']);
+    const blk = await call('POST', `/api/code3/${enc}/editions/demo/build`, {});
+    check('an edition with private text is blocked', blk.ok === false && blk.blocked?.some((b) => b.startsWith('app.txt')), JSON.stringify(blk).slice(0, 200));
+    const np = await call('POST', `/api/code3/${enc}/editions/demo/push`, {});
+    check('pushing an edition needs an explicit confirm', /confirm/.test(np.error || ''));
+    await go('/?review=2#' + key); await sleep(1200);
+    await evaluate(`document.querySelector('[data-bt="review"]:not(.on)')?.click()`);
+    let secs = false;
+    for (let i = 0; i < 20 && !secs; i++) { await sleep(400); secs = await evaluate(`!!document.querySelector('[aria-label="Decisions"] .cr-dlist') && !!document.querySelector('[aria-label="Team"]') && !!document.querySelector('[aria-label="Compare attempts"]')`); }
+    check('Review shows compare, team and decisions', secs);
+    // What a person sees while a check holds the folder, and after a restart cut one off.
+    const seen = async (f) => { for (let i = 0; i < 25; i++) { if (await evaluate(f)) return true; await sleep(200); } return false; };
+    const testCmd = (c) => db.prepare('UPDATE projects SET test_cmd=? WHERE id=?').run(c, proj.id);
+    testCmd('sleep 8'); await call('POST', `/api/code/${enc}/tests`, {});
+    testCmd('echo second'); await call('POST', `/api/code/${enc}/tests`, {});
+    check('Review says which command approval and undo are waiting for', await seen(`/sleep 8.* is running in this folder/.test(document.querySelector('.cr-card')?.innerText || '')`));
+    await evaluate(`document.querySelector('[data-bt="tests"]:not(.on)')?.click()`);
+    check('waiting tests say what is running ahead of them', await seen(`(() => { const t = document.querySelector('#codepane')?.innerText || ''; return /Waiting for this folder/.test(t) && /sleep 8/.test(t); })()`));
+    check('they then run and pass', await seen(`!!document.querySelector('.cp-result.ok')`) || await seen(`!!document.querySelector('.cp-result.ok')`));
+    db.prepare("UPDATE checks SET state='interrupted' WHERE id=(SELECT check_id FROM code_tests WHERE thread=?)").run(key);
+    await go('/?review=3#' + key); await sleep(800);
+    await evaluate(`document.querySelector('[data-bt="tests"]:not(.on)')?.click()`);
+    check('tests cut off by a restart are shown as interrupted', await seen(`/Interrupted: Nimbus restarted/.test(document.querySelector('.cp-result')?.innerText || '')`));
+    if (process.env.SMOKE_TEAM_SHOT) { await evaluate(`document.querySelector('[aria-label="Team"]').scrollIntoView()`); await sleep(300); const s = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(process.env.SMOKE_TEAM_SHOT, Buffer.from(s.result.data, 'base64')); }
+  }
+
+  console.log('Plugin details');
+  await go('/'); await sleep(1000);
+  await evaluate(`(() => { const real = window.fetch; window.fetch = (u, o) => {
+    const url = String(u);
+    const j = (x) => Promise.resolve(new Response(JSON.stringify(x), { headers: { 'content-type': 'application/json' } }));
+    const fd = { id: 'frontend-design@claude-plugins-official', name: 'frontend-design', version: '1.1.1', marketplace: 'claude-plugins-official', installs: 182000, description: 'Frontend design skill for UI/UX implementation: distinctive, production-grade interfaces with high design quality.' };
+    if (url.includes('/api/cc-plugins/detail')) return j({ ...fd, official: true, author: 'Anthropic', category: 'development', keywords: ['ui', 'design'], homepage: 'https://github.com/anthropics/claude-plugins-public', installed: false, contents: { skills: [{ name: 'frontend-design', description: 'Create distinctive, production-grade frontend interfaces.' }], commands: [{ name: '/review-ui', description: 'Review a page for layout and accessibility issues.' }], agents: [], mcp: [], hooks: false } });
+    if (url.includes('/api/cc-plugins')) return j({ installed: [], skills: [], canInstall: true, available: [fd, { id: 'playwright@claude-plugins-official', name: 'playwright', version: '', marketplace: 'claude-plugins-official', installs: 90000, description: 'Browser automation and end-to-end testing.' }] });
+    return real(u, o); }; })()`);
+  await evaluate(`document.querySelector('[data-act="cc-plugins"]')?.click()`);
+  let rows = false; for (let i = 0; i < 20 && !rows; i++) { await sleep(300); rows = await evaluate(`!!document.querySelector('[data-detail]')`); }
+  check('plugin rows open details', rows);
+  await evaluate(`document.querySelector('[data-detail]').click()`);
+  let pd = false; for (let i = 0; i < 20 && !pd; i++) { await sleep(300); pd = await evaluate(`!!document.querySelector('.pd-head h2')`); }
+  check('the detail page shows name, description, contents and Install', pd && await evaluate(`document.querySelector('.pd-head h2').textContent === 'Frontend Design' && document.querySelector('.pd-desc').textContent.includes('production-grade') && document.querySelectorAll('.pd-list li').length === 2 && !!document.querySelector('.pd [data-install]')`));
+  if (process.env.SMOKE_PLUGIN_SHOT) { const s = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(process.env.SMOKE_PLUGIN_SHOT, Buffer.from(s.result.data, 'base64')); }
+  await evaluate(`document.querySelector('[data-back]').click()`); await sleep(300);
+  check('Back returns to the list', await evaluate(`!!document.querySelector('[data-detail]') && !document.querySelector('.pd')`));
+
   ws.close();
 }
 
@@ -182,5 +282,5 @@ main().catch((e) => { failed++; console.log('  FAIL', e.message); })
     console.log(`\n${passed} passed, ${failed} failed`);
     try { chrome.kill(); } catch {}
     try { srv.kill(); } catch {}
-    setTimeout(() => { fs.rmSync(DATA, { recursive: true, force: true }); fs.rmSync(profile, { recursive: true, force: true }); process.exit(failed ? 1 : 0); }, 300);
+    setTimeout(() => { fs.rmSync(DATA, { recursive: true, force: true }); fs.rmSync(CODE_DIR, { recursive: true, force: true }); fs.rmSync(profile, { recursive: true, force: true }); process.exit(failed ? 1 : 0); }, 300);
   });

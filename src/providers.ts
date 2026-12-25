@@ -18,9 +18,12 @@ interface CodexMessage {
   item?: {type:'command_execution'; id:string; command:string; exit_code?:number; aggregated_output?:string}
        | {type:'agent_message'; text:string};
 }
+type AgyParams = Record<string, string | undefined>;
 interface GeminiMessage {
-  type:string; role?:string; content?:string; tool_id:string; tool_name?:string; parameters?:ToolInput;
-  status?:string; output?:string; stats?:Usage; message?:string;
+  event?:string; conversation_id?:string; message?:string; error?:{message?:string};
+  result?: {status?:string; usage?:Usage; error?:{message?:string} | string};
+  step_update?: {conversation_id?:string; step_index?:number; state?:string; step_type?:string; text_delta?:string; tool_name?:string;
+    tool_info?: {name?:string; parameters?:AgyParams; output?:string; error?:{message?:string}}};
 }
 interface CatalogModel {slug:string; visibility?:string; priority?:number; display_name?:string; description?:string}
 type Catalog = CatalogModel[] | {models?:CatalogModel[]};
@@ -45,8 +48,9 @@ export const PROVIDERS = {
   // (runner.js), on Claude when the host is down. Only bots set to Local use the host; Claude bots always use Claude.
   local: { id: 'local', name: 'Local model host', bin: process.env.CLAUDE_BIN || 'claude' },
   openai: { id: 'openai', name: 'OpenAI (ChatGPT plan)', home: '.codex', bin: process.env.CODEX_BIN || path.join(HOME_OPT, 'codex/node_modules/.bin/codex') },
-  gemini: { id: 'gemini', name: 'Gemini (Google plan)', home: '.gemini', bin: process.env.GEMINI_BIN || path.join(HOME_OPT, 'gemini-cli/node_modules/.bin/gemini') },
-} satisfies Record<Provider, {id: Provider; name:string; bin:string; home?:string}>;
+  // Gemini runs through Google's Antigravity CLI (agy); the old Gemini CLI no longer works for personal Google accounts.
+  gemini: { id: 'gemini', name: 'Gemini (Google plan)', home: '.gemini', homes: ['.gemini', '.config/antigravity'], bin: process.env.GEMINI_BIN || path.join(HOME_OPT, 'agy/bin/agy') },
+} satisfies Record<Provider, {id: Provider; name:string; bin:string; home?:string; homes?:string[]}>;
 export const providerIds = () => Object.keys(PROVIDERS) as Provider[];
 
 // The command for one message. Codex reads the prompt from stdin; Gemini gets it as -p.
@@ -84,10 +88,13 @@ export function buildCommand(id: Provider, { prompt, cwd, model = '', images = [
     return { cmd: bin, args, stdin: prompt };
   }
   if (id === 'gemini') {
-    const args = ['-p', prompt, '-o', 'stream-json', '--approval-mode', missionMode === 'observe' ? 'plan' : 'default'];
-    // --skip-trust: in an untrusted folder Gemini silently overrides plan mode to default; keep plan mode in force.
-    if (missionMode === 'observe') args.push('--skip-trust', '-e', 'none', '--allowed-mcp-server-names', 'nimbus-none');
-    if (model) args.push('-m', model);
+    if (networkOff) throw new Error('Gemini bots cannot run with the network off.');
+    // Plan mode is Antigravity's read-only mode: it refuses file edits and shell commands (checked live).
+    // Don't add --disable-slash-commands: with it, agy ignores --mode plan.
+    const args = ['-p', prompt, '--output-format', 'stream-json'];
+    if (missionMode === 'observe') args.push('--mode', 'plan');
+    if (model && model !== 'auto' && geminiModelIds().has(model)) args.push('--model', model);
+    if (resume) args.push('--conversation', resume);
     return { cmd: bin, args, stdin: null };
   }
   throw new Error(`No command for provider "${id}" here (Claude runs in runner.js)`);
@@ -127,21 +134,29 @@ function parseCodex(j: CodexMessage): ProviderEvent[] {
   }
 }
 
+// Antigravity streams step_update events: text pieces on agent_response steps, tools on tool steps
+// (a tool's first event may already be its last), then one result. Each step's id is conversation + step index.
+const AGY_TOOLS: Record<string, string> = { run_command: 'Bash', write_file: 'Write', edit_file: 'Edit', replace_file_content: 'Edit', view_file: 'Read', read_file: 'Read', list_dir: 'LS', grep_search: 'Grep', find_by_name: 'Glob', search_web: 'WebSearch', read_url_content: 'WebFetch' };
 function parseGemini(j: GeminiMessage): ProviderEvent[] {
-  switch (j.type) {
-    case 'message':
-      return j.role === 'assistant' ? [{ kind: 'text', text: String(j.content || '') }] : [];
-    case 'tool_use':
-      return [{ kind: 'tool', id: j.tool_id, name: j.tool_name === 'run_shell_command' ? 'Bash' : String(j.tool_name || 'Tool'), input: j.parameters || {} }];
-    case 'tool_result':
-      return [{ kind: 'tool_result', id: j.tool_id, ok: j.status === 'success', text: String(j.output || '') }];
-    case 'result':
-      return [{ kind: 'done', ok: j.status === 'success', usage: { input: j.stats?.input_tokens || 0, output: j.stats?.output_tokens || 0 } }];
-    case 'error':
-      return [{ kind: 'error', message: String(j.message || 'Error') }];
-    default:
-      return [];
+  if (j.event === 'init') return j.conversation_id ? [{ kind: 'session', id: String(j.conversation_id) }] : [];
+  if (j.event === 'result') {
+    const r = j.result || {};
+    const err = typeof r.error === 'string' ? r.error : r.error?.message;
+    return [{ kind: 'done', ok: r.status === 'SUCCESS', usage: { input: r.usage?.input_tokens || 0, output: r.usage?.output_tokens || 0 } },
+      ...(r.status === 'SUCCESS' ? [] : [{ kind: 'error' as const, message: String(err || r.status || 'The turn failed') }])];
   }
+  if (j.event === 'error') return [{ kind: 'error', message: String(j.error?.message || j.message || 'Error') }];
+  const u = j.step_update;
+  if (j.event !== 'step_update' || !u) return [];
+  if (u.step_type === 'agent_response') return u.text_delta ? [{ kind: 'text', text: String(u.text_delta) }] : [];
+  if (u.step_type !== 'tool') return [];
+  const id = `${u.conversation_id}:${u.step_index}`, info = u.tool_info || {}, raw = String(u.tool_name || info.name || 'Tool'), p = info.parameters || {};
+  const name = AGY_TOOLS[raw] || raw;
+  const input: ToolInput = name === 'Bash' ? { command: String(p.CommandLine ?? p.command ?? '') }
+    : { ...p, file_path: p.TargetFile ?? p.Path ?? p.AbsolutePath ?? p.file_path, path: p.DirectoryPath ?? p.SearchPath ?? p.path };
+  const out: ProviderEvent[] = [{ kind: 'tool', id, name, input }];
+  if (u.state === 'DONE' || u.state === 'ERROR') out.push({ kind: 'tool_result', id, ok: u.state === 'DONE', text: String(info.error?.message || info.output || '') });
+  return out;
 }
 
 // Reads one provider's stdout into a run's trace, with the same shape createStreamReader gives Claude runs:
@@ -159,6 +174,7 @@ export function createProviderReader(id: Provider, trace: Trace, { onChange = ()
       texts.push(ev.text); trace.lastThought = ev.text.trim().slice(0, 300);
       onChange();
     } else if (ev.kind === 'tool') {
+      if (steps.has(ev.id)) return; // Antigravity repeats a tool on each of its updates
       const step: Step = { id: ev.id, tool: ev.name, text: summarizeTool(ev.name, ev.input), state: 'running' };
       if (ev.name === 'Bash' && typeof ev.input.command === 'string') step.cmd = ev.input.command;
       steps.set(ev.id, step); trace.steps.push(step);
@@ -208,11 +224,17 @@ export function signedInFromStatus(text: string) {
   return /logged in/i.test(t) && !/not logged in/i.test(t);
 }
 
-// Gemini keeps its Google login in its own folder; it counts once the OAuth file has a refresh token.
+// Gemini (Antigravity) is signed in when `agy usage` can read the account.
+let agyAuth: {at:number; ok:boolean|null} = { at: 0, ok: null };
 export function geminiSignedIn() {
-  try { return !!JSON.parse(fs.readFileSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json'), 'utf8')).refresh_token; }
-  catch { return false; }
+  // `agy usage` answers only when signed in; cached for a minute as it starts the CLI.
+  if (Date.now() - agyAuth.at < 60_000) return agyAuth.ok;
+  const r = spawnSync(PROVIDERS.gemini.bin, ['usage'], { encoding: 'utf8', timeout: 20000, cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'pipe'] });
+  const t = String(r.stdout || '') + String(r.stderr || '');
+  agyAuth = { at: Date.now(), ok: r.status === 0 && !/sign in/i.test(t) && /limit|remaining|usage/i.test(t) };
+  return agyAuth.ok;
 }
+export function forgetGeminiSignIn() { agyAuth = { at: 0, ok: null }; }
 
 // Is this provider signed in? Asks the tool itself; null when there is no check for it yet.
 export function signedIn(id: Provider) {
@@ -236,29 +258,14 @@ export function parseCodexModels(json: string | Catalog) {
     .map((m) => ({ id: m.slug, name: m.display_name || m.slug, description: m.description || '' }));
 }
 
-// Gemini: the CLI's own list of valid models (VALID_GEMINI_MODELS in its bundle), read from the installed version,
-// so a CLI update brings its new models. Names point at string constants or at other names.
-export function parseGeminiModels(src: string) {
-  const vars = new Map<string, string | {ref: string}>();
-  for (const m of String(src).matchAll(/^var ([A-Z0-9_]+) = (?:"([^"]+)"|([A-Z0-9_]+));$/gm)) if (!vars.has(m[1])) vars.set(m[1], m[2] ?? { ref: m[3] });
-  const resolve = (n: string, d = 0): string | null => { const v = vars.get(n); return typeof v === 'string' ? v : v && d < 5 ? resolve(v.ref, d + 1) : null; };
-  const set = /var VALID_GEMINI_MODELS = [^\[]*\[([^\]]*)\]/.exec(String(src));
-  if (!set) return [];
-  const ids = [...new Set(set[1].split(',').map((s) => resolve(s.trim())).filter((v): v is string => !!v && v !== 'none'))];
-  const rank = (id: string) => [/^gemini/.test(id) ? 0 : 1, -parseFloat((id.match(/(\d+(?:\.\d+)?)/) || ['0', '0'])[1]), /pro/.test(id) ? 0 : /lite/.test(id) ? 2 : 1, /preview/.test(id) ? 1 : 0];
-  const cmp = (a: string, b: string) => { const x = rank(a), y = rank(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]; return a.localeCompare(b); };
-  return [{ id: 'auto', name: 'Auto (Gemini picks per message)' }, ...ids.sort(cmp).map((id) => ({ id, name: id }))];
+// `agy models` prints one model per line: id, a tab, then its name.
+export function parseAgyModels(text: string): Model[] {
+  const rows = String(text || '').split('\n').map((l) => l.split('\t')).filter(([id, name]) => /^[\w.-]+$/.test(id || '') && !!name);
+  return rows.length ? [{ id: 'auto', name: 'Auto (Antigravity default)' }, ...rows.map(([id, name]) => ({ id, name: name.trim() }))] : [];
 }
-
-function geminiBundleSource() {
-  const dir = path.join(path.dirname(fs.realpathSync(PROVIDERS.gemini.bin)), '..', 'bundle');
-  const dirs = [dir, path.join(path.dirname(PROVIDERS.gemini.bin), '..', '@google', 'gemini-cli', 'bundle')];
-  for (const d of dirs) {
-    let files = [];
-    try { files = fs.readdirSync(d).filter((f) => f.endsWith('.js')); } catch { continue; }
-    for (const f of files) { const s = fs.readFileSync(path.join(d, f), 'utf8'); if (s.includes('var VALID_GEMINI_MODELS = ')) return s; }
-  }
-  return '';
+// Model ids a Gemini bot may pass to agy; an old Gemini CLI id falls back to the default.
+function geminiModelIds() {
+  return new Set((providerModels('gemini').models || []).map((m: Model) => m.id));
 }
 
 const modelCache = new Map<Provider, {at:number; data:ModelResult}>(); // id -> { at, data }
@@ -272,7 +279,11 @@ export function providerModels(id: Provider): ModelResult {
       const r = spawnSync(PROVIDERS.openai.bin, ['debug', 'models'], { encoding: 'utf8', timeout: 20000, maxBuffer: 16 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
       if (r.status !== 0) throw new Error(String(r.stderr || r.error?.message || 'codex debug models failed').trim().split('\n').pop());
       models = parseCodexModels(r.stdout);
-    } else if (id === 'gemini') models = parseGeminiModels(geminiBundleSource());
+    } else if (id === 'gemini') {
+      const r = spawnSync(PROVIDERS.gemini.bin, ['models'], { encoding: 'utf8', timeout: 30000, cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'pipe'] });
+      if (r.status !== 0) throw new Error(String(r.stderr || r.stdout || r.error?.message || 'agy models failed').trim().split('\n').pop());
+      models = parseAgyModels(r.stdout);
+    }
     else throw new Error('No model list for this provider');
     if (!models.length) throw new Error('The CLI listed no models');
     data = { ok: true, models };

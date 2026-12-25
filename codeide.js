@@ -5,11 +5,11 @@
 // All local git / GitHub API work: no Claude usage, except the buttons that send work to the bot.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { q, getSetting, setSetting, Capped } from './db.js';
 import { addMessage } from './runner.js';
 import { broadcast } from './events.js';
-import { redact } from './redact.js';
+import { runCommand } from './command.js';
+import { settled } from './checks.js';
 import * as TH from './threads.js';
 import * as Code from './code.js';
 const err = (msg, status = 400) => Object.assign(new Error(msg), { status });
@@ -18,18 +18,7 @@ const need = (key) => { const c = Code.threadCode(key); if (!c)
 const git = (cwd, args, o) => Code.git(cwd, args, o);
 const tryGit = (cwd, args, o) => Code.git(cwd, args, o).catch(() => '');
 const clip = (s, n) => (s.length > n ? s.slice(-n) : s);
-function sh(cmd, cwd, env, timeout = 180_000) {
-    return new Promise((ok) => {
-        const p = spawn('bash', ['-lc', cmd], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-        let out = '';
-        const add = (d) => { out = clip(out + d, 400_000); };
-        p.stdout.on('data', add);
-        p.stderr.on('data', add);
-        const t = setTimeout(() => p.kill('SIGKILL'), timeout);
-        p.on('close', (code) => { clearTimeout(t); ok({ code, out: redact(out.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')) }); });
-        p.on('error', (e) => { clearTimeout(t); ok({ code: -1, out: e.message }); });
-    });
-}
+const sh = (cmd, cwd, env, timeout = 180_000) => runCommand(cmd, { cwd, env, timeout, max: 400_000 }).done;
 // ---------- project settings: setup command, secrets, tests after every turn, lint ----------
 function getSettings(pid) {
     const s = Code.codeSettings(pid);
@@ -100,10 +89,12 @@ Code.hooks.turnDone.push((runId) => {
     const c = Code.threadCode(cp.thread);
     if (!c || !Code.codeSettings(c.p.id).auto_test || !Code.testCommand(c.cwd, c.p))
         return;
-    setTimeout(() => Code.runTests(cp.thread).then((r) => {
-        const tail = r.out.split('\n').slice(-40).join('\n');
-        addMessage(cp.thread, 'system', 'testrun', { ok: r.ok, code: r.code, secs: r.secs, cmd: r.cmd, out: r.ok ? '' : clip(tail, 6000), runId });
-    }).catch(() => { }), 500);
+    void settled(Code.startTests(cp.thread)).then((r) => {
+        if (r.state !== 'passed' && r.state !== 'failed')
+            return;
+        const tail = r.out.split('\n').slice(-40).join('\n'), ok = r.state === 'passed';
+        addMessage(cp.thread, 'system', 'testrun', { ok, code: r.code, secs: r.secs, cmd: r.cmd, out: ok ? '' : clip(tail, 6000), runId });
+    }).catch((e) => console.error('tests after turn', e.message));
 });
 // ---------- search ----------
 async function search(key, text, { regex = false, cased = false } = {}) {
@@ -499,4 +490,13 @@ const sel=(el)=>{const p=[];for(let n=el;n&&n.nodeType===1&&p.length<5;n=n.paren
 addEventListener('mousemove',(e)=>{if(!pick)return;const r=e.target.getBoundingClientRect();if(!box){box=document.createElement('div');box.style.cssText='position:fixed;pointer-events:none;border:2px solid #3b82f6;background:rgba(59,130,246,.15);z-index:2147483647;border-radius:3px'}if(!box.isConnected)document.body.append(box);Object.assign(box.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px'})},true);
 addEventListener('click',(e)=>{if(!pick)return;e.preventDefault();e.stopPropagation();const el=e.target;send({kind:'pick',selector:sel(el),html:el.outerHTML.slice(0,1500),text:(el.innerText||'').trim().slice(0,300)});off()},true);
 addEventListener('keydown',(e)=>{if(pick&&e.key==='Escape')off()},true);
+let rec=null;const recSend=(st)=>send({kind:'rec',step:st});
+const isSecret=(el)=>el.type==='password'||/password|one-time-code|cc-/.test(el.autocomplete||'')||/pass|secret|token|otp|cvv|card/i.test((el.name||'')+' '+(el.id||''));
+const sel2=(el)=>{if(el.id)return '#'+CSS.escape(el.id);for(const a of ['data-testid','data-test','name','aria-label']){const v=el.getAttribute&&el.getAttribute(a);if(v){const q=el.tagName.toLowerCase()+'['+a+'="'+CSS.escape(v)+'"]';if(document.querySelectorAll(q).length===1)return q}}return sel(el)};
+const typed=(el)=>recSend({kind:'type',selector:sel2(el),value:isSecret(el)?'':String(el.value).slice(0,2000),secret:isSecret(el),name:el.name||'',inputType:el.type||''});
+const field=(el)=>el&&(el.tagName==='TEXTAREA'||el.tagName==='SELECT'||(el.tagName==='INPUT'&&!/^(button|submit|checkbox|radio|reset|image)$/.test(el.type)));
+addEventListener('message',(e)=>{const d=e.data;if(!d||!('nimbusRecord' in d))return;if(d.nimbusRecord==='start'){rec={assert:null};if(!d.resume)recSend({kind:'go',path:location.pathname+location.search})}else if(d.nimbusRecord==='stop')rec=null;else if(rec&&(d.nimbusRecord==='see'||d.nimbusRecord==='count')){rec.assert=d.nimbusRecord;document.documentElement.style.cursor='crosshair'}});
+addEventListener('click',(e)=>{if(!rec||pick)return;const el=e.target;if(rec.assert){e.preventDefault();e.stopPropagation();if(rec.assert==='see')recSend({kind:'see',selector:sel2(el),text:(el.innerText||el.textContent||'').trim().slice(0,120)});else{const q=el.parentElement?sel(el.parentElement)+' > '+el.tagName.toLowerCase():el.tagName.toLowerCase();recSend({kind:'count',selector:q,count:document.querySelectorAll(q).length})}rec.assert=null;document.documentElement.style.cursor='';return}if(field(el))return;recSend({kind:'click',selector:sel2(el),text:(el.innerText||'').trim().slice(0,60)})},true);
+addEventListener('change',(e)=>{if(rec&&field(e.target))typed(e.target)},true);
+addEventListener('keydown',(e)=>{if(rec&&e.key==='Enter'&&field(e.target)&&e.target.tagName!=='TEXTAREA'){typed(e.target);recSend({kind:'key',selector:sel2(e.target),key:'Enter'})}},true);
 send({kind:'load'});})();`;

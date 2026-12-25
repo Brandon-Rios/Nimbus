@@ -4,6 +4,12 @@
     "strict": true
   },
   "include": [
+    "src/checks.ts",
+    "src/codetask.ts",
+    "src/command.ts",
+    "src/revisions.ts",
+    "src/codereplay.ts",
+    "src/codeteam.ts",
     "src/context-report.ts",
     "src/database.ts",
     "src/gate.ts",

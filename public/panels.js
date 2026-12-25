@@ -90,7 +90,7 @@ async function ccPluginsModal(fresh = false) {
     const hue = (n) => [...n].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 0);
     const icon = (n) => `<span class="p-icon" style="width:40px;height:40px;background:hsl(${hue(n)} 45% 42%);font-size:14px">${esc(initials(n))}</span>`;
     const pretty = (n) => n.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-    const row = (p, btn) => `<div class="m-row">${icon(p.name)}<div class="m-text"><b>${esc(pretty(p.name))}${p.version ? ` <small class="muted">${esc(p.version)}</small>` : ''}</b><span>${esc(p.description || '')}</span></div>${btn}</div>`;
+    const row = (p, btn) => `<div class="m-row${p.id ? ' m-open' : ''}" ${p.id ? `data-detail="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(pretty(p.name))}: details"` : ''}>${icon(p.name)}<div class="m-text"><b>${esc(pretty(p.name))}${p.version ? ` <small class="muted">${esc(p.version)}</small>` : ''}</b><span>${esc(p.description || '')}</span></div>${btn}</div>`;
     const section = (title, html, note = '') => html ? `<section><h3>${title}</h3>${note}<div class="m-grid">${html}</div></section>` : '';
     const draw = () => {
         const match = (p) => !query || `${p.name} ${p.description}`.toLowerCase().includes(query);
@@ -113,7 +113,65 @@ async function ccPluginsModal(fresh = false) {
     draw();
     let tmr;
     $('#cc-q', el).addEventListener('input', (e) => { clearTimeout(tmr); tmr = setTimeout(() => { query = e.target.value.trim().toLowerCase(); draw(); }, 150); });
+    // Detail page: shown in place of the list, Back returns to it at the same scroll position.
+    let detailId = '', listScroll = 0;
+    const fmt = (n) => n >= 1000 ? (n / 1000).toFixed(n >= 10_000 ? 0 : 1).replace(/\.0$/, '') + 'k' : String(n);
+    const list = (title, items) => items?.length ? `<section class="pd-sec"><h3>${title} <small class="muted">${items.length}</small></h3><ul class="pd-list">${items.map((x) => typeof x === 'string' ? `<li><code>${esc(x)}</code></li>` : `<li><code>${esc(x.name)}</code>${x.description ? `<span>${esc(x.description)}</span>` : ''}</li>`).join('')}</ul></section>` : '';
+    const drawDetail = async (id) => {
+        const body = $('#cc-body', el);
+        if (!detailId)
+            listScroll = body.scrollTop;
+        detailId = id;
+        $('#cc-q', el).closest('label').style.display = 'none';
+        body.innerHTML = '<div class="muted">Loading…</div>';
+        body.scrollTop = 0;
+        let d;
+        try {
+            d = await api('/api/cc-plugins/detail?id=' + encodeURIComponent(id));
+        }
+        catch (err) {
+            body.innerHTML = `<div class="muted">${esc(err.message)}</div>`;
+            return;
+        }
+        if (detailId !== id)
+            return;
+        const known = [...data.available, ...data.installed].find((p) => p.id === id);
+        if (known) {
+            d.version ||= known.version;
+            d.installs ||= known.installs || 0;
+            if (!d.description || (known.description || '').length > d.description.length)
+                d.description = known.description;
+        }
+        const installedNow = data.installed.some((p) => p.id === id);
+        const c = d.contents;
+        const chips = [d.official ? '<span class="pd-chip ok">Anthropic catalog</span>' : `<span class="pd-chip">${esc(d.marketplace)}</span>`, d.category && `<span class="pd-chip">${esc(pretty(d.category))}</span>`, ...(d.keywords || []).slice(0, 4).map((k) => `<span class="pd-chip">${esc(k)}</span>`)].filter(Boolean).join('');
+        body.innerHTML = `<div class="pd">
+      <button class="link pd-back" data-back>${ICON.chevronLeft || '‹'} All plugins</button>
+      <header class="pd-head">${icon(d.name).replace(/40px/g, '64px').replace('font-size:14px', 'font-size:22px')}
+        <div><h2>${esc(pretty(d.name))}</h2><p class="muted">${[d.author && 'by ' + esc(d.author), d.version && 'v' + esc(d.version), d.installs && fmt(d.installs) + ' installs'].filter(Boolean).join(' · ')}</p></div></header>
+      <div class="pd-actions">${busy === id ? '<button class="btn primary" disabled>Working…</button>' : installedNow ? `<button class="btn" data-uninstall="${esc(id)}">Remove</button><span class="pill-ok">Installed</span>` : data.canInstall ? `<button class="btn primary" data-install="${esc(id)}">Install for every bot</button>` : ''}
+        ${d.homepage ? `<a class="btn ghost" href="${esc(d.homepage)}" target="_blank" rel="noopener">Source ↗</a>` : ''}</div>
+      ${chips ? `<div class="pd-chips">${chips}</div>` : ''}
+      <section class="pd-sec"><h3>What it does</h3><p class="pd-desc">${esc(d.description || 'No description given.')}</p></section>
+      ${c ? list('Skills', c.skills) + list('Commands', c.commands) + list('Agents', c.agents) + list('Tool servers', c.mcp) + (c.hooks ? '<section class="pd-sec"><h3>Hooks</h3><p class="muted">Runs its own code at certain moments (for example before a tool is used). Read the source before installing.</p></section>' : '')
+            : '<section class="pd-sec"><h3>What’s inside</h3><p class="muted">The plugin’s files are fetched when you install it. See the source for its skills and commands.</p></section>'}
+      <p class="muted small">Installed plugins load into every bot from its next task and use some of each bot’s context.</p></div>`;
+    };
+    const back = () => { detailId = ''; $('#cc-q', el).closest('label').style.display = ''; draw(); $('#cc-body', el).scrollTop = listScroll; };
+    el.addEventListener('keydown', (e) => { const r = e.target.closest?.('[data-detail]'); if (r && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        drawDetail(r.dataset.detail);
+    } if (e.key === 'Escape' && detailId) {
+        e.preventDefault();
+        e.stopPropagation();
+        back();
+    } }, true);
     el.addEventListener('click', async (e) => {
+        if (e.target.closest('[data-back]'))
+            return back();
+        const r = e.target.closest('[data-detail]');
+        if (r && !e.target.closest('button'))
+            return drawDetail(r.dataset.detail);
         const t = e.target.closest('button');
         if (!t)
             return;
@@ -130,7 +188,10 @@ async function ccPluginsModal(fresh = false) {
         if (!install && !await askConfirm(`Remove ${id.split('@')[0]} from every bot?`, { ok: 'Remove' }))
             return;
         busy = id;
-        draw();
+        if (detailId)
+            drawDetail(detailId);
+        else
+            draw();
         try {
             await api(`/api/cc-plugins/${install ? 'install' : 'uninstall'}`, { method: 'POST', body: { id } });
             data = await api('/api/cc-plugins?fresh=1');
@@ -140,7 +201,10 @@ async function ccPluginsModal(fresh = false) {
             toast(err.message);
         }
         busy = '';
-        draw();
+        if (detailId)
+            drawDetail(detailId);
+        else
+            draw();
     });
 }
 function connectModal(p) {
@@ -339,7 +403,7 @@ function appearanceModal() {
 // ---------- the Claude account the bots use ----------
 // Either the server's own Claude Code login, or a token from `claude setup-token` pasted here (stored
 // encrypted; it takes priority). Handy for switching accounts without a terminal on the server.
-// ChatGPT (Codex CLI) and Google (Gemini CLI) plans: sign in from here, the CLI keeps the login (signin.js on the server).
+// ChatGPT (Codex CLI) and Google (Antigravity CLI) plans: sign in from here, the CLI keeps the login (signin.js on the server).
 const PROVIDER_NAMES = { openai: 'ChatGPT plan (OpenAI)', gemini: 'Google plan (Gemini)' };
 export function providerModal(id) {
     const el = modal(`<div class="modal-head"><h2>${PROVIDER_NAMES[id] || 'Provider'}</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><div class="prov-body"><p class="muted">Loading…</p></div>`);
@@ -347,7 +411,7 @@ export function providerModal(id) {
     const api2 = (suffix = '', opts) => api(`/api/providers/${id}/signin${suffix}`, opts);
     const note = id === 'openai'
         ? 'Uses your ChatGPT plan through the Codex CLI. Bots set to OpenAI run in their own folder.'
-        : 'Uses your Google plan through the Gemini CLI. Bots set to Gemini run in their own folder.';
+        : 'Uses your Google plan through the Antigravity CLI. Bots set to Gemini run in their own folder.';
     let timer = null, last = '';
     // Gemini: one screen with every step. Step 2's box is live once the CLI asks for the code.
     const geminiSteps = (s, ready) => `<ol class="steps-list">

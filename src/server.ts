@@ -45,6 +45,7 @@ import { registerCodeIde, PROBE } from './codeide.js';
 import * as TH from './threads.js';
 import { registerThreads } from './threads.js';
 import { registerCode } from './code.js';
+import { registerCodeReview } from './codereview.js';
 import { registerApprovals } from './approvals.js';
 import * as Code from './code.js';
 import { createGate, rememberRule } from './gate.js';
@@ -53,7 +54,7 @@ import { registerSpeech } from './speech.js';
 import { botCommands } from './slash.js';
 import { loadTools, approveTool, runTool, SCAN_PROMPT } from './apitools.js';
 import { ensureBrowser, watchBrowser, browserInput, closeBrowser, listTabs, tabAction } from './browser.js';
-import { pluginCatalog, setPlugin } from './ccplugins.js';
+import { pluginCatalog, pluginDetail, setPlugin } from './ccplugins.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -761,6 +762,7 @@ const thOk = (res, extra = {}) => { broadcast('state_changed', {}); json(res, 20
 const thTry = (fn) => async (req, res, p) => { try { await fn(req, res, p); } catch (e) { json(res, 400, { error: e.message }); } };
 registerThreads(route, { json, body, broadcast, Code, thOk, thTry });
 registerCode(route, { json, body, addMessage, Code });
+registerCodeReview(route, { json, body, postToThread, addMessage, stopRun });
 // Preview proxy: a port of its own per running preview (8900-8949), login required, HTTP or HTTPS on the same port.
 const PREVIEW_BASE = Number(process.env.NIMBUS_PREVIEW_PORT || 8900);
 Code.setPreviewProxy(async (target) => {
@@ -929,6 +931,7 @@ route('GET', '/api/marketplace', async (req, res, _p, url) => {
   });
 });
 // Claude Code plugins & skills, installed for every bot (ccplugins.js).
+route('GET', '/api/cc-plugins/detail', async (req, res, _p, url) => { try { json(res, 200, await pluginDetail(url.searchParams.get('id'))); } catch (e) { json(res, e.status || 500, { error: e.message }); } });
 route('GET', '/api/cc-plugins', async (req, res, _p, url) => json(res, 200, { ...(await pluginCatalog(url.searchParams.get('fresh') === '1')), canInstall: true }));
 route('POST', '/api/cc-plugins/:action', async (req, res, p) => {
   if (!['install', 'uninstall'].includes(p.action)) return json(res, 404, { error: 'not found' });

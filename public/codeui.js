@@ -293,8 +293,8 @@ export async function codeProjectModal(p) {
 const pane = () => document.getElementById('codepane');
 // Workspace: several tools tiled side by side (terminal, changes, code, preview), like an IDE. Saved per device.
 // Extra tools from codeide.js (pull request, issues, search, problems) plug in here.
-export const CODE_EXT = { tiles: [], body: null, mount: null, about: null, conflict: null, blame: null };
-const TILES = [['about', 'Overview'], ['terminal', 'Terminal'], ['changes', 'Changes'], ['files', 'Files'], ['preview', 'Browser'], ['commits', 'Commits'], ['tests', 'Tests'], ['pr', 'Pull request'], ['issues', 'Issues'], ['search', 'Search'], ['problems', 'Problems']];
+export const CODE_EXT = { tiles: [], body: null, mount: null, about: null, conflict: null, blame: null, reviewBadge: null };
+const TILES = [['review', 'Review'], ['about', 'Overview'], ['terminal', 'Terminal'], ['changes', 'Changes'], ['files', 'Files'], ['preview', 'Browser'], ['commits', 'Commits'], ['tests', 'Tests'], ['pr', 'Pull request'], ['issues', 'Issues'], ['search', 'Search'], ['problems', 'Problems']];
 const WSC = { on: true, tiles: (localStorage.codeTiles2 || '').split(',').filter((t) => TILES.some(([k]) => k === t)), max: null };
 // Any other bot chat gets a workspace too: environment, terminal and files in the bot's own folder, the changes it made in this chat, its browser.
 const BTILES = [['env', 'Environment'], ['terminal', 'Terminal'], ['bchanges', 'Changes'], ['browser', 'Browser'], ['files', 'Files']];
@@ -506,7 +506,7 @@ function renderPane() {
     const adds = i.changes.reduce((s, c) => s + c.add, 0), dels = i.changes.reduce((s, c) => s + c.del, 0);
     if (!CP.tab)
         CP.tab = i.changes.length ? 'changes' : 'about';
-    const tabs = [['about', 'About'], ['files', 'Files'], ['changes', `Changes${i.changes.length ? ` <i>${i.changes.length}</i>` : ''}`], ['commits', 'Commits'], ['tests', `Tests${i.test.last && !i.test.last.running ? (i.test.last.ok ? ' <i class="ok">✓</i>' : ' <i class="bad">✗</i>') : ''}`], ['preview', `Browser${i.preview.running ? ' <i class="ok">●</i>' : ''}`], ['terminal', 'Terminal'], ['pr', 'Pull request'], ['issues', 'Issues'], ['search', 'Search'], ['problems', 'Problems']];
+    const tabs = [['about', 'About'], ['files', 'Files'], ['changes', `Changes${i.changes.length ? ` <i>${i.changes.length}</i>` : ''}`], ['review', `Review${CODE_EXT.reviewBadge?.(CP.key) || ''}`], ['commits', 'Commits'], ['tests', `Tests${i.test.last && ['passed', 'failed'].includes(i.test.last.state) ? (i.test.last.ok ? ' <i class="ok">✓</i>' : ' <i class="bad">✗</i>') : ''}`], ['preview', `Browser${i.preview.running ? ' <i class="ok">●</i>' : ''}`], ['terminal', 'Terminal'], ['pr', 'Pull request'], ['issues', 'Issues'], ['search', 'Search'], ['problems', 'Problems']];
     el.innerHTML = `
     <div class="cp-head"><button class="icon-btn cp-back" data-cp="close" aria-label="Back to chat">${X.ICON.chevron}</button>${CODE_ICON}<b title="${X.esc(i.project.path)}">${X.esc(i.project.name)}</b>
       ${i.webUrl ? `<a class="cp-link" href="${X.esc(i.webUrl)}" target="_blank" rel="noopener" title="Open on GitHub">GitHub ↗</a>` : ''}
@@ -709,9 +709,10 @@ function tabBody(i, tab = CP.tab) {
         const l = i.test.last;
         if (!i.test.cmd)
             return '<p class="muted cp-empty">No tests found. Set a test command in the project settings (⋯ next to the project).</p>';
-        return `<div class="cp-row"><code class="mono">${X.esc(i.test.cmd)}</code><button class="btn primary small" data-cp="tests" ${l?.running ? 'disabled' : ''}>${l?.running ? 'Running…' : 'Run tests'}</button></div>
-      ${l && !l.running ? `<div class="cp-result ${l.ok ? 'ok' : 'bad'}">${l.ok ? '✓ Passed' : `✗ Failed (exit ${l.code})`} · ${l.secs ?? 0}s · ${X.stamp(Math.round(l.at / 1000))}
-        ${l.ok ? '' : '<button class="btn small" data-cp="send-fail">Ask the bot to fix it</button>'}</div><pre class="cp-out">${X.esc(l.out.slice(-20000))}</pre>` : ''}
+        return `<div class="cp-row"><code class="mono">${X.esc(i.test.cmd)}</code><button class="btn primary small" data-cp="tests" ${l?.running ? 'disabled' : ''}>${l?.state === 'waiting' ? 'Waiting…' : l?.running ? 'Running…' : 'Run tests'}</button></div>
+      ${l?.state === 'waiting' ? `<p class="muted small" role="status">Waiting for this folder: ${l.behind ? `<code class="mono">${X.esc(l.behind)}</code> is running.` : 'something else is using it.'}</p>` : ''}
+      ${l && !l.running ? `<div class="cp-result ${l.ok ? 'ok' : l.state === 'failed' ? 'bad' : ''}">${l.ok ? '✓ Passed' : l.state === 'failed' ? `✗ Failed (exit ${l.code})` : l.state === 'interrupted' ? 'Interrupted: Nimbus restarted before the tests finished. Run them again.' : 'Cancelled'}${l.moved ? ' · files changed while they ran' : ''} · ${l.secs ?? 0}s · ${X.stamp(Math.round(l.at / 1000))}
+        ${l.state !== 'failed' ? '' : '<button class="btn small" data-cp="send-fail">Ask the bot to fix it</button>'}</div><pre class="cp-out">${X.esc(l.out.slice(-20000))}</pre>` : ''}
       <p class="hint">Runs here on the server, no Claude usage.</p>`;
     }
     if (tab === 'preview') {
@@ -841,6 +842,13 @@ export async function diffModal(title, url, onlyFile = null) {
     catch (err) {
         el.querySelector('.dv').innerHTML = `<p class="muted">${X.esc(err.message)}</p>`;
     }
+}
+// A unified diff as the same file-by-file tables the diff viewer uses.
+export function diffHtml(text) {
+    const files = parseDiff(text || '');
+    if (!files.length)
+        return '<p class="muted">No changes.</p>';
+    return files.map((f) => `<section><h4 class="mono">${X.esc(f.name)} <span class="add">+${f.add}</span> <span class="del">−${f.del}</span></h4>${f.binary ? '<p class="muted">Binary file</p>' : `<table class="dv-t">${f.lines.map(lineRow).join('')}</table>`}</section>`).join('');
 }
 function lineRow(l) {
     if (l.t === 'h')

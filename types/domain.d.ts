@@ -61,7 +61,8 @@ export interface Mission {
     review?: boolean;
     deleted?: boolean;
     pass?: boolean;
-    evidence?: {ok:boolean; check:string; detail?:string}[];
+    tests?: {id:number; tries:number};
+    evidence?: {ok:boolean; check:string; detail?:string; note?:string}[];
     artifacts?: {branch?:string; files:string[]};
     checkpoint?: {state:string; tool:string; text?:string}[];
   })[];
