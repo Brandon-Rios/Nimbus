@@ -1436,9 +1436,9 @@ body.code-thread .cb-run { display: inline-block; color: var(--ok); }
 @keyframes flashok { 0% { border-color: var(--ok, #22c55e); box-shadow: 0 0 0 6px color-mix(in srgb, var(--ok, #22c55e) 30%, transparent); } 100% { box-shadow: 0 0 0 0 transparent; } }
 @keyframes flashbad { 0% { border-color: var(--bad, #ef4444); box-shadow: 0 0 0 6px color-mix(in srgb, var(--bad, #ef4444) 30%, transparent); } 100% { box-shadow: 0 0 0 0 transparent; } }
 @media (prefers-reduced-motion: reduce) { .approval.going::after, .approval.just, .approval.just .stamp { animation: none; } }
-.bt-btn { width: auto; min-width: 32px; gap: 4px; padding: 0 6px; }
+.bt-btn { width: auto; min-width: 32px; grid-auto-flow: column; justify-content: center; gap: 5px; padding: 0 6px; }
 .bt-n:empty { display: none; }
-.bt-n { font-size: 11px; font-family: var(--mono); }
+.bt-n { font-size: 11px; line-height: 1; font-family: var(--mono); white-space: nowrap; }
 .bt-n .add { color: #22c55e; } .bt-n .del { color: #ef4444; }
 .effort-btn { white-space: nowrap; }
 
