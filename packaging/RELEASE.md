@@ -21,6 +21,8 @@ sudo zypper install --allow-unsigned-rpm ./nimbus.*.rpm  # openSUSE
 sudo pacman -U ./nimbus.*.pkg.tar.zst                    # Arch
 ```
 
+**No Claude account?** Choose only models on your own hardware during Linux setup, or turn on Settings → Local model host → Local models only. No bot then uses a cloud model. [How it works](https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/local-models.md#local-models-only)
+
 To upgrade, install the newer file the same way; your chats and settings stay.
 
 **Tested automatically before this release:** the Linux packages were installed, set up, rebooted, upgraded and removed on Debian 12 and 13, Ubuntu 22.04 and 24.04, Fedora, openSUSE Tumbleweed and Arch (arm64: Debian 13 and Fedora). The Windows installer was installed on Windows Server, and its Server mode started and answered. The setup windows, Solo mode and the Android app were not tested automatically.
