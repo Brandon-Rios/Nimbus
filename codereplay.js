@@ -111,25 +111,40 @@ export function findChrome() {
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); s.on('error', reject); });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function openChrome(chromeBin, viewport) {
-    const port = await freePort();
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-replay-chrome-'));
-    const proc = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--disable-extensions', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
-    const cleanup = () => { try {
-        proc.kill('SIGKILL');
-    }
-    catch { /* gone */ } fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); };
+    // Port 0: Chrome picks a free port and writes it to DevToolsActivePort. Own process group, so its helpers stop with it.
+    const proc = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+    let said = '';
+    proc.stderr?.on('data', (d) => { said = (said + d).slice(-2000); });
+    proc.on('error', (e) => { said += e.message; });
+    const cleanup = () => {
+        try {
+            if (process.platform === 'win32')
+                proc.kill('SIGKILL');
+            else
+                process.kill(-proc.pid, 'SIGKILL');
+        }
+        catch { /* gone */ }
+        // A helper may still be writing for a moment. A leftover temp folder must not fail a finished replay.
+        try {
+            fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+        }
+        catch { /* left in the temp folder */ }
+    };
     try {
         let targets = [];
-        for (let i = 0; i < 60 && !targets.length; i++) {
+        // A first start on a busy machine can take a while, and Chrome can answer before its first tab exists.
+        for (const until = Date.now() + 60_000; !targets.length && Date.now() < until && proc.exitCode === null && proc.signalCode === null && proc.pid;) {
             try {
-                targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter((t) => t.type === 'page');
+                const port = Number(fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]);
+                targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) })).json()).filter((t) => t.type === 'page');
             }
-            catch {
+            catch { /* not ready yet */ }
+            if (!targets.length)
                 await sleep(200);
-            }
         }
         if (!targets.length)
-            throw err('Chrome did not start', 500);
+            throw err(`Chrome did not start${said.trim() ? ': ' + clip(said.trim(), 600) : ''}`, 500);
         const ws = new WebSocket(String(targets[0].webSocketDebuggerUrl));
         await new Promise((r, j) => { ws.addEventListener('open', r); ws.addEventListener('error', j); });
         let id = 0;
