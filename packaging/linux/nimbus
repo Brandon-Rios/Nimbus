@@ -1,0 +1,130 @@
+#!/bin/bash
+# The nimbus command from the Linux packages: set up and look after the Nimbus service.
+set -euo pipefail
+APP=/usr/lib/nimbus HOME_DIR=/var/lib/nimbus CONF=/etc/nimbus/nimbus.env RUN_USER=nimbus-server
+RUN_PATH=$HOME_DIR/.local/bin:$APP/node/bin:/usr/local/bin:/usr/bin:/bin
+
+usage() {
+  cat <<'U'
+Usage: nimbus <command>
+
+  setup [--server|--solo] [--email you@example.com] [--yes]
+             Choose the login, install Claude Code and start Nimbus. Run it again to change these.
+               --server  other devices on your network or VPN can connect (default)
+               --solo    only this computer, at http://127.0.0.1:8787
+               --yes     no questions; without --email it makes a password
+  login      Sign in to Claude Code as the Nimbus service user
+  tui        Chat in the terminal
+  api        Call the local API, e.g. nimbus api GET /api/state
+  status     Is Nimbus running?
+  logs       Follow the log
+  restart    Restart Nimbus
+
+setup, login, api, logs and restart need sudo.
+U
+}
+die() { echo "nimbus: $*" >&2; exit 1; }
+need_root() { [ "$(id -u)" = 0 ] || die "run this with sudo"; }
+# As the service user, with a clean environment, so nothing from the caller's account leaks in.
+as_nimbus() {
+  (cd "$HOME_DIR" && exec runuser -u "$RUN_USER" -- env -i HOME="$HOME_DIR" PATH="$RUN_PATH" SHELL=/bin/bash \
+    TERM="${TERM:-dumb}" LANG="${LANG:-C.UTF-8}" NIMBUS_DATA="$HOME_DIR/data" "$@")
+}
+conf() { [ ! -f "$CONF" ] || sed -n "s/^$1=//p" "$CONF" | tail -1; }  # empty before the first setup
+
+setup() {
+  need_root
+  local mode="" email="" yes=0 pick tz pw="" extra=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --server|--solo) mode=${1#--} ;;
+      --email) [ $# -ge 2 ] || die "--email needs an address"; email=$2; shift ;;
+      --yes) yes=1 ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  if [ -e /etc/systemd/system/nimbus.service ]; then
+    die "this computer already has a Nimbus service in /etc/systemd/system/nimbus.service (from install.sh or a manual setup).
+Use that one, or back up its data folder and remove that file first."
+  fi
+  if [ $yes = 0 ] && [ ! -t 0 ]; then die "no terminal to ask questions on; add --yes"; fi
+
+  if [ -z "$mode" ]; then
+    if [ $yes = 1 ]; then mode=server
+    else
+      echo "How will you use Nimbus?"
+      echo "  1) Server - other devices on your network or VPN connect to it (default)"
+      echo "  2) Solo   - only this computer, at http://127.0.0.1:8787"
+      read -r -p "Choose 1 or 2 [1]: " pick
+      case "${pick:-1}" in 1) mode=server ;; 2) mode=solo ;; *) die "choose 1 or 2" ;; esac
+    fi
+  fi
+  if [ -z "$email" ]; then email=$(conf NIMBUS_ALLOWED_EMAILS); pw=$(conf NIMBUS_PASSWORD)
+    if [ $yes = 0 ]; then
+      read -r -p "Email(s) allowed to create an account, comma-separated${email:+ [$email]} (empty = shared password): " pick
+      email=${pick:-$email}
+    fi
+  fi
+  email=${email// /}
+  [[ -z "$email" || "$email" =~ ^[A-Za-z0-9._%+@,-]+$ ]] || die "that email address has characters Nimbus can't store"
+  tz=$(conf TZ); [ -n "$tz" ] || tz=$(timedatectl show -p Timezone --value 2>/dev/null || true)
+  [ "$mode" = solo ] && extra=$'NIMBUS_HOST=127.0.0.1\nNIMBUS_DESKTOP_PORT=0\nNIMBUS_HTTPS_PORT=0\n'
+  if [ -z "$email" ] && [ -z "$pw" ]; then pw=$(openssl rand -hex 20); fi
+
+  # Keep any other settings the owner added; replace only the ones this command manages. Only root can read the file.
+  install -d -m 0755 /etc/nimbus
+  local tmp; tmp=$(mktemp /etc/nimbus/.nimbus.env.XXXXXX)
+  {
+    if [ -f "$CONF" ]; then grep -vE '^(NIMBUS_ALLOWED_EMAILS|NIMBUS_PASSWORD|NIMBUS_HOST|NIMBUS_DESKTOP_PORT|NIMBUS_HTTPS_PORT|TZ)=' "$CONF" || true
+    else echo "# Nimbus settings, one NAME=value per line. See the README for the list. Apply with: sudo nimbus restart"; fi
+    if [ -n "$email" ]; then echo "NIMBUS_ALLOWED_EMAILS=$email"; else echo "NIMBUS_PASSWORD=$pw"; fi
+    [ -z "$tz" ] || echo "TZ=$tz"
+    printf '%s' "$extra"
+  } > "$tmp"
+  chmod 0600 "$tmp"; mv -f "$tmp" "$CONF"
+
+  if as_nimbus sh -c 'command -v claude' >/dev/null; then echo "Claude Code is installed."
+  else
+    echo "Installing Claude Code..."
+    as_nimbus npm install -g --prefix "$HOME_DIR/.local" --no-audit --no-fund @anthropic-ai/claude-code >/dev/null ||
+      echo "Couldn't install Claude Code. Check the internet connection and run 'sudo nimbus setup' again." >&2
+  fi
+  if [ $yes = 0 ] && [ ! -f "$HOME_DIR/.claude/.credentials.json" ]; then
+    read -r -p "Sign in to Claude now? You can also do it later in Nimbus under Settings. (y/n) [y]: " pick
+    case "${pick:-y}" in [Yy]*) echo "Claude Code opens now. Sign in, then type /exit."; as_nimbus claude || true ;; esac
+  fi
+
+  systemctl enable nimbus.service >/dev/null 2>&1 || die "couldn't enable the nimbus service"
+  systemctl restart nimbus.service
+  local port ip; port=$(conf PORT); port=${port:-8787}
+  for _ in $(seq 30); do
+    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then break; fi
+    sleep 1
+  done
+  systemctl is-active --quiet nimbus.service || die "Nimbus didn't start. See: sudo journalctl -u nimbus -n 50"
+  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || die "Nimbus isn't answering on port $port. See: sudo journalctl -u nimbus -n 50"
+  echo
+  echo "Nimbus is running and starts at boot."
+  if [ "$mode" = solo ]; then echo "  Open http://127.0.0.1:$port"
+  else
+    ip=$( (hostname -I 2>/dev/null || true) | awk '{print $1}')
+    echo "  Open https://${ip:-<this-server>}:8443 (accept the self-signed certificate once) or http://${ip:-<this-server>}:$port"
+    echo "  Keep these ports off the internet. Use a VPN to reach Nimbus from outside."
+  fi
+  if [ -n "$email" ]; then echo "  Choose Create account and use $email."
+  else echo "  Password: $pw"; fi
+}
+
+cmd=${1:-help}; [ $# -eq 0 ] || shift
+case "$cmd" in
+  setup) setup "$@" ;;
+  login) need_root; as_nimbus claude ;;
+  tui) exec "$APP/node/bin/node" --no-warnings "$APP/bin/nimbus-tui.mjs" "$@" ;;
+  api) need_root; port=$(conf PORT); as_nimbus env PORT="${port:-8787}" node "$APP/bin/nimbus.mjs" "$@" ;;
+  status) exec systemctl status --no-pager nimbus.service ;;
+  logs) need_root; exec journalctl -u nimbus.service -n 100 -f ;;
+  restart) need_root; exec systemctl restart nimbus.service ;;
+  help|--help|-h) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

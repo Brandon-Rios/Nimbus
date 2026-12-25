@@ -1,0 +1,56 @@
+# One definition for the .deb, .rpm and Arch packages. build.sh fills in the variables.
+name: nimbus
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+release: "1"
+section: net
+priority: optional
+maintainer: Nimbus <nimbus@users.noreply.github.com>
+description: |
+  Self-hosted team of AI bots you chat with.
+  Runs on your Claude, ChatGPT or Gemini plan, or on local models.
+  After installing, run: sudo nimbus setup
+homepage: https://github.com/Brandon-Rios/Nimbus
+license: MIT
+umask: 0o022
+depends: [git, openssl, ca-certificates]
+recommends: [bubblewrap]
+overrides:
+  deb:
+    depends: [git, openssl, ca-certificates, libstdc++6]
+  rpm:
+    depends: [git, openssl, ca-certificates, "libstdc++.so.6()(64bit)"]
+  archlinux:
+    depends: [git, openssl, ca-certificates, gcc-libs, bubblewrap]
+contents:
+  - src: ${STAGE}/app/
+    dst: /usr/lib/nimbus
+    type: tree
+    expand: true
+  - src: ${STAGE}/node/
+    dst: /usr/lib/nimbus/node
+    type: tree
+    expand: true
+  - src: packaging/linux/nimbus
+    dst: /usr/bin/nimbus
+    file_info: { mode: 0755 }
+  - src: packaging/linux/nimbus.service
+    dst: /usr/lib/systemd/system/nimbus.service
+    file_info: { mode: 0644 }
+  - src: packaging/linux/nimbus.desktop
+    dst: /usr/share/applications/nimbus.desktop
+    file_info: { mode: 0644 }
+  - src: public/icon-512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/nimbus.png
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/licenses/nimbus/LICENSE
+    file_info: { mode: 0644 }
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+  preremove: packaging/linux/preremove.sh
+  postremove: packaging/linux/postremove.sh
+archlinux:
+  scripts:
+    postupgrade: packaging/linux/postinstall.sh

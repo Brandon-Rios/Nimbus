@@ -10,9 +10,12 @@ Run your AI team on one computer, host it for always-on routines, or connect to 
 | --- | --- |
 | Windows x64 | [Download NimbusSetup.exe](https://github.com/Brandon-Rios/nimbus/releases/download/apps-preview-1/NimbusSetup.exe) · [Setup guide](desktop/README.md) |
 | Android 10+ | [Download the signed APK](https://github.com/Brandon-Rios/nimbus/releases/download/apps-preview-1/Nimbus.apk) · [Client guide](android/README.md) |
-| Linux | [Install on Debian, Ubuntu, Arch or Fedora families](#quick-install) |
+| Debian, Ubuntu | [.deb for x86_64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.0/nimbus_2.7.0-1_amd64.deb) · [.deb for arm64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.0/nimbus_2.7.0-1_arm64.deb) · [Setup](#linux-packages) |
+| Fedora, openSUSE | [.rpm for x86_64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.0/nimbus-2.7.0-1.x86_64.rpm) · [.rpm for arm64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.0/nimbus-2.7.0-1.aarch64.rpm) · [Setup](#linux-packages) |
+| Arch | [.pkg.tar.zst for x86_64](https://github.com/Brandon-Rios/nimbus/releases/download/v2.7.0/nimbus-2.7.0-1-x86_64.pkg.tar.zst) · [Setup](#linux-packages) |
+| Other Linux | [Install script](#quick-install) |
 
-These are [preview builds with SHA-256 checksums](https://github.com/Brandon-Rios/nimbus/releases/tag/apps-preview-1). Windows is unsigned. The native Windows shell uses WebView2 and Android uses WebView. Windows service startup and Android device behavior still need real-device testing.
+The Windows and Android apps are [preview builds with SHA-256 checksums](https://github.com/Brandon-Rios/nimbus/releases/tag/apps-preview-1). Windows is unsigned. The native Windows shell uses WebView2 and Android uses WebView. Windows service startup and Android device behavior still need real-device testing.
 
 **Solo** keeps the workspace on your computer. Keep it awake for scheduled work. On Windows, closing the window leaves Nimbus in the tray.
 
@@ -58,9 +61,29 @@ For a manual backend install, use **Node 22.13+** and **Claude Code**. The Codex
 | --- | --- |
 | ![Settings, grouped into menus](docs/screenshots/settings.png) | ![Bot chat on a phone](docs/screenshots/phone-chat.png) |
 
+## Linux packages
+
+Download the file for your system from the [latest Linux release](https://github.com/Brandon-Rios/nimbus/releases/tag/v2.7.0), then install it and run setup:
+
+```bash
+sudo apt install ./nimbus_*.deb                          # Debian 12+, Ubuntu 22.04+
+sudo dnf install ./nimbus-*.rpm                          # Fedora
+sudo zypper install --allow-unsigned-rpm ./nimbus-*.rpm  # openSUSE Tumbleweed
+sudo pacman -U ./nimbus-*.pkg.tar.zst                    # Arch
+sudo nimbus setup
+```
+
+Setup asks for Server or Solo and your login, installs Claude Code and starts Nimbus at boot. The package includes the Node.js it needs.
+
+- Nimbus runs as its own `nimbus-server` user. Chats and bot files are in `/var/lib/nimbus`, settings in `/etc/nimbus/nimbus.env`.
+- `sudo nimbus login` signs in to Claude Code, `sudo nimbus logs` follows the log, and `nimbus help` lists the rest.
+- To upgrade, install the newer file. Your chats and settings stay, also when you remove the package.
+- The packages aren't signed; check them against `SHA256SUMS` in the release.
+- If you used the install script before, keep updating that copy. The package won't replace it or move its data.
+
 ## Quick install
 
-Run as the Linux user who will own the workspace. The installer selects apt-get, pacman or dnf. Debian and Ubuntu are the original targets. Arch and Fedora paths have simulated installer tests and still need fresh-machine verification.
+This script installs from a Git checkout instead of a package. Run as the Linux user who will own the workspace. The installer selects apt-get, pacman or dnf. Debian and Ubuntu are the original targets. Arch and Fedora paths have simulated installer tests and still need fresh-machine verification.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Brandon-Rios/nimbus/main/install.sh -o nimbus-install.sh

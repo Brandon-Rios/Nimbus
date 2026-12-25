@@ -1,0 +1,25 @@
+[Unit]
+Description=Nimbus - personal AI bot team
+Documentation=https://github.com/Brandon-Rios/Nimbus
+# Not network-online: that can hold up the boot for minutes. A start that comes too early is retried.
+After=network.target
+# Written by "sudo nimbus setup". Nimbus needs a login method before it can start.
+ConditionPathExists=/etc/nimbus/nimbus.env
+
+[Service]
+User=nimbus-server
+Group=nimbus-server
+WorkingDirectory=/var/lib/nimbus
+UMask=0077
+Environment=HOME=/var/lib/nimbus
+Environment=SHELL=/bin/bash
+Environment=NIMBUS_DATA=/var/lib/nimbus/data
+Environment=NIMBUS_SELF_RESTART=1
+Environment=PATH=/var/lib/nimbus/.local/bin:/usr/lib/nimbus/node/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/nimbus/nimbus.env
+ExecStart=/usr/lib/nimbus/node/bin/node --no-warnings /usr/lib/nimbus/server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

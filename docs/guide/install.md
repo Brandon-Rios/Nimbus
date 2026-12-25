@@ -2,6 +2,12 @@
 
 Nimbus runs on a Linux server: a home server, a VM or a VPS. It needs **Node 22.13 or newer** and **Claude Code**. It has no other dependencies.
 
+## Linux packages
+
+The quickest way on Debian, Ubuntu, Fedora, openSUSE and Arch: download the package from the [releases page](https://github.com/Brandon-Rios/nimbus/releases), install it, then run `sudo nimbus setup`. It includes Node, installs Claude Code, and starts Nimbus at boot. The commands for each system are in the [README](https://github.com/Brandon-Rios/nimbus#linux-packages).
+
+The steps below set Nimbus up by hand instead.
+
 ## 1. Install
 
 ```bash

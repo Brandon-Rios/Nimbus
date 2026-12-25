@@ -1,0 +1,77 @@
+name: Linux packages
+
+# Builds the packages and tests them on each distribution. A v* tag also publishes them as a GitHub release.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['packaging/**', '.github/workflows/linux-packages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get nfpm
+        run: |
+          curl -fsSLo /tmp/nfpm.tgz https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  /tmp/nfpm.tgz" | sha256sum -c
+          mkdir -p /tmp/bin && tar xzf /tmp/nfpm.tgz -C /tmp/bin nfpm
+      - name: Build the packages, and an older version to test upgrades from
+        env:
+          NFPM: /tmp/bin/nfpm
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.2' }}
+        run: |
+          packaging/linux/build.sh "$VERSION" dist &
+          new=$!
+          packaging/linux/build.sh 0.0.1 dist-old
+          wait $new
+      - uses: actions/upload-artifact@v4
+        with: { name: packages, path: dist, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        with: { name: packages-old, path: dist-old, compression-level: 0, retention-days: 1 }
+
+  test:
+    needs: build
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04]
+        image: ['debian:12', 'debian:13', 'ubuntu:22.04', 'ubuntu:24.04', 'fedora:latest', 'opensuse/tumbleweed', 'archlinux:latest']
+        include:
+          - { runner: ubuntu-24.04-arm, image: 'debian:13' }
+          - { runner: ubuntu-24.04-arm, image: 'fedora:latest' }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: packages-old, path: dist-old }
+      - run: packaging/linux/test.sh '${{ matrix.image }}' dist-old dist
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: { name: packages, path: dist }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Nimbus ${GITHUB_REF_NAME#v} for Linux" --notes-file packaging/linux/RELEASE.md
