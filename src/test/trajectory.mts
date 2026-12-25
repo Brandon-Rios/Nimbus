@@ -27,7 +27,7 @@ const req = async (method, p, body?, headers = {}) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let pass = 0; const failed = [];
-async function test(name, fn) { try { await fn(); pass++; console.log('  ok  ', name); } catch (e) { failed.push(name); console.log('  FAIL', name, '-', e.message); } }
+async function test(name, fn) { try { await fn(); pass++; console.log('  ok  ', name); } catch (e) { failed.push(name); console.log('  FAIL', name, '-', e.message, e.cause ?? ''); } }
 const ok = (c, msg) => { if (!c) throw new Error(msg || 'check failed'); };
 const eq = (a, b, msg?) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg || 'mismatch'}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`); };
 async function until(fn, what, ms = 20000) {

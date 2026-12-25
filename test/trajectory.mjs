@@ -44,7 +44,7 @@ async function test(name, fn) { try {
 }
 catch (e) {
     failed.push(name);
-    console.log('  FAIL', name, '-', e.message);
+    console.log('  FAIL', name, '-', e.message, e.cause ?? '');
 } }
 const ok = (c, msg) => { if (!c)
     throw new Error(msg || 'check failed'); };

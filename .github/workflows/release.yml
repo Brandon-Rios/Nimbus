@@ -5,7 +5,6 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: [release-all-platforms]
   pull_request:
     paths: ['packaging/**', 'desktop/**', '.github/workflows/release.yml']
   workflow_dispatch:
@@ -88,21 +87,6 @@ jobs:
           echo "$APK_SHA256  dist-android/Nimbus.apk" | sha256sum -c
       - uses: actions/upload-artifact@v4
         with: { name: android, path: dist-android/Nimbus.apk, compression-level: 0 }
-
-  # TEMPORARY: find the flaky test
-  flaky:
-    runs-on: ubuntu-latest
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5] } }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: |
-          for i in 1 2 3 4 5; do
-            for t in codereplay autolearn trajectory missions checks; do
-              node test/$t.mjs > out.txt 2>&1 || { echo "::error title=flaky $t::$(tail -n 40 out.txt | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
-            done
-          done
 
   test:
     needs: build
