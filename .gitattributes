@@ -6,3 +6,5 @@
 /deploy/computer/*.mjs linguist-generated=true
 /test/*.mjs linguist-generated=true
 /test/fixtures/*.mjs linguist-generated=true
+# Keep the demo video out of the Linux packages.
+/docs/demo export-ignore

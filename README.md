@@ -4,6 +4,12 @@
 
 Run your AI team on one computer, host it for always-on routines, or connect to an existing workspace.
 
+<p align="center">
+  <a href="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4"><img src="docs/demo/preview.webp" width="880" alt="Nimbus demo: a team of bots researching, planning and coding, with approvals from a phone"></a><br>
+  <b><a href="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4">▶ Watch the full demo with sound (1:42)</a></b><br>
+  <sub>The real app with a made-up coffee shop. Bot replies and model servers are simulated, and it's sped up.</sub>
+</p>
+
 ## Get Nimbus
 
 | Platform | Get started |
