@@ -312,3 +312,7 @@ them, not in Nimbus:
   sandboxed address, where their scripts run but can't reach Nimbus or your session.
 - Skills a bot writes are only used by that bot until you share them in Settings → Skills.
 - The Android app remembers Nimbus's self-signed certificate the first time and warn if it changes.
+
+## License
+
+[MIT](LICENSE). The bundled fonts, CodeMirror and xterm.js keep their own licenses, included next to them in `public/`.
