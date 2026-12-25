@@ -10,7 +10,7 @@ import { attachAutocorrect } from './autocorrect.js';
 import { THEMES, resolveTheme, applyThemeVars } from './themes.js';
 import { startVoice, voiceMessage } from './voice.js';
 import { LANGS, LANG_NAMES, uiLang, setUiLang, startI18n, setI18nNames } from './i18n.js';
-import { initPages, usagePage, statusPage, whatsNew, searchPage, tour, friendly, setConnected, queueSend } from './pages.js';
+import { initPages, usagePage, statusPage, updatesPage, updateCard, whatsNew, searchPage, tour, friendly, setConnected, queueSend } from './pages.js';
 import { initCode, codeSidebar, codeProject, codeThreadOpened, toggleCodePane, toggleBotTile, syncBotBtns, onCodeChanged, renderChanges, codeStepHtml, codeProjectModal, runInTerminal, botWorkspaceUpdate, CODE_ICON, CM, setCodeMode, codeModeSide, newCodeThread, codeDraftMain, codeDraftSend, deleteCodeProject } from './codeui.js';
 import { highlight } from './hl.js';
 import { initCodeIde, renderTestRun, fileMatches } from './codeide.js';
@@ -975,7 +975,7 @@ function renderMain() {
     // Live updates redraw Home; keep what you were typing (and which bot) in the quick-ask box.
     const q = $('#home-q'), keep = q && { v: (q as HTMLInputElement).value, f: document.activeElement === q, s: (q as HTMLInputElement).selectionStart, bot: ($('#home-bot') as HTMLInputElement)?.value };
     main.innerHTML = renderHome(); balanceHome();
-    Promise.allSettled([digestCard(), learnCard(), localAiCard()]).then(balanceHome);
+    Promise.allSettled([digestCard(), learnCard(), localAiCard(), updateCard()]).then(balanceHome);
     $('.thread.home', main).scrollTop = scroll;
     if (keep && $('#home-q') && bot(keep.bot)) { const n = $('#home-q'); (n as HTMLInputElement).value = keep.v; ($('#home-bot') as HTMLInputElement).value = keep.bot; if (keep.f) { n.focus(); (n as HTMLInputElement).setSelectionRange(keep.s, keep.s); } }
     return;
@@ -3426,6 +3426,7 @@ function renderHome() {
       </form>` : '<button class="btn primary" data-act="new-bot">Create a bot</button>'}
       </div>
       <div class="bot-strip" role="list" aria-label="Your bots">${d.bots.map((b) => `<button role="listitem" class="bs-bot ${b.status.state}" data-open="bot:${b.id}" title="${esc(b.name)}: ${esc(b.status.state === 'idle' ? 'idle' : b.status.label || b.status.state)}">${avatar(b, 34)}<span>${esc(b.name.replace(/ (Manager|Assistant)$/, ''))}</span></button>`).join('')}</div>
+      <div class="home-update" id="home-update" role="status" hidden></div>
       <div id="home-outage"></div>
       <div class="home-grid">
         ${d.approvals.length ? card(`${ICON.lock} Needs you`, d.approvals.map((a) => row(a.thread, avatar(bot(a.bot_id), 30), esc(bot(a.bot_id)?.name || 'Bot'), esc(describeTool(a.tool, a.input)), `<span class="muted">${timeAgo(a.created_at)}</span>`)).join(''), 'urgent wide') : ''}
@@ -3561,7 +3562,7 @@ const SET_NAV: [string, [string, string, string, () => unknown][]][] = [
   ['Accounts', [['claude', 'Claude account', ICON.plug, () => claudeModal()], ['localmodel', 'Local model host', ICON.monitor, () => localModelModal()], ['openai', 'ChatGPT plan', ICON.plug, () => providerModal('openai')], ['gemini', 'Google plan (Gemini)', ICON.plug, () => providerModal('gemini')], ['mfa', 'Two-factor sign-in', ICON.lock, () => mfaModal()]]],
   ['Bots', [['chats', 'Chats and limits', ICON.clock, () => serverModal('chats')], ['computers', 'Bot computers', ICON.monitor, () => serverModal('computers')], ['autoapprove', 'Auto-approve', ICON.check, () => autoApprovePage()], ['dream', 'Self-review', ICON.book, () => dreamPage()], ['skills', 'Skills', ICON.box, () => skillsPage()], ['you', 'About you', ICON.book, () => youPage()], ['connectors', 'Custom connectors', ICON.plug, () => connectorsPage()]]],
   ['Automation', [['watchdog', 'Watchdog', ICON.monitor, () => watchdogPage()], ['routing', 'Model routing', ICON.plug, () => routingPage()], ['journal', 'Change journal', ICON.clock, () => journalPage()], ['playbooks', 'Playbooks', ICON.check, () => playbooksPage()], ['handoffs', 'Hand-offs', ICON.plug, () => chainsPage()], ['facts', 'Team memory', ICON.book, () => factsPage()], ['budgets', 'Budgets', ICON.clock, () => budgetsPage()]]],
-  ['Server', [['memory', 'Memory and compaction', ICON.book, () => serverModal('memory')], ['security', 'Trusted bots and sandbox', ICON.lock, () => serverModal('security')], ['nbackup', 'Nimbus backup', ICON.box, () => serverModal('nbackup')], ['status', 'System status', ICON.monitor, () => statusPage()], ['usage', 'Usage history', ICON.clock, () => usagePage()], ['log', 'Activity log', ICON.clock, () => activityLogModal()]]],
+  ['Server', [['updates', 'Updates', ICON.download, () => updatesPage()], ['memory', 'Memory and compaction', ICON.book, () => serverModal('memory')], ['security', 'Trusted bots and sandbox', ICON.lock, () => serverModal('security')], ['nbackup', 'Nimbus backup', ICON.box, () => serverModal('nbackup')], ['status', 'System status', ICON.monitor, () => statusPage()], ['usage', 'Usage history', ICON.clock, () => usagePage()], ['log', 'Activity log', ICON.clock, () => activityLogModal()]]],
   ['Help', [['new', 'What’s new', ICON.book, () => whatsNew()], ['docs', 'Documents (in Files)', ICON.book, () => { closeModal(true); openHome('documents'); }], ['tour', 'Take the tour', ICON.home, () => { closeModal(true); setTimeout(() => tour(), 200); }]]],
 ];
 function notifyPane() {

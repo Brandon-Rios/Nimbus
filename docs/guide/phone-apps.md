@@ -10,5 +10,5 @@
 
 ## Android app
 
-Download the Android app from your Nimbus at `/nimbus.apk`, for example `https://your-nimbus:8443/nimbus.apk`. It updates itself after that. It shows approvals and has a status widget for your home screen. The first time it connects, it remembers Nimbus's certificate, and it warns you if that ever changes.
+Download the Android app from your Nimbus at `/nimbus.apk`, for example `https://your-nimbus:8443/nimbus.apk`. When you update Nimbus and it brings a newer app, your phone offers to install it. It shows approvals and has a status widget for your home screen. The first time it connects, it remembers Nimbus's certificate, and it warns you if that ever changes.
 

@@ -88,6 +88,7 @@ else
   ok "Cloned into $DIR"
 fi
 cd "$DIR"
+bash packaging/fetch-android.sh public || warn "Couldn't get the Android app; phones can still use the GitHub download"
 
 bold "2/6  Node.js 22 and Claude Code"
 node_ready() {

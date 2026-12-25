@@ -8,7 +8,7 @@ The native Windows Forms shell uses WebView2 for the Nimbus workspace. Run Nimbu
 
 ## Installation scope
 
-New installations default to Program Files for everyone. Choose Just me for a per-user install in LocalAppData. Browse selects a parent directory for a dedicated Nimbus folder. Shared installations require administrator approval. To migrate from the original per-user location, choose Everyone when updating. Quit Nimbus before switching. The shared installation uses common shortcuts and keeps each user’s workspace separate. Use Check for updates in the tray to open shared setup.
+New installations default to Program Files for everyone. Choose Just me for a per-user install in LocalAppData. Browse selects a parent directory for a dedicated Nimbus folder. Shared installations require administrator approval. To migrate from the original per-user location, choose Everyone when updating. Quit Nimbus before switching. The shared installation uses common shortcuts and keeps each user’s workspace separate. To update, quit Nimbus from the tray and run the new NimbusSetup.exe. Settings → Updates in the workspace tells you when there is one.
 
 ## Hosting
 

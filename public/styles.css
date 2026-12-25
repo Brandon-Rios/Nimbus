@@ -2312,3 +2312,12 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 .pd-list li { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 10px; background: var(--chip, rgba(255,255,255,.04)); }
 .pd-list li span { font-size: 13px; color: var(--muted, #9aa4b2); line-height: 1.4; }
 @media (max-width: 600px) { .pd-head .p-icon { width: 52px !important; height: 52px !important; } .pd-head h2 { font-size: 19px; } .pd-actions .btn.primary { flex: 1; } }
+
+/* Updates: the notice on Home and the command in Settings */
+.home-update { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px; margin: 0 0 14px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--accent) 8%, transparent); font-size: 13.5px; }
+.home-update[hidden] { display: none; }
+.home-update > span { flex: 1 1 220px; }
+.up-cmd { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--hover); }
+.up-cmd code { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.up-body .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.up-body .ex-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; }

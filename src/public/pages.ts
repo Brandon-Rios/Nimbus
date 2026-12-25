@@ -99,6 +99,50 @@ export async function whatsNew() {
   localStorage.seenVer = d.version; document.body.classList.remove('has-new');
 }
 
+// ---------- updates ----------
+// Steps for this server's kind of install (updates.js picks them).
+const updateSteps = (u) => u.command
+  ? `<p>Run this on the computer that hosts Nimbus:</p><div class="up-cmd"><code>${X.esc(u.command)}</code><button class="btn small" data-up-copy>Copy</button></div>`
+  : `<p>On the Windows PC that ${u.kind === 'windows-server' ? 'hosts Nimbus, download the new installer, run it and choose <b>Server</b> again.' : 'runs Nimbus, quit Nimbus from the tray, then download the new installer and run it.'}</p><p><a class="btn small primary" href="${X.esc(u.download)}" target="_blank" rel="noopener">Download NimbusSetup.exe</a></p>`;
+export async function updatesPage() {
+  const el = X.modal(`<div class="modal-head"><h2>Updates</h2><button class="icon-btn" data-close aria-label="Close">${X.ICON.close}</button></div><div class="up-body"><p class="muted">Loading…</p></div>`, { wide: true });
+  const body = el.querySelector('.up-body');
+  let u;
+  const draw = () => {
+    body.innerHTML = `<h3>${u.available ? `Nimbus ${X.esc(u.latest)} is available` : u.version && u.latest ? 'Nimbus is up to date' : 'Nimbus updates'}</h3>
+      <p class="muted">${u.version ? `You have ${X.esc(u.version)}.` : 'This copy of Nimbus doesn’t know its version, so it can’t compare it with the latest release.'}${u.checkedAt ? ` Last checked ${new Date(u.checkedAt).toLocaleString()}.` : ''}</p>
+      ${u.available ? `${updateSteps(u)}<p class="muted">Chats and settings stay. Nimbus restarts, which stops any bot that is working.</p>` : ''}
+      <div class="row"><button class="btn small" data-up-check>Check now</button><a class="btn small" href="${X.esc(u.notes)}" target="_blank" rel="noopener">Release notes</a></div>
+      <label class="ex-check"><input type="checkbox" class="switch" id="up-on" ${u.enabled ? 'checked' : ''}> Check once a day</label>
+      <p class="muted small">Nimbus asks GitHub which release is the latest. It sends nothing about you or this server, and never installs anything by itself.</p>`;
+  };
+  try { u = await X.api('/api/update'); draw(); } catch (e) { body.innerHTML = `<p class="muted">${X.esc(friendly(e))}</p>`; }
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close]')) return X.closeModal();
+    if (e.target.closest('[data-up-copy]')) {
+      try { await navigator.clipboard.writeText(u.command); X.toast('Copied'); }
+      catch { getSelection().selectAllChildren(el.querySelector('.up-cmd code')); X.toast('Press Ctrl+C to copy'); } // no clipboard on plain http
+    }
+    const b = e.target.closest('[data-up-check]');
+    if (b) { b.disabled = true; b.textContent = 'Checking…'; try { u = await X.api('/api/update/check', { method: 'POST', body: {} }); } catch (err) { X.toast(friendly(err)); } draw(); }
+  });
+  el.addEventListener('change', async (e) => {
+    if (e.target.id !== 'up-on') return;
+    try { await X.api('/api/settings', { method: 'PUT', body: { update_check: e.target.checked ? 'on' : 'off' } }); u.enabled = e.target.checked; }
+    catch (err) { e.target.checked = !e.target.checked; X.toast(friendly(err)); }
+  });
+}
+// Home: a newer release is out. Later hides it until the next one.
+export async function updateCard() {
+  const box = $('#home-update'); if (!box) return;
+  let u; try { u = await X.api('/api/update'); } catch { return; }
+  if (!box.isConnected || !u.available || !u.enabled || localStorage.updateSkip === u.latest) return;
+  box.innerHTML = `<span><b>Nimbus ${X.esc(u.latest)} is available.</b> <span class="muted">You have ${X.esc(u.version)}.</span></span><button class="btn small primary" data-up-open>How to update</button><button class="btn small" data-up-later>Later</button>`;
+  box.hidden = false;
+  box.querySelector('[data-up-open]').onclick = () => updatesPage();
+  box.querySelector('[data-up-later]').onclick = () => { localStorage.updateSkip = u.latest; box.hidden = true; };
+}
+
 // ---------- message search ----------
 export function searchPage(q0 = '') {
   const bots = X.S.data.bots;

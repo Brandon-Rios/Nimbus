@@ -6,13 +6,13 @@ image=$1 old=$(cd "$2" && pwd) new=$(cd "$3" && pwd)
 name=nimbus-test-$$
 case "$(uname -m)" in x86_64) deb=amd64 rpm=x86_64 ;; aarch64) deb=arm64 rpm=aarch64 ;; esac
 case "$image" in
-  debian*|ubuntu*) glob="*_$deb.deb"
+  debian*|ubuntu*) kind=deb glob="*_$deb.deb"
     prep='apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -yq systemd systemd-sysv curl iproute2'
     add='DEBIAN_FRONTEND=noninteractive apt-get install -yq' del='apt-get remove -yq nimbus' ;;
-  fedora*) glob="*.$rpm.rpm"; prep='dnf install -yq systemd curl iproute util-linux' add='dnf install -yq' del='dnf remove -yq nimbus' ;;
-  opensuse*) glob="*.$rpm.rpm"; prep='zypper -nq install systemd curl iproute2 util-linux'
+  fedora*) kind=fedora glob="*.$rpm.rpm"; prep='dnf install -yq systemd curl iproute util-linux' add='dnf install -yq' del='dnf remove -yq nimbus' ;;
+  opensuse*) kind=suse glob="*.$rpm.rpm"; prep='zypper -nq install systemd curl iproute2 util-linux'
     add='zypper -nq install --allow-unsigned-rpm' del='zypper -nq remove nimbus' ;;
-  archlinux*) glob='*.pkg.tar.zst'; prep='pacman -Syu --noconfirm --needed systemd curl iproute2' add='pacman -U --noconfirm' del='pacman -R --noconfirm nimbus' ;;
+  archlinux*) kind=arch glob='*.pkg.tar.zst'; prep='pacman -Syu --noconfirm --needed systemd curl iproute2' add='pacman -U --noconfirm' del='pacman -R --noconfirm nimbus' ;;
   *) echo "unknown image $image" >&2; exit 2 ;;
 esac
 log=$(mktemp); exec > >(tee "$log") 2>&1
@@ -41,6 +41,8 @@ check "runs as nimbus-server" '[ "$(stat -c %U "/proc/$(systemctl show -p MainPI
 check "settings are private" '[ "$(stat -c "%a %U" /etc/nimbus/nimbus.env)" = "600 root" ]'
 check "data is private" '[ "$(stat -c %a /var/lib/nimbus)" = 700 ]'
 check "Claude Code runs" 'cd /var/lib/nimbus && runuser -u nimbus-server -- env HOME=/var/lib/nimbus PATH=/var/lib/nimbus/.local/bin:/usr/lib/nimbus/node/bin:/usr/bin:/bin claude --version'
+check "offers phones the signed Android app" 'curl -fsS -H "x-nimbus-admin: $(cat $(find /var/lib/nimbus -maxdepth 2 -name admin.token))" -o /root/app.apk http://127.0.0.1:8787/nimbus.apk && grep -q "$(sha256sum /root/app.apk | cut -c1-64)" /usr/lib/nimbus/public/nimbus-apk.json'
+check "knows its version and how to update" "nimbus api GET /api/update > /root/update; cat /root/update; grep -Eq '\"version\": *\"0\.0\.1\"' /root/update && grep -Eq '\"kind\": *\"$kind\"' /root/update"
 check "local API works" 'nimbus api POST /api/bots "{\"name\":\"Upgrade test\"}" && nimbus api GET /api/state | grep -q "Upgrade test"'
 run 'systemctl show -p MainPID --value nimbus > /root/pid; nimbus api POST /api/admin/restart'
 check "restarts from the app" 'for i in $(seq 30); do p=$(systemctl show -p MainPID --value nimbus); [ "$p" != 0 ] && [ "$p" != "$(cat /root/pid)" ] && exit 0; sleep 1; done; exit 1'
@@ -55,6 +57,7 @@ run 'systemctl show -p MainPID --value nimbus > /root/pid'
 run "$add /new/$glob"
 up "answers after the upgrade"
 check "the new version is running" '[ "$(systemctl show -p MainPID --value nimbus)" != "$(cat /root/pid)" ]'
+check "reports the new version" "nimbus api GET /api/update > /root/update; grep -Eq '\"version\": *\"[0-9]' /root/update && ! grep -Eq '\"version\": *\"0\.0\.1\"' /root/update"
 check "chats and settings kept" 'nimbus api GET /api/state | grep -q "Upgrade test" && grep -q test@example.com /etc/nimbus/nimbus.env'
 run 'nimbus setup --yes --solo'
 up "Solo answers"

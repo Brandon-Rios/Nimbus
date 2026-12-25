@@ -37,6 +37,7 @@ import { startScheduler, nextRun, isValidCron } from './scheduler.js';
 import { getPlanUsage, getModels } from './planusage.js';
 import { activeLocalUrl, startLocalHosts, testHost, metrics as localMetrics, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
 import { registerPages } from './pages.js';
+import { registerUpdates, startUpdates } from './updates.js';
 import { registerAutomation, startAutomation, moods } from './automation.js';
 import { registerJournal, startJournal, journalBefore, planAllows } from './journal.js';
 import { registerWidgets } from './widgets.js';
@@ -73,6 +74,7 @@ startAutomation();
 startJournal();
 startAiTools();
 startAutoLearn();
+startUpdates();
 // ---------- approvals ----------
 // ---------- helpers ----------
 async function body(req, limit = 2e6) {
@@ -761,7 +763,7 @@ registerFiles(route, { json, body, broadcast, addNote: (thread, text, files) => 
 registerDrive(route, { json, body, broadcast });
 // Feature modules all get the same context and add their own routes.
 const featureCtx = { json, body, q, DATA_DIR, broadcast, postToThread };
-for (const register of [registerSpeech, registerPages, registerAutomation, registerJournal, registerAiTools, registerAutoLearn, registerCodeIde])
+for (const register of [registerSpeech, registerPages, registerAutomation, registerJournal, registerAiTools, registerAutoLearn, registerCodeIde, registerUpdates])
     register(route, featureCtx);
 registerApprovals(route, { json, body, broadcast, parseBot, saveBot, rememberRule, updateMessage, markTraceWaiting });
 registerWidgets(route, { json, body, hookAuth, hookRun });
@@ -1536,7 +1538,7 @@ route('DELETE', '/api/claude-account', (req, res) => {
 const SETTINGS = [
     { key: 'agent_url', env: 'NIMBUS_AGENT_URL' }, { key: 'agent_token', env: 'NIMBUS_AGENT_TOKEN', secret: true }, { key: 'callback_url', env: 'NIMBUS_CALLBACK_URL' },
     { key: 'auto_compact_pct', env: 'NIMBUS_AUTO_COMPACT_PCT' },
-    { key: 'thread_limit' }, { key: 'usage_guard_pct' }, { key: 'memory_cap' }, { key: 'memory_min_days' },
+    { key: 'update_check', env: 'NIMBUS_UPDATE_CHECK' }, { key: 'thread_limit' }, { key: 'usage_guard_pct' }, { key: 'memory_cap' }, { key: 'memory_min_days' },
     { key: 'trusted_proxies', env: 'NIMBUS_TRUSTED_PROXIES' }, { key: 'trusted_bots', env: 'NIMBUS_TRUSTED_BOTS' }, { key: 'sandbox', env: 'NIMBUS_SANDBOX' }, { key: 'sandbox_access' }, { key: 'local_model_url', env: 'NIMBUS_LOCAL_MODEL_URL' }, { key: 'local_model_auto' }, { key: 'local_model_key', env: 'NIMBUS_LOCAL_MODEL_KEY', secret: true }
 ];
 route('GET', '/api/settings', (req, res) => {
@@ -1555,6 +1557,8 @@ route('PUT', '/api/settings', async (req, res) => {
         const v = String(b[s.key]).trim();
         if (s.key === 'auto_compact_pct' && v && !(Number(v) >= 0 && Number(v) <= 95))
             return json(res, 400, { error: 'Auto-compact must be 0 (off) to 95' });
+        if (s.key === 'update_check' && v && !/^(on|off)$/.test(v))
+            return json(res, 400, { error: 'Update check: on or off' });
         if (s.key === 'thread_limit' && v && !/^[123]$/.test(v))
             return json(res, 400, { error: 'Threads at once per bot: 1, 2 or 3' });
         if (s.key === 'usage_guard_pct' && v && !(Number(v) >= 0 && Number(v) <= 90))

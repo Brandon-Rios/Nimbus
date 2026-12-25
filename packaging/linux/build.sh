@@ -22,6 +22,8 @@ build() {
   # Only committed files, so nothing private in the folder (.env, data/) can end up in a package.
   git archive HEAD | tar x -C "$STAGE/app"
   (cd "$STAGE/app" && rm -rf android benchmarks desktop packaging src test tools types .github .gitattributes .gitignore install.sh tsconfig*.json)
+  echo "{\"version\":\"$PKG_VERSION\"}" > "$STAGE/app/release.json"
+  packaging/fetch-android.sh "$STAGE/app/public"
   tarball=node-v$NODE_VER-linux-$node_arch.tar.xz
   curl -fsSL -o "$work/$tarball" "https://nodejs.org/dist/v$NODE_VER/$tarball"
   echo "${NODE_SHA[$node_arch]}  $work/$tarball" | sha256sum -c --quiet

@@ -34,6 +34,10 @@ $r = Invoke-WebRequest "$base/api/login" -Method Post -Body $body -ContentType '
 if ($r.StatusCode -ne 200) { Fail 'cannot sign in with the generated password' }
 Invoke-WebRequest "$base/api/state" -SkipCertificateCheck -WebSession $s | Out-Null
 Write-Host 'ok: signs in with the generated password'
+$u = (Invoke-WebRequest "$base/api/update" -SkipCertificateCheck -WebSession $s).Content | ConvertFrom-Json
+if (-not $u.version -or $u.kind -ne 'windows-server') { Fail "update status is wrong: $($u | ConvertTo-Json -Compress)" }
+if (-not (Invoke-WebRequest "$base/nimbus-apk.json" -SkipCertificateCheck -WebSession $s).Content.Contains('versionCode')) { Fail 'the Android app is missing' }
+Write-Host 'ok: knows its version and offers the Android app'
 
 Restart-Service NimbusServer
 WaitUp 'answers after a service restart'

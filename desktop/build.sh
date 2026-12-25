@@ -17,6 +17,11 @@ mkdir -p "$STAGE/node" "$STAGE/server"
 unzip -q -j "$NODE_ZIP" "node-v$NODE_VER-win-x64/node.exe" -d "$STAGE/node"
 (cd .. && git ls-files -z -- '*.js' '*.mjs' '*.py' '*.json' public bin ':!desktop' ':!test' ':!deploy' ':!android' ':!public/NimbusSetup*' ':!public/nimbus.apk' ':!public/nimbus-apk.json') \
   | (cd .. && xargs -0 -I{} cp --parents {} "$STAGE/server/")
+# Release builds know their version and bring the signed Android app, for phones that connect to this PC in Server mode.
+if [ -n "${NIMBUS_RELEASE:-}" ]; then
+  printf '{"version":"%s"}\n' "${NIMBUS_RELEASE#v}" > "$STAGE/server/release.json"
+  bash ../packaging/fetch-android.sh "$STAGE/server/public"
+fi
 rm -f solo.zip && (cd "$STAGE" && zip -q -r "$OLDPWD/solo.zip" node server)
 rm -rf "$STAGE"
 "$DOTNET_ROOT/dotnet" publish -c Release -o out -nowarn:MSB3277 -p:Version="$VER"

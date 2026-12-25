@@ -78,8 +78,15 @@ Setup asks for Server or Solo and your login, installs Claude Code and starts Ni
 - Nimbus runs as its own `nimbus-server` user. Chats and bot files are in `/var/lib/nimbus`, settings in `/etc/nimbus/nimbus.env`.
 - `sudo nimbus login` signs in to Claude Code, `sudo nimbus logs` follows the log, and `nimbus help` lists the rest.
 - To upgrade, install the newer file. Your chats and settings stay, also when you remove the package.
+  Nimbus tells you on Home when there is one: see [Updates](#updates).
 - The packages aren't signed; check them against `SHA256SUMS` in the release.
 - If you used the install script before, keep updating that copy. The package won't replace it or move its data.
+
+## Updates
+
+Once a day Nimbus asks GitHub which release is the latest. When a newer one is out, Home says so, and **Settings → Updates** shows the command or download for your system. The request says nothing about you or your server, and Nimbus never installs an update by itself. Turn the check off there, or set `NIMBUS_UPDATE_CHECK=off`.
+
+The Android app gets its updates from your Nimbus server, so update the server first.
 
 ## Quick install
 
@@ -168,6 +175,7 @@ journalctl -u nimbus -f      # logs
 | `NIMBUS_AGENT_URL` / `NIMBUS_AGENT_TOKEN` / `NIMBUS_CALLBACK_URL` | — | Give bots their own computers. See [deploy/computer/README.md](deploy/computer/README.md) |
 | `NIMBUS_PASSWORD` | — | Optional single shared password (if you don't want accounts) |
 | `NIMBUS_SECURE_COOKIE` | — | Set to `1` when serving over HTTPS |
+| `NIMBUS_UPDATE_CHECK` | on | `off` stops the daily check for a newer Nimbus |
 | `NIMBUS_WINDOW_BUDGET_USD` | — | If set, the sidebar meter shows % of this per 5 hours |
 | `NIMBUS_RUN_TIMEOUT_MIN` | `45` | Kill a run that takes longer than this |
 | `CLAUDE_BIN` | `claude` | Path to Claude Code |

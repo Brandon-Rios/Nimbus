@@ -12,13 +12,6 @@ on:
 permissions:
   contents: read
 
-# The Android signing key never leaves its owner's computer, so CI publishes the APK signed there.
-# After changing the Android app: build it with android/build.sh, attach it to a release, and update these three.
-env:
-  APK_URL: https://github.com/Brandon-Rios/Nimbus/releases/download/apps-preview-1/Nimbus.apk
-  APK_SHA256: fa1a6f08f12e8f7c635cedc3fb157ce5a90ef4142354d01abd831718f7fba34b
-  APK_COMMIT: dedc571b5115a8e157d3c76b37423ed84f54b026
-
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -56,7 +49,9 @@ jobs:
           fetch-depth: 0  # the installer's version is the commit count
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 10.0.x }
-      - run: NIMBUS_OUTPUT_DIR="$PWD/dist-windows" bash desktop/build.sh
+      - env:
+          NIMBUS_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.2' }}
+        run: NIMBUS_OUTPUT_DIR="$PWD/dist-windows" bash desktop/build.sh
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: dist-windows/NimbusSetup.exe, compression-level: 0 }
 
@@ -82,9 +77,9 @@ jobs:
           fetch-depth: 0
       - name: Get the signed app, and stop if its code changed since it was built
         run: |
+          . packaging/android.env
           git diff --exit-code --stat "$APK_COMMIT" HEAD -- android ':!android/README.md' || { echo "::error::Android code changed since the signed APK was built. Build a new one."; exit 1; }
-          mkdir dist-android && curl -fsSLo dist-android/Nimbus.apk "$APK_URL"
-          echo "$APK_SHA256  dist-android/Nimbus.apk" | sha256sum -c
+          mkdir dist-android && packaging/fetch-android.sh dist-android && mv dist-android/nimbus.apk dist-android/Nimbus.apk
       - uses: actions/upload-artifact@v4
         with: { name: android, path: dist-android/Nimbus.apk, compression-level: 0 }
 

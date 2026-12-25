@@ -22,6 +22,8 @@
     "src/redact.ts",
     "src/run-queue.ts",
     "src/stream.ts",
+    "src/updates.ts",
+    "src/test/updates.mts",
     "src/public/dashboard.ts",
     "src/public/dom.ts",
     "src/public/hl.ts",
