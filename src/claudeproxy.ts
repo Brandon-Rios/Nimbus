@@ -6,6 +6,7 @@ import https from 'node:https';
 import { claudeToken } from './claudeauth.js';
 import { redact } from './redact.js';
 import { localOnly } from './db.js';
+import { notePlanHeaders } from './planusage.js';
 
 export const DUMMY_PREFIX = 'sk-ant-oat01-nimbus-';
 let port = 0;
@@ -42,6 +43,7 @@ export function startClaudeProxy(listenPort, check) {
       delete headers['x-api-key'];
       delete headers['transfer-encoding'];
       const up = https.request({ host: 'api.anthropic.com', port: 443, method: req.method, path: req.url, headers }, (r) => {
+        try { notePlanHeaders(r.headers); } catch {} // never let bookkeeping break a bot's reply
         res.writeHead(r.statusCode || 502, r.headers);
         r.pipe(res);
       });

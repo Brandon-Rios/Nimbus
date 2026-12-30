@@ -1,0 +1,6 @@
+{
+  "name": "nimbus-live-words",
+  "private": true,
+  "description": "The streaming speech engine for live dictation. Installed into ~/opt/live-words by bin/install-live-words.sh.",
+  "dependencies": { "transcribe-cpp": "0.6.0" }
+}

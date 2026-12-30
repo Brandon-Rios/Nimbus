@@ -143,7 +143,7 @@ export async function skillsPage() {
   const form = (s: { name?: any; description?: any; body?: any } = {}) => {
     const box = el.querySelector('#sk-form');
     box.innerHTML = `<form class="ex-form" id="sk-f"><h3 class="ex-h">${s.name ? 'Edit ' + X.esc(s.name) : 'New skill'}</h3>
-      <label>Name<input name="name" value="${X.esc(s.name || '')}" placeholder="restart-immich" pattern="[a-z0-9][a-z0-9-]{1,48}" ${s.name ? 'readonly' : ''} required></label>
+      <label>Name<input name="name" value="${X.esc(s.name || '')}" placeholder="restart-photos" pattern="[a-z0-9][a-z0-9-]{1,48}" ${s.name ? 'readonly' : ''} required></label>
       <label>When to use it (bots read this to decide)<input name="description" value="${X.esc(s.description || '')}" placeholder="Use when Plex photos won’t load or the Plex container is down" required></label>
       <label>Steps (Markdown)<textarea name="body" rows="12" required>${X.esc(s.body || '')}</textarea></label>
       <div class="ex-btns"><button class="btn primary">Save</button><button type="button" class="btn ghost" data-sk-cancel>Cancel</button></div></form>`;
@@ -337,7 +337,7 @@ export async function voiceMode() {
   while (on) {
     set('listening', 'Listening… (tap the face when you’re done)');
     let heard;
-    try { heard = await listen(); } catch (err) { fail(err.name === 'NotAllowedError' ? new Error('Microphone access was blocked') : err); return end(); }
+    try { heard = await listen(); } catch (err) { if (!on) return; fail(new Error(D.micError(err))); return end(); }
     if (!on) break;
     set('thinking', 'Got it…');
     let text = '';

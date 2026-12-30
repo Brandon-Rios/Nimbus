@@ -1,4 +1,5 @@
 // Generated from src/public/codeui.ts by npm run build. Edit the TypeScript source.
+import { gitAccountsModal } from './gitpages.js';
 import { closestHtml } from './dom.js';
 // Nimbus Code screens: the code panel (branch, changes, commits, languages, tests, preview, terminal), the diff
 // viewer, the per-turn Changes card, code steps in the live trace, and the code project / thread dialogs.
@@ -105,6 +106,7 @@ export function newCodeThread(projectId) {
     const p = ps.find((x) => x.id === projectId) || ps.find((x) => x.id === CM.draft?.project) || ps.find((x) => x.id === codeProject(X.threadKey())?.p.id) || ps[0];
     closeCodePane();
     setCodeMode(true);
+    document.getElementById('side')?.classList.remove('open');
     CM.draft = { project: p.id, bot: X.S.data.codeAgent?.id, own: true };
     X.S.current = null;
     history.replaceState(null, '', '#code');
@@ -181,12 +183,13 @@ export async function codeProjectModal(p) {
     <div class="modal-head"><h2>${isNew ? 'New Nimbus Code project' : 'Code project settings'}</h2><button class="icon-btn" data-close aria-label="Close">${X.ICON.close}</button></div>
     <label class="field">Name<input id="cp-name" value="${X.esc(p.name)}" placeholder="My web app"></label>
     ${isNew ? `<div class="field">Code<div class="seg" id="cp-src">
-        <button type="button" data-src="new" class="on">New empty repo</button><button type="button" data-src="clone">Clone from GitHub</button>${repos.repos.length ? '<button type="button" data-src="existing">Folder already here</button>' : ''}</div>
-      <input id="cp-url" placeholder="https://github.com/owner/repo" hidden>
+        <button type="button" data-src="new" class="on">New empty repo</button><button type="button" data-src="clone">Clone a repo</button>${repos.repos.length ? '<button type="button" data-src="existing">Folder already here</button>' : ''}</div>
+      <input id="cp-url" placeholder="https://github.com/owner/repo, a GitLab, Bitbucket, Azure DevOps or your own server’s link" hidden>
       <select id="cp-folder" hidden>${repos.repos.map((r) => `<option>${X.esc(r)}</option>`).join('')}</select>
       <span class="hint" id="cp-where">Made in ${X.esc(repos.root)}/<b id="cp-slug">…</b></span></div>` : `<div class="field">Repo<div class="muted mono">${X.esc(p.repo)}</div></div>
-      <div class="field">GitHub repo<div class="cp-newbot"><input id="cp-gh" placeholder="https://github.com/owner/repo"><button type="button" class="btn" id="cp-ghgo">Link</button></div>
-      <span class="hint">An empty project takes the code from GitHub. One with work keeps it and just gets GitHub as its remote.</span></div>`}
+      <div class="field">Git site<div class="cp-newbot"><input id="cp-gh" placeholder="https://github.com/owner/repo"><button type="button" class="btn" id="cp-ghgo">Link</button></div>
+      <span class="hint">GitHub, GitLab, Forgejo, Gitea, Bitbucket or Azure DevOps. An empty project takes the code from there; one with work keeps it and just gets the link. <button type="button" class="linkish" id="cp-accounts">Git accounts</button></span></div>
+      <div class="field">Issues come from<div class="cp-newbot"><select id="cp-iss"><option value="">The Git site</option><option value="linear">Linear</option><option value="jira">Jira</option></select><input id="cp-team" placeholder="Team or project key, like ENG" hidden></div></div>`}
     <label class="field">Instructions (optional)<textarea id="cp-ins" rows="3" placeholder="Stack, rules, how to run it. Every bot here reads this.">${X.esc(p.instructions)}</textarea></label>
     <details class="field cp-adv"><summary>Tests and preview (found automatically)</summary>
       <label class="field">Test command<input id="cp-test" value="${X.esc(p.test_cmd || '')}" placeholder="npm test, pytest… (blank = detect)"></label>
@@ -207,6 +210,13 @@ export async function codeProjectModal(p) {
     slug();
     if (!isNew)
         X.api(`/api/code2/project/${p.id}/settings`).then((st) => {
+            const [from, team] = (st.issues_from || '').split(':');
+            if ($('#cp-iss')) {
+                $('#cp-iss').value = from;
+                $('#cp-team').value = team || '';
+                $('#cp-team').hidden = !from;
+                $('#cp-iss').onchange = () => { $('#cp-team').hidden = !$('#cp-iss').value; };
+            }
             $('#cp-setup').value = st.setup_cmd;
             $('#cp-lint').value = st.lint_cmd;
             $('#cp-autotest').checked = st.auto_test;
@@ -220,7 +230,7 @@ export async function codeProjectModal(p) {
             if (m)
                 env[m[1]] = m[2].trim() === '' ? null : m[2].trim();
         }
-        await X.api(`/api/code2/project/${pid}/settings`, { method: 'PUT', body: { setup_cmd: $('#cp-setup').value.trim(), lint_cmd: $('#cp-lint').value.trim(), auto_test: $('#cp-autotest').checked, env } });
+        await X.api(`/api/code2/project/${pid}/settings`, { method: 'PUT', body: { setup_cmd: $('#cp-setup').value.trim(), lint_cmd: $('#cp-lint').value.trim(), auto_test: $('#cp-autotest').checked, env, ...($('#cp-iss') ? { issues_from: $('#cp-iss').value && `${$('#cp-iss').value}:${$('#cp-team').value.trim()}` } : {}) } });
     };
     $('#cp-name').addEventListener('input', slug);
     el.addEventListener('click', async (e) => {
@@ -236,13 +246,15 @@ export async function codeProjectModal(p) {
             return;
         }
         try {
+            if (e.target.id === 'cp-accounts')
+                return gitAccountsModal();
             if (e.target.id === 'cp-ghgo') {
                 const btn = e.target;
                 btn.disabled = true;
                 btn.textContent = 'Linking…';
                 try {
                     const r = await X.api(`/api/projects/${p.id}/github`, { method: 'POST', body: { url: $('#cp-gh').value } });
-                    X.toast(r.replaced ? `Linked. The project now has the code from GitHub (${r.branch}).` : `Linked to GitHub (${r.branch}).`);
+                    X.toast(r.replaced ? `Linked. The project now has the code from ${r.host || 'GitHub'} (${r.branch}).` : `Linked to ${r.host || 'GitHub'} (${r.branch}).`);
                     CP.gh = null;
                 }
                 finally {
@@ -294,7 +306,7 @@ const pane = () => document.getElementById('codepane');
 // Workspace: several tools tiled side by side (terminal, changes, code, preview), like an IDE. Saved per device.
 // Extra tools from codeide.js (pull request, issues, search, problems) plug in here.
 export const CODE_EXT = { tiles: [], body: null, mount: null, about: null, conflict: null, blame: null, reviewBadge: null };
-const TILES = [['review', 'Review'], ['about', 'Overview'], ['terminal', 'Terminal'], ['changes', 'Changes'], ['files', 'Files'], ['preview', 'Browser'], ['commits', 'Commits'], ['tests', 'Tests'], ['pr', 'Pull request'], ['issues', 'Issues'], ['search', 'Search'], ['problems', 'Problems']];
+const TILES = [['review', 'Review'], ['about', 'Overview'], ['terminal', 'Terminal'], ['changes', 'Changes'], ['files', 'Files'], ['preview', 'Preview'], ['commits', 'Commits'], ['tests', 'Tests'], ['pr', 'Pull request'], ['issues', 'Issues'], ['search', 'Search'], ['problems', 'Problems']];
 const WSC = { on: true, tiles: (localStorage.codeTiles2 || '').split(',').filter((t) => TILES.some(([k]) => k === t)), max: null };
 // Any other bot chat gets a workspace too: environment, terminal and files in the bot's own folder, the changes it made in this chat, its browser.
 const BTILES = [['env', 'Environment'], ['terminal', 'Terminal'], ['bchanges', 'Changes'], ['browser', 'Browser'], ['files', 'Files']];
@@ -303,7 +315,26 @@ const ws = () => (CP.bot ? WSB : WSC);
 const WS = new Proxy({}, { get: (o, k) => ws()[k], set: (o, k, v) => { ws()[k] = v; return true; } });
 const saveWS = () => { localStorage.codeTiles2 = WSC.tiles.join(','); localStorage.botTiles = WSB.tiles.join(','); syncBotBtns(); document.body.classList.toggle('code-grid', WS.on); };
 document.body.classList.toggle('code-grid', true);
-const shown = (k) => (WS.on ? WS.tiles.includes(k) && (!WS.max || WS.max === k) : CP.tab === k);
+// Phones: one tool fills the screen, picked from a bar at the bottom. The tiles above are for wider windows.
+const phone = matchMedia('(max-width: 760px)');
+const onPhone = () => phone.matches && !CP.bot;
+const phoneTool = () => (TILES.some(([k]) => k === localStorage.codePhoneTool) ? localStorage.codePhoneTool : 'changes');
+const leaveFile = () => !FV.dirty || confirm('You have unsaved changes in ' + FV.file + '. Leave them?');
+function pickTool(k) {
+    if (codePaneOpen() && k !== phoneTool() && phoneTool() === 'files' && !leaveFile())
+        return;
+    localStorage.codePhoneTool = k;
+    if (!codePaneOpen())
+        openCodePane();
+    else
+        renderPane();
+}
+phone.addEventListener('change', () => { if (codePaneOpen()) {
+    stopTerm();
+    FV.reset();
+    renderPane();
+} });
+const shown = (k) => (onPhone() ? phoneTool() === k : WS.on ? WS.tiles.includes(k) && (!WS.max || WS.max === k) : CP.tab === k);
 export function codePaneOpen() { return pane()?.classList.contains('open'); }
 // Called whenever the open chat changes.
 export function codeThreadOpened(key) {
@@ -339,7 +370,7 @@ export function codeThreadOpened(key) {
 // Header counts (+adds −dels) without opening the panel: one local git call, no Claude.
 async function peekInfo(key) { try {
     const i = await X.api(`/api/code/${enc(key)}`);
-    if (CP.key === key && !CP.info) {
+    if (CP.key === key && !codePaneOpen()) {
         CP.info = i;
         syncBotBtns();
     }
@@ -372,7 +403,7 @@ export function closeCodePane(user = false) {
         if (user)
             localStorage.botWs = 'closed';
     }
-    else if (user) {
+    else if (user && !onPhone()) {
         WSC.tiles = [];
         WSC.max = null;
         saveWS();
@@ -385,15 +416,18 @@ export function closeCodePane(user = false) {
 }
 // Bot chats: one header button per tool (like the desktop app). Each click adds or removes that tile; several split the panel.
 export function syncBotBtns() {
+    syncChatPreview();
     const open = codePaneOpen() && !CP.bot;
     document.querySelectorAll('[data-bt]').forEach((b) => b.classList.toggle('on', open && WSC.tiles.includes(b.dataset.bt)));
-    const i = CP.info, n = document.querySelector('[data-bt="changes"] .bt-n');
-    if (n)
+    const i = CP.info;
+    for (const n of document.querySelectorAll('.bt-n'))
         n.innerHTML = i?.changes?.length ? `<span class="add">+${i.changes.reduce((s, c) => s + c.add, 0)}</span> <span class="del">−${i.changes.reduce((s, c) => s + c.del, 0)}</span>` : '';
 }
 export function toggleBotTile(k) {
     if (CP.bot || !CP.key)
         return;
+    if (onPhone())
+        return pickTool(k);
     const open = codePaneOpen();
     if (open && WSC.tiles.includes(k)) {
         if (k === 'files' && FV.dirty && !confirm('You have unsaved changes in ' + FV.file + '. Leave them?'))
@@ -418,31 +452,127 @@ export function toggleBotTile(k) {
         renderPane();
 }
 export function toggleCodePane() {
+    if (onPhone())
+        return codePaneOpen() ? closeCodePane(true) : openCodePane();
     if (!CP.bot && !codePaneOpen() && !WSC.tiles.length) {
         WSC.tiles = ['about'];
         saveWS();
     }
     codePaneOpen() ? closeCodePane(true) : openCodePane();
 }
+// These reload the page themselves.
+const HOT = /\b(vite|next|dev|nuxt|astro)\b|--reload|--debug/;
+const reloadFrame = (f) => { if (f)
+    f.src = f.src; };
+const previewUrl = (pv) => `${location.protocol}//${location.hostname}:${pv.proxyPort}/`;
+// The app you are building, live inside the chat: under the newest "changed files" card, or at the end when you ask for it.
+// Desktop size is the whole page scaled down; Phone is a real phone width.
+const CV = { el: null, mode: localStorage.codePvSize || (phone.matches ? 'phone' : 'desk'), url: '', busy: false };
+export function syncChatPreview() {
+    const th = document.querySelector('#thread'), cards = th?.querySelectorAll('.changes-card'), host = cards?.[cards.length - 1], pv = CP.bot ? null : CP.info?.preview;
+    if (!host || !pv || !(pv.running || pv.cmd)) {
+        CV.el?.remove();
+        CV.el = null;
+        CV.url = '';
+        return;
+    }
+    const atEnd = th.scrollHeight - th.scrollTop - th.clientHeight < 80;
+    if (!CV.el) {
+        CV.el = document.createElement('section');
+        CV.el.className = 'cc-pv';
+        CV.url = '';
+    }
+    if (CV.el.parentElement !== host)
+        host.append(CV.el); // moving it reloads the page inside, so only when a newer card arrived
+    const beside = codePaneOpen() && !onPhone() && shown('preview'); // already on screen in the side panel
+    const url = beside ? 'beside' : pv.running ? previewUrl(pv) : 'off' + CV.busy;
+    if (CV.url !== url) {
+        CV.url = url;
+        CV.el.innerHTML = beside ? '<p class="muted small">The preview is open in the side panel.</p>' : pv.running ? `<div class="cc-pvbar"><b>Preview</b><span class="cc-size"><button data-pvc="desk">Desktop</button><button data-pvc="phone">Phone</button></span>
+        <button class="icon-btn" data-pvc="reload" title="Reload" aria-label="Reload the preview">↻</button><button class="btn small" data-pvc="big">Open larger</button><a class="btn small" href="${url}" target="_blank" rel="noopener">New tab ↗</a><button class="btn small ghost" data-pvc="stop">Stop</button></div>
+      <div class="cc-box"><iframe class="cc-frame" src="${url}" title="Your app, running"></iframe><button class="cc-shield" data-pvc="use"><span>${phone.matches ? 'Tap' : 'Click'} to try it</span></button></div>`
+            : `<button class="cc-start" data-pvc="start" ${CV.busy ? 'disabled' : ''}>${PLAY}<span><b>${CV.busy ? 'Starting…' : 'Preview it here'}</b><small>See ${X.esc(pv.why || 'your app')} running</small></span></button>`;
+        fitBox.disconnect();
+        const box = CV.el.querySelector('.cc-box');
+        if (box)
+            fitBox.observe(box);
+    }
+    sizeChatPreview();
+    if (atEnd)
+        requestAnimationFrame(() => { th.scrollTop = th.scrollHeight; });
+}
+const PLAY = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+const fitBox = new ResizeObserver(() => sizeChatPreview());
+function sizeChatPreview() {
+    const box = CV.el?.querySelector('.cc-box'), f = CV.el?.querySelector('.cc-frame');
+    if (!box || !box.clientWidth)
+        return;
+    const w = CV.mode === 'desk' ? 1280 : Math.min(390, box.clientWidth), k = Math.min(1, box.clientWidth / w);
+    f.style.width = w + 'px';
+    f.style.height = box.clientHeight / k + 'px';
+    f.style.transform = `scale(${k})`;
+    f.style.left = Math.max(0, (box.clientWidth - w * k) / 2) + 'px';
+    CV.el.querySelectorAll('[data-pvc="desk"], [data-pvc="phone"]').forEach((b) => b.classList.toggle('on', b.dataset.pvc === CV.mode));
+}
+document.addEventListener('click', async (e) => {
+    const t = closestHtml(e.target, '[data-pvc]');
+    if (!t) {
+        CV.el?.querySelector('.cc-shield')?.removeAttribute('hidden');
+        return;
+    }
+    const a = t.dataset.pvc;
+    if (a === 'use') {
+        t.hidden = true;
+        return;
+    } // until you click elsewhere: scrolling the chat never gets stuck in the page
+    if (a === 'desk' || a === 'phone') {
+        CV.mode = localStorage.codePvSize = a;
+        return sizeChatPreview();
+    }
+    if (a === 'reload')
+        return reloadFrame(CV.el.querySelector('.cc-frame'));
+    if (a === 'big')
+        return showTile('preview');
+    if (a === 'stop') {
+        await X.api(`/api/code/${enc(CP.key)}/preview`, { method: 'POST', body: { stop: true } }).catch((x) => X.toast(x.message));
+        CP.autoPv = CP.key;
+        return peekOrLoad();
+    }
+    if (a === 'start') {
+        CV.busy = true;
+        syncChatPreview();
+        await startPreviewNow();
+        CV.busy = false;
+        syncChatPreview();
+    }
+});
+const peekOrLoad = () => (codePaneOpen() ? loadCode() : peekInfo(CP.key));
 async function startPreviewNow() {
     const k = CP.key;
     if (!k)
         return;
     try {
         await X.api(`/api/code/${enc(k)}/preview`, { method: 'POST', body: {} });
-        setTimeout(() => { const f = pane()?.querySelector('.cp-frame'); if (f)
-            f.src = f.src; }, 1500);
     }
     catch (e) {
         X.toast(e.message);
     }
-    loadCode();
+    await peekOrLoad();
 }
 export function onCodeChanged(thread, file) {
-    if (thread !== CP.key || !codePaneOpen())
+    if (thread !== CP.key)
         return;
+    if (file && CP.info?.preview.running && !HOT.test(CP.info.preview.cmd)) {
+        clearTimeout(CP.cvT);
+        CP.cvT = setTimeout(() => reloadFrame(document.querySelector('.cc-frame')), 700);
+    }
+    if (!codePaneOpen()) {
+        clearTimeout(CP.timer);
+        CP.timer = setTimeout(() => peekInfo(thread), 500);
+        return;
+    }
     // Live reload: the preview refreshes after the bot (or you) change a file. Dev servers with hot reload handle it themselves.
-    if (file && shown('preview') && CP.info?.preview.running && !/\b(vite|next|dev|nuxt|astro|--reload|--debug)\b/.test(CP.info.preview.cmd)) {
+    if (file && shown('preview') && CP.info?.preview.running && !HOT.test(CP.info.preview.cmd)) {
         clearTimeout(CP.pvT);
         CP.pvT = setTimeout(() => { const f = pane()?.querySelector('.cp-frame'); if (f)
             f.src = f.src; }, 700);
@@ -450,9 +580,10 @@ export function onCodeChanged(thread, file) {
     if (shown('files'))
         FV.changed(file);
     clearTimeout(CP.timer);
-    CP.timer = setTimeout(loadCode, 300);
+    CP.timer = setTimeout(() => loadCode(true), 300);
 }
-async function loadCode() {
+// quiet: something changed in the background, so what you are doing in the panel is left alone.
+async function loadCode(quiet = false) {
     const key = CP.key;
     if (!key)
         return;
@@ -474,7 +605,7 @@ async function loadCode() {
         const i = await X.api(`/api/code/${enc(key)}`);
         if (key === CP.key) {
             CP.info = i;
-            renderPane();
+            renderPane(quiet);
             syncBotBtns();
         }
     }
@@ -485,7 +616,7 @@ async function loadCode() {
         }
     }
 }
-function renderPane() {
+function renderPane(quiet = false) {
     const el = pane();
     if (!el)
         return;
@@ -500,16 +631,29 @@ function renderPane() {
         el.innerHTML = `<div class="cp-head"><b>Code</b><button class="icon-btn" data-cp="close" aria-label="Close">${X.ICON.close}</button></div><p class="muted">${X.esc(i.error)}</p>`;
         return;
     }
+    if (onPhone()) {
+        el.classList.add('one');
+        if (quiet && phoneQuiet(el, i))
+            return;
+    }
+    else
+        el.classList.remove('one');
+    const typed = keepTyped(el);
     const filesNode = shown('files') ? el.querySelector('.cp-files-view') : null;
     const keepTerm = shown('terminal') && CP.term && el.querySelector('.cp-term');
     const termNode = keepTerm ? el.querySelector('.cp-term') : null;
     const adds = i.changes.reduce((s, c) => s + c.add, 0), dels = i.changes.reduce((s, c) => s + c.del, 0);
     if (!CP.tab)
         CP.tab = i.changes.length ? 'changes' : 'about';
-    const tabs = [['about', 'About'], ['files', 'Files'], ['changes', `Changes${i.changes.length ? ` <i>${i.changes.length}</i>` : ''}`], ['review', `Review${CODE_EXT.reviewBadge?.(CP.key) || ''}`], ['commits', 'Commits'], ['tests', `Tests${i.test.last && ['passed', 'failed'].includes(i.test.last.state) ? (i.test.last.ok ? ' <i class="ok">✓</i>' : ' <i class="bad">✗</i>') : ''}`], ['preview', `Browser${i.preview.running ? ' <i class="ok">●</i>' : ''}`], ['terminal', 'Terminal'], ['pr', 'Pull request'], ['issues', 'Issues'], ['search', 'Search'], ['problems', 'Problems']];
-    el.innerHTML = `
+    const tabs = [['about', 'About'], ['files', 'Files'], ['changes', `Changes${i.changes.length ? ` <i>${i.changes.length}</i>` : ''}`], ['review', `Review${CODE_EXT.reviewBadge?.(CP.key) || ''}`], ['commits', 'Commits'], ['tests', `Tests${i.test.last && ['passed', 'failed'].includes(i.test.last.state) ? (i.test.last.ok ? ' <i class="ok">✓</i>' : ' <i class="bad">✗</i>') : ''}`], ['preview', `Preview${i.preview.running ? ' <i class="ok">●</i>' : ''}`], ['terminal', 'Terminal'], ['pr', 'Pull request'], ['issues', 'Issues'], ['search', 'Search'], ['problems', 'Problems']];
+    if (onPhone()) {
+        el.innerHTML = phoneHtml(i, tabs);
+        CP.phoneBody = phoneBody(noLog(i));
+    }
+    else
+        el.innerHTML = `
     <div class="cp-head"><button class="icon-btn cp-back" data-cp="close" aria-label="Back to chat">${X.ICON.chevron}</button>${CODE_ICON}<b title="${X.esc(i.project.path)}">${X.esc(i.project.name)}</b>
-      ${i.webUrl ? `<a class="cp-link" href="${X.esc(i.webUrl)}" target="_blank" rel="noopener" title="Open on GitHub">GitHub ↗</a>` : ''}
+      ${i.webUrl ? `<a class="cp-link" href="${X.esc(i.webUrl)}" target="_blank" rel="noopener" title="Open on ${X.esc(i.webHost || 'GitHub')}">${X.esc(!i.webHost || i.webHost === 'github.com' ? 'GitHub' : i.webHost)} ↗</a>` : ''}
       <button class="icon-btn" data-cp="refresh" title="Refresh" aria-label="Refresh">↻</button><button class="icon-btn cp-x" data-cp="close" aria-label="Close">${X.ICON.close}</button></div>
     <div class="cp-branch">${BRANCH_ICON}<b class="mono">${X.esc(i.branch)}</b>${i.ownBranch ? `<span class="muted">from ${X.esc(i.base)}${i.aheadOfBase ? ` · ${i.aheadOfBase} commit${i.aheadOfBase === 1 ? '' : 's'} ahead` : ''}</span>` : ''}
       ${i.ahead || i.behind ? `<span class="muted">↑${i.ahead} ↓${i.behind}</span>` : ''}</div>
@@ -540,6 +684,114 @@ function renderPane() {
     }
     else if (CP.term)
         stopTerm();
+    typed();
+}
+// Drawing the panel again keeps what you typed in it, where the cursor was and how far you had scrolled.
+function keepTyped(el) {
+    const id = (n) => `${n.closest('[data-tile]')?.dataset.tile}|${n.id || n.name || ''}`, fields = 'input[id], input[name], textarea[id], textarea[name]';
+    const was = [...el.querySelectorAll(fields)].filter((n) => !n.closest('.cp-files-view, .cp-term')).map((n) => ({ k: id(n), v: n.value, c: n.checked, dirty: n.value !== n.defaultValue || n.checked !== n.defaultChecked, on: n === document.activeElement, a: n.selectionStart, b: n.selectionEnd })).filter((x) => x.dirty || x.on);
+    const tops = new Map([...el.querySelectorAll('[data-tile] > .cp-body')].map((b) => [b.parentElement.dataset.tile, b.scrollTop]));
+    return () => {
+        for (const x of was) {
+            const n = [...el.querySelectorAll(fields)].find((y) => id(y) === x.k);
+            if (!n)
+                continue;
+            n.value = x.v;
+            n.checked = x.c;
+            if (x.on) {
+                n.focus({ preventScroll: true });
+                try {
+                    n.setSelectionRange(x.a, x.b);
+                }
+                catch { }
+            }
+        }
+        for (const b of el.querySelectorAll('[data-tile] > .cp-body')) {
+            const t = tops.get(b.parentElement.dataset.tile);
+            if (t)
+                b.scrollTop = t;
+        }
+    };
+}
+// ---------- the panel on a phone ----------
+const PHONE_NAV = [['changes', 'Changes'], ['files', 'Files'], ['preview', 'Preview']];
+const ico = (k) => X.toolIcon(k);
+function phoneHead(i) {
+    return `<button class="icon-btn" data-cp="close" aria-label="Back to chat">${X.ICON.back || X.ICON.chevron}</button><div class="po-title"><b>${X.esc(TILES.find(([k]) => k === phoneTool())[1])}</b><small>${X.esc(i.project.name)} · <span class="mono">${X.esc(i.branch)}</span>${i.ahead ? ` ↑${i.ahead}` : ''}${i.behind ? ` ↓${i.behind}` : ''}</small></div>
+    ${i.agents.some((a) => a.status === 'running') ? '<i class="code-dot working" title="A bot is working"></i>' : ''}<button class="icon-btn" data-cp="refresh" aria-label="Refresh">↻</button>`;
+}
+function phoneNav(i) {
+    const now = phoneTool(), more = !PHONE_NAV.some(([k]) => k === now), n = i.changes.length;
+    const b = (attr, on, svg, label, extra = '') => `<button ${attr} class="${on ? 'on' : ''}"${on ? ' aria-current="page"' : ''}><span>${svg}${extra}</span>${label}</button>`;
+    return b('data-cp="close"', false, X.ICON.chat || X.ICON.compose, 'Chat') + PHONE_NAV.map(([k, l]) => b(`data-po="${k}"`, k === now, ico(k), l, k === 'changes' && n ? `<i>${n}</i>` : k === 'preview' && i.preview.running ? '<i class="dot"></i>' : '')).join('')
+        + b('data-po-more aria-haspopup="dialog"', more, more ? ico(now) : X.ICON.dots, more ? X.esc(TILES.find(([k]) => k === now)[1].replace('Pull request', 'PR')) : 'More');
+}
+function phoneBody(i) {
+    const k = phoneTool(), n = i.changes.length;
+    const top = k !== 'changes' ? '' : `<div class="po-acts"><button class="btn" data-cp="diff-working" ${n ? '' : 'disabled'}>View changes</button>${i.ownBranch ? '<button class="btn" data-cp="diff-branch">Whole branch</button>' : ''}</div>`;
+    const end = k !== 'changes' ? '' : `<div class="po-acts">${i.remote ? '<button class="btn" data-cp="push">Push</button>' : ''}${i.webUrl && i.ownBranch ? '<button class="btn" data-po="pr">Pull request</button>' : ''}${i.ownBranch ? `<button class="btn" data-cp="merge" ${n || !i.aheadOfBase ? 'disabled' : ''}>Merge into ${X.esc(i.base)}</button>` : ''}</div>`;
+    return `<section class="ws-tile" data-tile="${k}"><div class="cp-body${k === 'preview' && i.preview.running ? ' po-pv' : ''}">${top}${tabBody(i, k)}${end}</div>${k === 'terminal' ? `<div class="po-keys">${TERM_KEYS.map(([l], x) => `<button data-tk="${x}">${l}</button>`).join('')}</div>` : ''}</section>`;
+}
+const noLog = (i) => ({ ...i, preview: { ...i.preview, out: '' } }); // new log lines must not reload the app
+const phoneHtml = (i, tabs) => `<div class="cp-head po-head">${phoneHead(i)}</div>${phoneBody(i)}<nav class="po-nav" aria-label="Code tools">${phoneNav(i)}</nav>`;
+// Only the counts changed: the terminal, editor, preview and anything you are typing stay untouched.
+function phoneQuiet(el, i) {
+    // Review fills itself in after it's drawn, so its HTML never looks changed: draw it again, unless you are typing in it.
+    if (phoneTool() === 'review' && !document.activeElement?.closest('.cr input, .cr textarea'))
+        return false;
+    const h = el.querySelector('.po-head'), nav = el.querySelector('.po-nav');
+    if (!h || !nav || CP.phoneBody !== phoneBody(noLog(i)))
+        return false;
+    const log = el.querySelector('.cp-log .cp-out');
+    if (log)
+        log.textContent = i.preview.out || '';
+    h.innerHTML = phoneHead(i);
+    nav.innerHTML = phoneNav(i);
+    return true;
+}
+function moreTools() {
+    const i = CP.info;
+    if (!i)
+        return;
+    const tools = TILES.filter(([k]) => !PHONE_NAV.some(([p]) => p === k));
+    const el = X.modal(`<div class="modal-head"><h2>Tools</h2><button class="icon-btn" data-close aria-label="Close">${X.ICON.close}</button></div>
+    <div class="po-grid">${tools.map(([k, l]) => `<button data-po="${k}" class="${k === phoneTool() ? 'on' : ''}">${ico(k)}<span>${l}</span></button>`).join('')}</div>
+    <div class="po-list"><button data-cp2="history">History</button>${i.ownBranch ? '<button data-cp2="another">Try another way</button>' : ''}<button data-cp="preview-settings">Project settings</button>${i.webUrl ? `<a href="${X.esc(i.webUrl)}" target="_blank" rel="noopener">Open on ${X.esc(i.webHost || 'GitHub')} ↗</a>` : ''}</div>`, { cls: 'po-more' });
+    // The window goes first: History and the others open one of their own.
+    el.addEventListener('click', (e) => { if (e.target.closest('[data-close], a'))
+        X.closeModal(); });
+}
+// Keys a phone keyboard doesn't have.
+const TERM_KEYS = [['esc', '\x1b'], ['tab', '\t'], ['ctrl C', '\x03'], ['ctrl D', '\x04'], ['ctrl L', '\x0c'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C']];
+document.addEventListener('pointerdown', (e) => { if (closestHtml(e.target, '.po-keys'))
+    e.preventDefault(); }); // the keyboard stays up
+document.addEventListener('mousedown', (e) => { if (closestHtml(e.target, '.po-keys'))
+    e.preventDefault(); });
+document.addEventListener('click', (e) => {
+    const t = closestHtml(e.target, '[data-po], [data-po-more], [data-tk], [data-code-go]');
+    if (!t)
+        return;
+    if (t.dataset.tk)
+        return CP.term?.send(TERM_KEYS[t.dataset.tk][1]);
+    if (t.dataset.codeGo !== undefined)
+        return toggleCodePane();
+    if (t.dataset.poMore !== undefined)
+        return moreTools();
+    if (t.closest('.po-more'))
+        X.closeModal();
+    pickTool(t.dataset.po);
+});
+// The phone's back button (the Android app asks this first): the diff or other window, then the panel, then the chat.
+export function codeBack() {
+    if (!phone.matches || !codePaneOpen())
+        return false;
+    if (document.querySelector('#modal-root .scrim:not(.closing)'))
+        X.closeModal(true);
+    else if (phoneTool() === 'files' && FV.file)
+        FV.el?.querySelector('[data-fv-back]')?.click();
+    else if (leaveFile())
+        closeCodePane(true);
+    return true;
 }
 // About box, like the right side of a GitHub repo page. GitHub numbers when the repo is linked, local ones otherwise.
 const num = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : String(n ?? 0));
@@ -561,24 +813,25 @@ function aboutHtml(i) {
     const a = (u, t) => `<a href="${X.esc(u)}" target="_blank" rel="noopener">${t}</a>`;
     if (!g.linked)
         return `<div class="cp-about">
-      <div class="cp-sec"><h4>About</h4>${!('linked' in g) && !g.error ? '<p class="muted small">Loading…</p>' : g.error ? `<p class="muted small">${X.esc(g.error)}</p>` : `<p class="muted small">Not linked to GitHub.</p><button class="btn small" data-cp="link-gh">Link a GitHub repo</button>`}</div>
+      <div class="cp-sec"><h4>About</h4>${!('linked' in g) && !g.error ? '<p class="muted small">Loading…</p>' : g.error ? `<p class="muted small">${X.esc(g.error)}</p>${/Git accounts/.test(g.error) ? '<button class="btn small" data-c2a="git-accounts">Git accounts</button>' : ''}` : `<p class="muted small">Not linked to a Git site.</p><button class="btn small" data-cp="link-gh">Link a repo</button>`}</div>
       <div class="cp-sec"><h4>Languages</h4>${langsHtml(i.languages, 'From the files here')}</div></div>`;
+    const gh = !g.host || g.host === 'github.com';
     return `<div class="cp-about">
     <div class="cp-sec"><h4>About ${g.private ? '<span class="cp-pill">Private</span>' : ''}</h4>
       ${g.description ? `<p class="cp-desc">${X.esc(g.description)}</p>` : '<p class="muted small">No description</p>'}
       ${g.homepage ? `<p class="small">${a(g.homepage, X.esc(g.homepage.replace(/^https?:\/\//, '')))}</p>` : ''}
       ${g.topics.length ? `<div class="cp-topics">${g.topics.map((t) => `<span>${X.esc(t)}</span>`).join('')}</div>` : ''}
-      <div class="cp-stats">${a(g.url + '/pulse', ICO.pulse + ' Activity')}${a(g.url + '/stargazers', `${ICO.star} <b>${num(g.stars)}</b> stars`)}${a(g.url + '/watchers', `${ICO.eye} <b>${num(g.watching)}</b> watching`)}${a(g.url + '/forks', `${ICO.fork} <b>${num(g.forks)}</b> forks`)}${a(g.url + '/issues', `${ICO.issue} <b>${num(g.issues)}</b> open issues`)}</div></div>
-    <div class="cp-sec"><h4>Releases</h4>${g.release ? `<p class="small">${a(g.release.url, `<b>${X.esc(g.release.name)}</b>`)} <span class="muted">${X.esc(g.release.tag)} · ${new Date(g.release.at).toLocaleDateString()}</span></p>` : `<p class="muted small">No releases published</p>`}</div>
-    <div class="cp-sec"><h4>Contributors <i class="cp-count">${g.contributors.length}</i></h4><div class="cp-people">${g.contributors.map((c) => a(c.url, `<img src="${X.esc(c.avatar)}&s=48" alt="" width="24" height="24" loading="lazy"><b>${X.esc(c.login)}</b><span class="muted">${c.commits}</span>`)).join('') || '<p class="muted small">None yet</p>'}</div></div>
+      ${gh ? `<div class="cp-stats">${a(g.url + '/pulse', ICO.pulse + ' Activity')}${a(g.url + '/stargazers', `${ICO.star} <b>${num(g.stars)}</b> stars`)}${a(g.url + '/watchers', `${ICO.eye} <b>${num(g.watching)}</b> watching`)}${a(g.url + '/forks', `${ICO.fork} <b>${num(g.forks)}</b> forks`)}${a(g.url + '/issues', `${ICO.issue} <b>${num(g.issues)}</b> open issues`)}</div>` : `<div class="cp-stats">${[g.stars !== undefined && `<span>${ICO.star} <b>${num(g.stars)}</b> stars</span>`, g.forks !== undefined && `<span>${ICO.fork} <b>${num(g.forks)}</b> forks</span>`, g.issues !== undefined && `<span>${ICO.issue} <b>${num(g.issues)}</b> open issues</span>`].filter(Boolean).join('')}${a(g.url, `Open on ${X.esc(g.host)} ↗`)}</div>`}</div>
+    ${gh ? `<div class="cp-sec"><h4>Releases</h4>${g.release ? `<p class="small">${a(g.release.url, `<b>${X.esc(g.release.name)}</b>`)} <span class="muted">${X.esc(g.release.tag)} · ${new Date(g.release.at).toLocaleDateString()}</span></p>` : `<p class="muted small">No releases published</p>`}</div>
+    <div class="cp-sec"><h4>Contributors <i class="cp-count">${g.contributors.length}</i></h4><div class="cp-people">${g.contributors.map((c) => a(c.url, `<img src="${X.esc(c.avatar)}&s=48" alt="" width="24" height="24" loading="lazy"><b>${X.esc(c.login)}</b><span class="muted">${c.commits}</span>`)).join('') || '<p class="muted small">None yet</p>'}</div></div>` : ''}
     <div class="cp-sec"><h4>Languages</h4>${langsHtml(g.languages.length ? g.languages : i.languages, g.languages.length ? 'From GitHub (' + g.defaultBranch + ')' : 'From the files here')}</div></div>`;
 }
 async function linkGithub() {
-    const url = prompt('GitHub repo for this project (https://github.com/owner/repo or owner/repo):', CP.gh?.url || '');
+    const url = prompt('Link of this project’s repo (GitHub, GitLab, Forgejo, Bitbucket, Azure DevOps or your own server):', CP.gh?.url || '');
     if (!url)
         return;
     const r = await X.api(`/api/projects/${CP.info.project.id}/github`, { method: 'POST', body: { url } });
-    X.toast(r.replaced ? `Linked. The project now has the code from GitHub (${r.branch}).` : `Linked to GitHub (${r.branch}). Your local work is kept.`);
+    X.toast(r.replaced ? `Linked. The project now has the code from ${r.host || 'GitHub'} (${r.branch}).` : `Linked to ${r.host || 'GitHub'} (${r.branch}). Your local work is kept.`);
     CP.gh = null;
     loadCode();
 }
@@ -727,7 +980,7 @@ function tabBody(i, tab = CP.tab) {
             }
             return `<p class="muted"><span class="shimmer">Starting ${X.esc(pv.why)}…</span></p><code class="mono small">${X.esc(pv.dir ? `cd ${pv.dir} && ` : '')}${X.esc(pv.cmd)}</code><div class="cp-row"><button class="btn primary small" data-cp="preview-start">Start preview</button></div>`;
         }
-        const url = `${location.protocol}//${location.hostname}:${pv.proxyPort}/`;
+        const url = previewUrl(pv);
         return `<p class="muted small cp-why">Running ${X.esc(pv.why || 'the app')} · reloads when files change</p><div class="cp-row"><code class="mono" title="${X.esc(pv.cmd)}">${X.esc(pv.cmd)}</code><button class="btn small" data-cp="preview-reload">Reload</button><a class="btn small" href="${url}" target="_blank" rel="noopener">Open ↗</a><button class="btn small" data-cp="preview-stop">Stop</button><button class="btn small" data-cp="host" title="Ask the server bot for a container on your LAN. It waits for your OK before creating anything.">Host this app</button></div>
       <iframe class="cp-frame" src="${url}" title="App preview"></iframe><details class="cp-log"><summary>Output</summary><pre class="cp-out">${X.esc(pv.out)}</pre></details>`;
     }
@@ -761,7 +1014,9 @@ document.addEventListener('click', (e) => {
 export async function runInTerminal(cmd) {
     if (!CP.key)
         return;
-    if (WS.on) {
+    if (onPhone())
+        localStorage.codePhoneTool = 'terminal';
+    else if (WS.on) {
         if (!WS.tiles.includes('terminal'))
             WS.tiles.unshift('terminal');
         if (WS.max && WS.max !== 'terminal')
@@ -794,7 +1049,7 @@ async function startTerm() {
     const [{ Terminal }, { FitAddon }] = await Promise.all([import('/vendor/xterm/xterm.mjs'), import('/vendor/xterm/addon-fit.mjs')]);
     const key = CP.key;
     const css = getComputedStyle(document.body);
-    const term = new Terminal({ fontFamily: 'JetBrains Mono, ui-monospace, monospace', fontSize: 13, cursorBlink: true, theme: { background: '#0d1117', foreground: '#e6edf3' }, scrollback: 5000 });
+    const term = new Terminal({ fontFamily: 'JetBrains Mono, ui-monospace, monospace', fontSize: phone.matches ? 12 : 13, cursorBlink: true, theme: { background: '#0d1117', foreground: '#e6edf3' }, scrollback: 5000 });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(box);
@@ -812,8 +1067,9 @@ async function startTerm() {
     const ro = new ResizeObserver(() => doFit());
     ro.observe(box);
     setTimeout(doFit, 50);
-    term.focus();
-    CP.term = { term, es, ro };
+    if (!phone.matches)
+        term.focus();
+    CP.term = { term, es, ro, send: (d) => send({ data: d }) };
     void css;
 }
 function stopTerm() { if (!CP.term)
@@ -831,7 +1087,7 @@ export async function diffModal(title, url, onlyFile = null) {
             el.querySelector('.dv').innerHTML = '<p class="muted">No changes.</p>';
             return;
         }
-        el.querySelector('.dv').innerHTML = `<nav class="dv-files">${files.map((f, n) => `<button data-dvf="${n}"><span class="fn mono">${X.esc(f.name)}</span><span class="add">+${f.add}</span><span class="del">−${f.del}</span></button>`).join('')}</nav>
+        el.querySelector('.dv').innerHTML = `<nav class="dv-files${files.length < 2 ? ' one' : ''}">${files.map((f, n) => `<button data-dvf="${n}"><span class="fn mono">${X.esc(f.name)}</span><span class="add">+${f.add}</span><span class="del">−${f.del}</span></button>`).join('')}</nav>
       <div class="dv-body">${files.map((f, n) => `<section id="dvf-${n}"><h4 class="mono">${X.esc(f.name)} <span class="add">+${f.add}</span> <span class="del">−${f.del}</span></h4>${f.binary ? '<p class="muted">Binary file</p>' : `<table class="dv-t">${f.lines.map(lineRow).join('')}</table>`}</section>`).join('')}</div>`;
         if (onlyFile) {
             const n = files.findIndex((f) => f.name === onlyFile);
@@ -1145,7 +1401,9 @@ document.addEventListener('input', (e) => { if (e.target.classList?.contains('fv
 export async function openInEditor(file, line) {
     if (!CP.key || CP.bot)
         return;
-    if (WS.on && !WS.tiles.includes('files')) {
+    if (onPhone())
+        localStorage.codePhoneTool = 'files';
+    else if (WS.on && !WS.tiles.includes('files')) {
         WS.tiles.push('files');
         saveWS();
     }
@@ -1169,7 +1427,8 @@ export async function openInEditor(file, line) {
 export const editorFile = () => FV.file;
 export const codeKey = () => (CP.bot ? null : CP.key);
 export const codeInfo = () => CP.info;
-export const showTile = (k) => { if (WS.on) {
+export const showTile = (k) => { if (onPhone())
+    return pickTool(k); if (WS.on) {
     if (!WS.tiles.includes(k))
         WS.tiles.push(k);
     saveWS();
@@ -1272,22 +1531,18 @@ document.addEventListener('click', async (e) => {
             return X.toast('Turn undone');
         }
         if (t.dataset.ccCommit !== undefined) {
-            CP.tab = 'changes';
-            if (!codePaneOpen())
-                openCodePane();
-            else
-                renderPane();
+            showTile('changes');
             setTimeout(() => document.getElementById('cp-msg')?.focus(), 400);
             return;
         }
         if (t.dataset.ccTests !== undefined) {
-            CP.tab = 'tests';
-            if (!codePaneOpen())
-                openCodePane();
+            showTile('tests');
             await X.api(`/api/code/${enc(key)}/tests`, { method: 'POST', body: {} });
             return loadCode();
         }
         const a = t.dataset.cp;
+        if (a === 'close' && onPhone() && phoneTool() === 'files' && !leaveFile())
+            return;
         if (a === 'grid') {
             if (WS.on && FV.dirty && !confirm('You have unsaved changes in ' + FV.file + '. Leave them?'))
                 return;

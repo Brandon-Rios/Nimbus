@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs StudioBridge.cs without Windows, for test/pcapps.mjs. Not part of the app. -->
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>disable</Nullable><RootNamespace>NimbusDesktop</RootNamespace></PropertyGroup>
+  <ItemGroup><Compile Include="../StudioBridge.cs" /><Compile Include="../WanGp.cs" /><Compile Include="../Craft.cs" /><Compile Include="../Hardware.cs" /></ItemGroup>
+</Project>

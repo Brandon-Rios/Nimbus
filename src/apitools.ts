@@ -8,6 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { botEnv, wrap, sandboxWanted, bwrapWorks, sandboxAccess } from './sandbox.js';
+import { featureOn } from './features.js';
 import { botDir, getSetting, setSetting } from './db.js';
 
 const FILE = 'api-tools.json', MAX_OUT = 30_000, TIMEOUT = 60_000;
@@ -15,6 +16,7 @@ const hash = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0,
 const approvals = () => JSON.parse(getSetting('api_tools_ok') || '{}');
 
 export function loadTools(botId) {
+  if (!featureOn('connectors')) return [];
   let raw;
   try { raw = JSON.parse(fs.readFileSync(path.join(botDir(Number(botId)), FILE), 'utf8')); } catch { return []; }
   const ok = approvals()[botId] || {}, seen = new Set();

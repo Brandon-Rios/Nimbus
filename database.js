@@ -113,7 +113,11 @@ if (!db.prepare('PRAGMA table_info(runs)').all().some((c) => c.name === 'queue_j
     db.exec('ALTER TABLE runs ADD COLUMN queue_json TEXT');
 if (!db.prepare('PRAGMA table_info(runs)').all().some((c) => c.name === 'parent_run'))
     db.exec('ALTER TABLE runs ADD COLUMN parent_run INTEGER');
-for (const [c, t] of [['source', 'TEXT'], ['quiet', 'INTEGER DEFAULT 0'], ['depth', 'INTEGER DEFAULT 0'], ['fail_reason', 'TEXT'], ['retry_of', 'INTEGER']])
+// messages.steered_run: the running task this message was sent into. runs.live_json: what is needed to pick a task up
+// again after a restart (conversation, process, the last step let through; see resume.ts).
+if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'steered_run'))
+    db.exec('ALTER TABLE messages ADD COLUMN steered_run INTEGER');
+for (const [c, t] of [['source', 'TEXT'], ['quiet', 'INTEGER DEFAULT 0'], ['depth', 'INTEGER DEFAULT 0'], ['fail_reason', 'TEXT'], ['retry_of', 'INTEGER'], ['live_json', 'TEXT']])
     if (!db.prepare('PRAGMA table_info(runs)').all().some((x) => x.name === c))
         db.exec(`ALTER TABLE runs ADD COLUMN ${c} ${t}`);
 if (!db.prepare('PRAGMA table_info(routines)').all().some((c) => c.name === 'quiet'))

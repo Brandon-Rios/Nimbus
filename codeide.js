@@ -1,8 +1,8 @@
 // Generated from src/codeide.ts by npm run build. Edit the TypeScript source.
-// Nimbus Code, the rest of the IDE: pull requests with checks and review comments, GitHub issues as tasks,
+// Nimbus Code, the rest of the IDE: pull requests with checks and review comments and issues as tasks (githost.js: GitHub, GitLab, Forgejo, Bitbucket, Azure DevOps, Linear, Jira),
 // search in files, history (commit diff, revert, blame), merge-conflict helper, problems (lint/type errors),
 // setup command and secrets per project, tests after every turn, best-of-2 attempts.
-// All local git / GitHub API work: no Claude usage, except the buttons that send work to the bot.
+// All local git work and calls to the Git site: no Claude usage, except the buttons that send work to the bot.
 import fs from 'node:fs';
 import path from 'node:path';
 import { q, getSetting, setSetting, Capped } from './db.js';
@@ -12,6 +12,8 @@ import { runCommand } from './command.js';
 import { settled } from './checks.js';
 import * as TH from './threads.js';
 import * as Code from './code.js';
+import { HOSTS, ISSUE_KEY, oops } from './githost.js';
+import { hostFor, issuesFrom, registerGitAccounts, setIssuesFrom, tracker } from './gitaccounts.js';
 const err = (msg, status = 400) => Object.assign(new Error(msg), { status });
 const need = (key) => { const c = Code.threadCode(key); if (!c)
     throw err('Not a code thread', 404); return c; };
@@ -29,9 +31,11 @@ function getSettings(pid) {
     catch (e) {
         console.error('code env of project', pid, e.message);
     }
-    return { setup_cmd: s.setup_cmd || '', auto_test: !!s.auto_test, lint_cmd: s.lint_cmd || '', env: Object.keys(env) }; // values never go back to the browser
+    return { setup_cmd: s.setup_cmd || '', auto_test: !!s.auto_test, lint_cmd: s.lint_cmd || '', env: Object.keys(env), issues_from: issuesFrom(pid) }; // values never go back to the browser
 }
 function putSettings(pid, b) {
+    if (typeof b.issues_from === 'string')
+        setIssuesFrom(pid, b.issues_from);
     const cur = Code.codeSettings(pid);
     let env = {};
     try {
@@ -300,68 +304,94 @@ async function problems(key) {
     }
     return { cmd, ok: r.code === 0, problems: list, out: list.length ? '' : clip(r.out, 6000) };
 }
-// ---------- GitHub: pull request, checks, reviews, issues ----------
-async function slugOf(c) { const s = Code.ghSlug((await tryGit(c.repo, ['remote', 'get-url', 'origin'])).trim()); if (!s)
-    throw err('Link this project to GitHub first (project settings)'); return s; }
-async function ghSend(method, pathname, body) {
-    const tok = await Code.ghToken();
-    if (!tok)
-        throw err('No GitHub login on this server. Set up git credentials on the server.');
-    const r = await fetch('https://api.github.com' + pathname, { method, headers: { accept: 'application/vnd.github+json', 'user-agent': 'Nimbus', authorization: 'Bearer ' + tok, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok)
-        throw err(`GitHub said ${r.status}: ${d.message || ''}${d.errors?.[0]?.message ? ' — ' + d.errors[0].message : ''}`, r.status);
-    return d;
-}
-const gh = async (p) => Code.ghGet(p, await Code.ghToken());
+// ---------- the Git site: pull request, checks, reviews, issues ----------
+const siteOf = async (c) => hostFor((await tryGit(c.repo, ['remote', 'get-url', 'origin'])).trim());
 async function prInfo(key) {
-    const c = need(key), slug = await slugOf(c), branch = c.t.branch || (await git(c.cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-    const owner = slug.split('/')[0];
-    const prs = await gh(`/repos/${slug}/pulls?state=all&head=${encodeURIComponent(owner + ':' + branch)}&per_page=1`);
-    const pr = prs[0];
+    const c = need(key), { repo, host } = await siteOf(c), branch = c.t.branch || (await git(c.cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+    const site = { slug: repo.slug, host: repo.host, site: HOSTS[repo.kind].name, word: HOSTS[repo.kind].pr, can: host.can, branch, base: c.t.base };
+    const pr = await host.find(branch, c.t.base);
     if (!pr)
-        return { slug, branch, base: c.t.base, pr: null };
-    const [runs, status, rc, ic, reviews] = await Promise.all([
-        gh(`/repos/${slug}/commits/${pr.head.sha}/check-runs?per_page=50`).catch(() => ({ check_runs: [] })),
-        gh(`/repos/${slug}/commits/${pr.head.sha}/status`).catch(() => ({ statuses: [] })),
-        gh(`/repos/${slug}/pulls/${pr.number}/comments?per_page=100`).catch(() => []),
-        gh(`/repos/${slug}/issues/${pr.number}/comments?per_page=100`).catch(() => []),
-        gh(`/repos/${slug}/pulls/${pr.number}/reviews?per_page=50`).catch(() => [])
-    ]);
-    const checks = [...(runs.check_runs || []).map((r) => ({ name: r.name, state: r.status !== 'completed' ? 'pending' : r.conclusion, url: r.html_url, summary: (r.output?.title || '') + (r.output?.summary ? '\n' + r.output.summary : '') })),
-        ...(status.statuses || []).map((s) => ({ name: s.context, state: s.state === 'pending' ? 'pending' : s.state === 'success' ? 'success' : 'failure', url: s.target_url, summary: s.description || '' }))];
-    const comments = [...rc.map((x) => ({ who: x.user?.login, body: x.body, file: x.path, line: x.line || x.original_line, at: x.created_at, url: x.html_url })),
-        ...ic.map((x) => ({ who: x.user?.login, body: x.body, at: x.created_at, url: x.html_url })),
-        ...reviews.filter((r) => r.body).map((r) => ({ who: r.user?.login, body: r.body, state: r.state, at: r.submitted_at, url: r.html_url }))].sort((a, b) => String(a.at).localeCompare(String(b.at)));
-    return { slug, branch, base: c.t.base, pr: { number: pr.number, title: pr.title, url: pr.html_url, state: pr.merged_at ? 'merged' : pr.state, draft: pr.draft, mergeable: pr.mergeable_state }, checks, comments };
+        return { ...site, pr: null };
+    const [checks, talk, mine] = await Promise.all([host.checks(pr), host.talk(pr), tryGit(c.cwd, ['rev-parse', 'HEAD'])]);
+    const { node, ...shown } = pr;
+    void node;
+    // unpushed: the pull request doesn't have the commits here yet.
+    return { ...site, pr: shown, checks, comments: talk.comments, reviews: talk.reviews, unpushed: !!pr.sha && !!mine.trim() && !mine.trim().startsWith(pr.sha) };
 }
 async function openPr(key, { title, body, draft }) {
     const c = need(key);
     if (!c.t.branch)
         throw err('Pull requests need a chat with its own branch');
-    const slug = await slugOf(c);
+    const { host } = await siteOf(c);
     if ((await git(c.cwd, ['status', '--porcelain', '--untracked-files=no'])).trim())
         throw err('Commit your changes first', 409);
     await Code.push(key);
-    const base = c.t.base;
-    const pr = await ghSend('POST', `/repos/${slug}/pulls`, { title: String(title || c.t.title || c.t.branch).slice(0, 200), body: String(body || ''), head: c.t.branch, base, draft: !!draft });
-    return { number: pr.number, url: pr.html_url };
+    return host.open({ title: String(title || c.t.title || c.t.branch).slice(0, 200), body: String(body || ''), head: c.t.branch, base: c.t.base, draft: !!draft });
+}
+// What you press on the pull request: reply, merge, close, reopen, or take it out of draft. The page sends the pull
+// request it was showing, so nothing happens to one you haven't seen.
+async function prAct(key, b) {
+    const c = need(key), { repo, host } = await siteOf(c), branch = c.t.branch || (await git(c.cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+    const pr = await host.find(branch, c.t.base);
+    if (!pr)
+        throw err('No pull request yet');
+    const name = `${HOSTS[repo.kind].pr} #${pr.number}`;
+    if (pr.number !== Number(b.number))
+        throw err('Another pull request is open for this branch now. Refresh first.', 409);
+    if (b.do === 'comment') {
+        const t = String(b.text || '').trim();
+        if (!t)
+            throw err('Write something first');
+        await host.comment(pr, t.slice(0, 60_000));
+        return { ok: true };
+    }
+    if (b.do === 'merge') {
+        if (pr.state !== 'open')
+            throw err(`It’s already ${pr.state}`, 409);
+        if (pr.draft)
+            throw err('It’s still a draft', 409);
+        if (!pr.sha || pr.sha !== b.sha)
+            throw oops('The branch has new commits since you looked. Refresh and check them first.', 409);
+        if (!host.can.merge.includes(b.how))
+            throw err('Pick how to merge');
+        await host.merge(pr, b.how);
+        addMessage(key, 'system', 'note', `Merged ${name} into ${pr.base}.`);
+        return { ok: true };
+    }
+    if (b.do === 'close' || b.do === 'reopen') {
+        if (pr.state === 'merged')
+            throw err('It’s already merged', 409);
+        await host.state(pr, b.do === 'reopen');
+        addMessage(key, 'system', 'note', `${b.do === 'close' ? 'Closed' : 'Reopened'} ${name}.`);
+        return { ok: true };
+    }
+    if (b.do === 'ready') {
+        await host.ready(pr);
+        return { ok: true };
+    }
+    throw err('Unknown action');
 }
 function fixMessage(info, which) {
-    const bad = info.checks.filter((x) => ['failure', 'timed_out', 'cancelled', 'action_required', 'error'].includes(x.state));
-    const parts = [`Pull request #${info.pr.number} (${info.pr.url}) needs work.`];
+    const bad = info.checks.filter((x) => ['failure', 'timed_out', 'cancelled', 'action_required', 'error'].includes(x.state)), open = info.comments.filter((x) => !x.resolved);
+    const parts = [`${info.word[0].toUpperCase() + info.word.slice(1)} #${info.pr.number} (${info.pr.url}) needs work.`];
     if (which !== 'comments' && bad.length)
         parts.push('Failing checks:\n' + bad.map((x) => `- ${x.name}: ${x.summary.slice(0, 1500) || '(no summary)'}${x.url ? ` (${x.url})` : ''}`).join('\n'));
-    if (which !== 'checks' && info.comments.length)
-        parts.push('Review comments:\n' + info.comments.slice(-20).map((x) => `- ${x.who}${x.file ? ` on ${x.file}${x.line ? ':' + x.line : ''}` : ''}: ${x.body.slice(0, 1200)}`).join('\n'));
+    if (which !== 'checks' && open.length)
+        parts.push('Review comments:\n' + open.slice(-20).map((x) => `- ${x.who}${x.file ? ` on ${x.file}${x.line ? ':' + x.line : ''}` : ''}: ${x.body.slice(0, 1200)}`).join('\n'));
     parts.push('Fix them on this branch and run the tests. Reply with what you changed for each item. Don’t push; I’ll push from Nimbus.');
     return parts.join('\n\n');
 }
-async function issues(key) {
-    const c = need(key), slug = await slugOf(c);
-    const list = await gh(`/repos/${slug}/issues?state=open&per_page=50&sort=updated`);
-    return { slug, issues: list.filter((i) => !i.pull_request).map((i) => ({ number: i.number, title: i.title, labels: i.labels.map((l) => l.name), who: i.user?.login, at: i.updated_at, url: i.html_url, comments: i.comments })) };
+// A project's issues: from its Git site, or from the Linear team or Jira project picked in its settings.
+async function source(c) {
+    const [name, team] = issuesFrom(c.p.id).split(':');
+    if (team) {
+        const t = tracker(name);
+        return { name: name === 'linear' ? 'Linear' : 'Jira', slug: team, list: () => t.issues(team), one: (id) => t.issue(id) };
+    }
+    const { repo, host } = await siteOf(c);
+    return { name: HOSTS[repo.kind].name, slug: repo.slug, list: () => host.issues(), one: (id) => host.issue(id) };
 }
+async function issues(key) { const s = await source(need(key)); return { from: s.name, slug: s.slug, issues: await s.list() }; }
 // ---------- start a task: from an issue, or a second attempt at the same task ----------
 async function newTask(c, botId, title, text, postToThread) {
     const key = TH.createThread({ botId, title, projectId: c.p.id });
@@ -376,12 +406,14 @@ async function newTask(c, botId, title, text, postToThread) {
     postToThread(key, text);
     return key;
 }
-async function issueTask(key, number, botId, postToThread) {
-    const c = need(key), slug = await slugOf(c);
-    const i = await gh(`/repos/${slug}/issues/${Number(number)}`);
-    const cm = i.comments ? await gh(`/repos/${slug}/issues/${i.number}/comments?per_page=30`).catch(() => []) : [];
-    const text = `Work on GitHub issue #${i.number}: ${i.title}\n${i.html_url}\n\n${(i.body || '(no description)').slice(0, 12000)}${cm.length ? '\n\nComments:\n' + cm.map((x) => `- ${x.user?.login}: ${x.body.slice(0, 1500)}`).join('\n') : ''}\n\nFix it on this branch, add or update tests, and reply with what you changed. When I open the pull request from Nimbus I'll mention "Fixes #${i.number}".`;
-    return { key: await newTask(c, botId || c.t.bot_id, `#${i.number} ${i.title}`.slice(0, 80), text, postToThread) };
+async function issueTask(key, id, botId, postToThread) {
+    const c = need(key);
+    id = String(id || '').trim();
+    if (!/^\d{1,12}$/.test(id) && !ISSUE_KEY.test(id))
+        throw err('Which issue?');
+    const s = await source(c), i = await s.one(id), ref = /^\d+$/.test(i.id) ? '#' + i.id : i.id;
+    const text = `Work on ${s.name} issue ${ref}: ${i.title}\n${i.url}\n\n${(i.body || '(no description)').slice(0, 12000)}${i.talk.length ? '\n\nComments:\n' + i.talk.map((x) => `- ${x.who}: ${x.body.slice(0, 1500)}`).join('\n') : ''}\n\nFix it on this branch, add or update tests, and reply with what you changed. When I open the pull request from Nimbus I'll mention "Fixes ${ref}".`;
+    return { key: await newTask(c, botId || c.t.bot_id, `${ref} ${i.title}`.slice(0, 80), text, postToThread) };
 }
 async function another(key, botId, postToThread) {
     const c = need(key);
@@ -414,6 +446,7 @@ async function branchSummary(key) {
 }
 // ---------- routes ----------
 export function registerCodeIde(route, { json, body, postToThread }) {
+    registerGitAccounts(route, { json, body, remotes: Code.allRemotes });
     const T = (fn) => async (req, res, p, url) => { try {
         json(res, 200, await fn(decodeURIComponent(p.thread || ''), req, url, p));
     }
@@ -443,8 +476,9 @@ export function registerCodeIde(route, { json, body, postToThread }) {
     route('POST', '/api/code2/:thread/pr', T(async (k, req) => openPr(k, await body(req))));
     route('POST', '/api/code2/:thread/pr/fix', T(async (k, req) => { const info = await prInfo(k); if (!info.pr)
         throw err('No pull request yet'); postToThread(k, fixMessage(info, (await body(req)).which)); return { ok: true }; }));
+    route('POST', '/api/code2/:thread/pr/act', T(async (k, req) => prAct(k, await body(req))));
     route('GET', '/api/code2/:thread/issues', T((k) => issues(k)));
-    route('POST', '/api/code2/:thread/issue-task', T(async (k, req) => { const b = await body(req); return issueTask(k, b.number, b.botId, postToThread); }));
+    route('POST', '/api/code2/:thread/issue-task', T(async (k, req) => { const b = await body(req); return issueTask(k, b.id ?? b.number, b.botId, postToThread); }));
     // "Host this app": a new chat with the server bot about this project. It proposes a container on the
     // LAN and waits for your OK on its approval card before creating anything.
     route('POST', '/api/code2/:thread/host', T(async (k) => {

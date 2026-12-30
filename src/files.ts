@@ -9,19 +9,29 @@ import https from 'node:https';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { db, q, DATA_DIR, botDir } from './db.js';
+import { MODEL_TYPES, isModel } from './models3d.js';
+import * as Store from './assetdir.js';
 // Single-user Nimbus: whoever is signed in owns everything.
-const canSeeThread = (_user?: unknown, _thread?: string) => true, isAdmin = (_user?: unknown) => true, getAccount = (_user?: unknown) => null, toStored = (u, t) => t;
+const canSeeThread = (_user, _thread) => true, isAdmin = (_user) => true, getAccount = (_id) => null, toStored = (u, t) => t;
 
 export const UPLOADS = path.join(DATA_DIR, 'uploads');
 export const MAX_UPLOAD = 500 * 1024 * 1024; // chat attachments and text edits
 const MAX_BOT_FILE = 100 * 1024 * 1024;
 export const safeName = (n) => String(n || 'file').replace(/[\/\\\0]/g, '_').replace(/^\.+/, '_').slice(0, 120) || 'file';
-export const uploadPath = (f) => path.join(UPLOADS, f.id, f.name);
+// at: the file is in the asset folder (assetdir.ts), and only its meta.json, previews and thumbnails are here.
+export const uploadPath = (f) => (f.at ? Store.full(f.at) : path.join(UPLOADS, f.id, f.name));
 export function readUpload(id) {
   if (!/^[a-f0-9]{24}$/.test(String(id))) return null;
-  try { return JSON.parse(fs.readFileSync(path.join(UPLOADS, id, 'meta.json'), 'utf8')); } catch { return null; }
+  try {
+    const f = JSON.parse(fs.readFileSync(path.join(UPLOADS, id, 'meta.json'), 'utf8')); delete f.missing;
+    if (f.at && !Store.store.online) f.missing = true; // no look at the disk here: a network disk that hangs would hold up everything
+    return f;
+  } catch { return null; }
 }
-const writeMeta = (f) => fs.writeFileSync(path.join(UPLOADS, f.id, 'meta.json'), JSON.stringify(f));
+// Sends a stored file. One in the asset folder can disappear or change at any moment, which must never stop Nimbus.
+export async function fileSize(f): Promise<number | null> { if (!f.at) return f.size; if (f.missing) return null; try { return (await fs.promises.stat(uploadPath(f))).size; } catch { return null; } }
+export const pipeFile = (f, res, range = {}) => { const s = fs.createReadStream(uploadPath(f), range); s.on('error', (e) => { console.error('read file', f.id, e.message); res.destroy(); }); res.on('close', () => s.destroy()); s.pipe(res); };
+export const writeMeta = (f) => fs.writeFileSync(path.join(UPLOADS, f.id, 'meta.json'), JSON.stringify(f));
 
 const TYPES = {
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -33,7 +43,7 @@ const TYPES = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.html': 'text/html',
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4',
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac',
-  '.zip': 'application/zip', '.avif': 'image/avif'
+  '.zip': 'application/zip', '.avif': 'image/avif', ...MODEL_TYPES
 };
 export const typeFor = (name) => TYPES[path.extname(name).toLowerCase()] || 'application/octet-stream';
 const OFFICE = /\.(docx?|xlsx?|pptx?|od[tsp]|rtf)$/i;
@@ -70,6 +80,21 @@ export function saveUpload(name, buf, extra: { type?: string;owner?:string;gener
   writeMeta(f);
   return f;
 }
+// Copies a file already on this server into the uploads, without reading it into memory (3D models can be big).
+export function saveUploadFile(name, from, extra: { type?: string;[key:string]:unknown } = {}) {
+  const f = { id: crypto.randomBytes(12).toString('hex'), name: safeName(name), type: extra.type || typeFor(name), size: fs.statSync(from).size, ...extra };
+  fs.mkdirSync(path.join(UPLOADS, f.id), { recursive: true });
+  fs.copyFileSync(from, uploadPath(f));
+  writeMeta(f);
+  return f;
+}
+// Keeps the record of a file that is in the asset folder; the file stays where it is.
+export function saveUploadAt(name, at: string, size: number, extra: { type?: string;[key:string]:unknown } = {}) {
+  const f = { id: crypto.randomBytes(12).toString('hex'), name: safeName(name), type: extra.type || typeFor(name), size, ...extra, at };
+  fs.mkdirSync(path.join(UPLOADS, f.id), { recursive: true }); writeMeta(f); return f;
+}
+// How big a file a bot may hand over: 3D models get the same room as your own uploads.
+export const botFileLimit = (name) => (isModel(name) ? MAX_UPLOAD : MAX_BOT_FILE);
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS file_docs (
@@ -186,8 +211,8 @@ export function collectBotFiles(botId, thread, ownerId) {
   const take = (file, name) => {
     try {
       const st = fs.statSync(file);
-      if (!st.isFile() || st.size === 0 || st.size > MAX_BOT_FILE || out.length >= 20) return;
-      out.push(addVersion(thread, saveUpload(name, fs.readFileSync(file), { owner: ownerId }), `bot:${botId}`, ownerId));
+      if (!st.isFile() || st.size === 0 || st.size > botFileLimit(name) || out.length >= 20) return;
+      out.push(addVersion(thread, saveUploadFile(name, file, { owner: ownerId }), `bot:${botId}`, ownerId));
     } catch (e) { console.error('collect file:', e.message); }
   };
   const box = outbox(botId);
@@ -377,6 +402,7 @@ export function deleteUploads(ids, threadBot) {
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
+  for (const id of ids) { const f = readUpload(id); if (f?.at) try { Store.recycle(f.at); } catch (e) { console.error('delete file', f.at, e.message); } }
   for (const f of [...ids.map((id) => path.join(UPLOADS, id)), ...copies]) try { fs.rmSync(f, { recursive: true, force: true }); } catch (e) { console.error('delete file', f, e.message); }
 }
 
@@ -512,8 +538,8 @@ export function registerFiles(route, { json, body, broadcast, addNote }) {
   route('GET', '/api/office/file/:id', (req, res, p, url) => {
     const f = readUpload(p.id);
     if (!f || !checkSigned(f.id, url)) return json(res, 403, { error: 'bad link' });
-    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': f.size });
-    fs.createReadStream(uploadPath(f)).pipe(res);
+    res.writeHead(200, { 'content-type': 'application/octet-stream', ...(f.at ? {} : { 'content-length': f.size }) });
+    pipeFile(f, res);
   });
   route('POST', '/api/office/callback/:doc', async (req, res, p, url) => {
     const o = office(); const doc = getDoc(p.doc);

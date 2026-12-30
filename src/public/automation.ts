@@ -22,7 +22,7 @@ const KINDS = { tcp: ['Port', 'host:port, e.g. 192.0.2.10:8006'], http: ['Web pa
 export async function watchdogPage(edit = null) {
   const el = page('Watchdog', 'Nimbus checks these every 2 minutes on its own (no Claude). When one goes down twice in a row, the bot that owns it gets a note, and can run a playbook or be woken up to fix it.');
   let w, pb, log, sp;
-  try { [w, pb, log, sp] = await Promise.all([X.api('/api/extras/watches'), X.api('/api/extras/playbooks'), X.api('/api/extras/watch-log'), X.api('/api/extras/status-page')]); } catch (e) { return fail(e); }
+  try { [w, pb, log, sp] = await Promise.all([X.api('/api/extras/watches'), X.api('/api/extras/playbooks').catch(() => ({ items: [] })), X.api('/api/extras/watch-log'), X.api('/api/extras/status-page')]); } catch (e) { return fail(e); }
   const cur = w.items.find((x) => x.id === edit) || {};
   const pbOpts = (sel) => '<option value="">No playbook</option>' + pb.items.map((p) => `<option value="${p.id}" ${Number(sel) === p.id ? 'selected' : ''}>${X.esc(p.name)}</option>`).join('');
   el.querySelector('.ex-main').innerHTML = `

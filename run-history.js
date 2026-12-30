@@ -1,7 +1,7 @@
 // Generated from src/run-history.ts by npm run build. Edit the TypeScript source.
 import { q } from './db.js';
 import { record, readTrajectory } from './trajectory.js';
-export function registerRunHistory(route, { json, runBot, stopRun, botStatus }) {
+export function registerRunHistory(route, { json, runBot, stopRun, resumeRun, botStatus }) {
     q('CREATE INDEX IF NOT EXISTS runs_retry ON runs(retry_of)').run();
     route('GET', '/api/runs', (req, res, p, url) => {
         const params = url.searchParams;
@@ -31,6 +31,13 @@ export function registerRunHistory(route, { json, runBot, stopRun, botStatus }) 
         json(res, 200, { bots, active });
     });
     route('POST', '/api/runs/:id/stop', (req, res, p) => { stopRun(p.id); json(res, 200, { ok: true }); });
+    // A task a restart cut off: carry on in the same conversation (resume.ts).
+    route('POST', '/api/runs/:id/resume', (req, res, p) => { try {
+        json(res, 200, { ok: true, runId: resumeRun(p.id) });
+    }
+    catch (e) {
+        json(res, e.status || 500, { error: e.message });
+    } });
     // Trajectory (append-only event log of one run) and the hook point for a Replay view: the events in order,
     // plus the run row, its parent and child runs (hand-offs) and retries.
     route('GET', '/api/runs/:id/trajectory', (req, res, p) => {

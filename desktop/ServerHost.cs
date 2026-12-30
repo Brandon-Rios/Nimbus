@@ -8,7 +8,7 @@ namespace NimbusDesktop;
 sealed class ServerHost : ServiceBase
 {
     const string NameId = "NimbusServer";
-    const string Account = @"NT SERVICE\NimbusServer";
+    internal const string Account = @"NT SERVICE\NimbusServer";
     static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), NameId);
     static readonly string State = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Nimbus");
     static readonly string Secret = Path.Combine(State, "password.txt");

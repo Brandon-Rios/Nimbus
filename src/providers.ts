@@ -1,5 +1,5 @@
 import type { Provider, MissionMode } from '../types/domain.js';
-import type { Trace, Step, ToolInput, RunResult } from '../types/stream.js';
+import type { Trace, Step, ToolInput, RunResult, ReaderOptions } from '../types/stream.js';
 
 interface CommandOptions {
   prompt: string; cwd: string; model?: string; images?: string[];
@@ -38,7 +38,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { summarizeTool } from './stream.js';
+import { summarizeTool, clipSay, clipErr } from './stream.js';
 
 const HOME_OPT = path.join(os.homedir(), 'opt');
 // home: the folder under ~ each CLI keeps its login in; sandboxed bots get it writable (sandbox.js wrap homeRw).
@@ -162,28 +162,33 @@ function parseGemini(j: GeminiMessage): ProviderEvent[] {
 // Reads one provider's stdout into a run's trace, with the same shape createStreamReader gives Claude runs:
 //   const r = createProviderReader('openai', trace, { onChange }); r.feed(chunk: string | Uint8Array) ...; r.result -> { finalText, isError, ... }
 // Steps appear as the tools run, and their results land on them. Codex sends whole messages; Gemini streams pieces.
-export function createProviderReader(id: Provider, trace: Trace, { onChange = () => {} }: {onChange?: () => void} = {}) {
+export function createProviderReader(id: Provider, trace: Trace, { onChange = () => {}, onSession, onLive }: Pick<ReaderOptions, 'onChange' | 'onSession' | 'onLive'> = {}) {
   const steps = new Map<string, Step>();
   const texts: string[] = [], errors: string[] = [];
   // providerSession: the CLI's own session id (Codex's thread), kept apart from sessionId, which Claude resumes from.
   const result: RunResult = { sessionId: null, providerSession: null, finalText: null, isError: false, cost: null, compacted: null };
-  let buf = '';
+  let buf = '', said = '';
   const joiner = id === 'gemini' ? '' : '\n\n';
   function apply(ev: ProviderEvent) {
     if (ev.kind === 'text') {
       texts.push(ev.text); trace.lastThought = ev.text.trim().slice(0, 300);
+      if (id !== 'gemini' && said) onLive?.('\n\n');
+      onLive?.(ev.text, id !== 'gemini');
+      said = id === 'gemini' ? said + ev.text : ev.text;
       onChange();
     } else if (ev.kind === 'tool') {
       if (steps.has(ev.id)) return; // Antigravity repeats a tool on each of its updates
       const step: Step = { id: ev.id, tool: ev.name, text: summarizeTool(ev.name, ev.input), state: 'running' };
       if (ev.name === 'Bash' && typeof ev.input.command === 'string') step.cmd = ev.input.command;
+      if (said.trim()) step.say = clipSay(said);
+      said = ''; onLive?.(null);
       steps.set(ev.id, step); trace.steps.push(step);
       onChange();
     } else if (ev.kind === 'tool_result') {
       const step = steps.get(ev.id);
-      if (step) { step.state = ev.ok ? 'done' : 'error'; if (step.cmd) step.out = ev.text.slice(-1500); onChange(); }
+      if (step) { step.state = ev.ok ? 'done' : 'error'; if (!ev.ok && ev.text) step.err = clipErr(ev.text); if (step.cmd) step.out = ev.text.slice(-1500); onChange(); }
     } else if (ev.kind === 'session') {
-      result.providerSession = ev.id;
+      result.providerSession = ev.id; onSession?.(ev.id);
     } else if (ev.kind === 'error') {
       result.isError = true; errors.push(ev.message);
     } else if (ev.kind === 'done') {

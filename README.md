@@ -46,11 +46,17 @@ Everything is on the [latest release page](https://github.com/Brandon-Rios/nimbu
   bot fills while you watch and can edit, comment on and export
 - **Nimbus Code**: a project per Git repo, one branch per chat, per-turn undo, diffs, tests (optionally after every turn),
   app preview with console errors and an element picker, terminal, file editor, search (Ctrl+Shift+F, Ctrl+P),
-  history/blame/revert, a merge-conflict helper, lint problems, pull requests and GitHub issues as tasks
+  history/blame/revert, a merge-conflict helper, lint problems, pull requests and issues as tasks
+  (GitHub, GitLab, Forgejo/Gitea, Bitbucket, Azure DevOps; issues from Linear and Jira too)
 - AI tools: smart auto-approve (free rules, optional cheap check that explains why it asks), Rewind a chat,
-  weekly self-review, a shared skills library, custom MCP connectors, voice mode and camera
+  weekly self-review, a shared skills library, custom MCP connectors, live mode (talk, interrupt, show your camera or screen while bots work)
 - Automation: watchdog for your services, playbooks, scheduled messages, hand-offs, team memory, per-bot budgets
+- 3D Studio: a 3D model viewer (GLB, OBJ, STL, PLY, FBX), Blender, Unreal and WanGP on your own PC through the Windows
+  app, a GPU queue, model checks, an asset library with sources and licences, ArtCraft's apps for pictures, video, sound and documents, and pipelines with your own steps
+  ([guide](docs/guide/3d-studio.md))
 - Tools: change journal (undo for file edits), plan-first mode, model routing
+- Apps: Android (`android/`, with approvals and a status widget) and Windows (`desktop/`, with an optional link that
+  lets chosen bots use your PC, asking you per folder, command and screen)
 - Voice dictation transcribed on your own server (whisper.cpp), file and image attachments, bots that message each other
 
 **New here?** Read the [user guide](docs/guide/index.md). It's also under **Help** in the app.
@@ -183,6 +189,7 @@ journalctl -u nimbus -f      # logs
 | `NIMBUS_SECURE_COOKIE` | — | Set to `1` when serving over HTTPS |
 | `NIMBUS_UPDATE_CHECK` | on | `off` stops the daily check for a newer Nimbus |
 | `NIMBUS_WINDOW_BUDGET_USD` | — | If set, the sidebar meter shows % of this per 5 hours |
+| `NIMBUS_EARLY_START` | on | `0` stops Nimbus from starting Claude Code while you type. Each waiting one uses about 150 MB, at most two at a time |
 | `NIMBUS_RUN_TIMEOUT_MIN` | `45` | Kill a run that takes longer than this |
 | `CLAUDE_BIN` | `claude` | Path to Claude Code |
 | `NIMBUS_LOCAL_ONLY` | — | `1` = local models only: no cloud model, no Claude account. The switch in Settings wins over this |
@@ -223,9 +230,10 @@ chat's Files. Images are made on your ChatGPT plan, so that plan has to be signe
   The image is shown in the chat and saved in the bot's `images/` folder, so it can go into a file or document.
 
 Every bot's brief explains this, for each model (`CLAUDE.md`, plus `AGENTS.md` for Codex and `GEMINI.md` for
-Gemini, written before each run). **Images** in the sidebar shows everything bots have made, grouped by day,
+Gemini, written before each run). **Images** in the sidebar shows the pictures from your chats, grouped by day,
 with a filter by bot, search over the descriptions, and a viewer with the description, the chat it came from
-and Download. **All images** adds every other picture in chats and Files.
+and Download. **You sent** and **From bots** keep
+your own pictures and the bots' apart; pictures that were never in a chat stay out.
 
 **Click an image in a chat** to open it centred. Mark it up with a pen, boxes, arrows and numbered notes (each
 note gets a line to say what to change there), type the change, and **Send edit**: the chat gets the original,
@@ -261,7 +269,8 @@ A host on another machine must listen on the network (`0.0.0.0`), not only on `1
   settings, and the bot keeps `MEMORY.md` itself. That folder is its working directory.
 - A message runs `claude -p --output-format stream-json --effort <level>` in that folder.
   Direct chats resume the same Claude session so the bot remembers the conversation;
-  **New chat** starts fresh (memory is kept). Each bot works on one task at a time; extra tasks queue.
+  **New chat** starts fresh (memory is kept). Each bot works on one task at a time; extra tasks queue,
+  or go into the running one with **Send now**. A task cut off by a restart is picked up again.
 - Bots set to ChatGPT or Gemini run `codex exec --json` or `gemini -o stream-json` in the same folder instead, and
   their output fills the same live trace (see [AI providers](#ai-providers)).
 - Bots run with `bypassPermissions` so they don't stall. A `PreToolUse` hook
@@ -293,9 +302,17 @@ waiting on it, and chains stop after 4 bots. Messages show up in the receiving b
 Nimbus also serves HTTPS on port 8443 (`NIMBUS_HTTPS_PORT`, `0` turns it off) with a self-signed certificate it makes
 in `data/tls/`. Bot desktops and phone notifications need HTTPS; accept the browser warning once per device.
 
-Voice dictation: the mic button records in the browser (HTTPS only) and Nimbus transcribes it locally with
+Voice dictation: the mic button records in the browser (HTTPS only), shows a live waveform and puts the words in the
+message box as you talk. Nimbus transcribes it locally with
 whisper.cpp (`~/opt/whisper.cpp`, model `~/opt/whisper-models/ggml-small.en.bin`; override with
 `NIMBUS_WHISPER_BIN` / `NIMBUS_WHISPER_MODEL`). Nimbus starts the whisper server itself on 127.0.0.1:8178.
+Optional: `bin/install-parakeet.sh` adds the Parakeet Ultra model (669 MB download, about 0.8 GB more memory, into
+`~/opt/parakeet`; override with `NIMBUS_PARAKEET_BIN` / `NIMBUS_PARAKEET_MODEL`), which is faster and more
+accurate. Choose it in Settings → Dictation; whisper stays on as its backup.
+Optional: `bin/install-live-words.sh` adds live words in English (about 800 MB to download, into `~/opt/live-words`; override with
+`NIMBUS_LIVE_DIR` / `NIMBUS_LIVE_MODEL`): a streaming model (`bin/listen-worker.mjs`) for the text shown while you talk. It
+loads when a dictation starts and stops after 10 idle minutes. Your own words, filler removal and AI clean-up are in
+Settings → Dictation too (`wordfix.js`).
 
 Bot computers: attachments are copied to the bot's computer with each task; the computer dialog has a Files tab
 to download what the bot saved (~/Downloads, ~/work); idle computers sleep after 2 h (`NIMBUS_COMPUTER_SLEEP_MIN`, 0 = never)

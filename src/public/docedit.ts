@@ -1,3 +1,4 @@
+import { viewHeight } from './usagebar.js';
 import { closestHtml } from './dom.js';
 // Live documents: the in-page editor (moved out of app.js). App helpers come from app.js; listeners are
 // registered by initDocEditor(), which app.js calls where this code used to be so handler order is unchanged.
@@ -455,7 +456,7 @@ function docPopover(anchor, items, onPick) {
   m.innerHTML = items.map(([k, l]) => `<button data-dm="${k}"><span>${l}</span></button>`).join('');
   document.body.append(m);
   const r = anchor.getBoundingClientRect();
-  m.style.top = Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8) + 'px';
+  m.style.top = Math.min(r.bottom + 4, viewHeight() - m.offsetHeight - 8) + 'px';
   m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + 'px';
   m.addEventListener('mousedown', (e) => e.preventDefault()); // keep the cursor where it was
   m.addEventListener('click', (e) => { const k = closestHtml(e.target, '[data-dm]')?.dataset.dm; if (!k) return; m.remove(); onPick(k); });

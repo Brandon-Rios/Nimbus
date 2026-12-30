@@ -12,8 +12,10 @@ let res;
 if (args[0] === '--result') {
   res = await fetch(`${NIMBUS_URL}/api/hook/ask/${Number(args[1])}`, { headers });
 } else {
-  const wait = args[0] !== '--no-wait';
-  const [to, ...rest] = wait ? args : args.slice(1);
+  // Bots sometimes add the flag elsewhere or as --no-wait=true|false; never send it as part of the message.
+  const flags = args.filter((a) => /^--no-wait(=|$)/.test(a));
+  const wait = !flags.some((a) => a === '--no-wait' || a === '--no-wait=true');
+  const [to, ...rest] = args.filter((a) => !flags.includes(a));
   if (!to || !rest.length) { console.error('Usage: ask-bot.mjs [--no-wait] "<bot name or #id>" "<message>"'); process.exit(2); }
   res = await fetch(`${NIMBUS_URL}/api/hook/ask`, { method: 'POST', headers, body: JSON.stringify({ fromRun: Number(NIMBUS_RUN_ID), to, text: rest.join(' '), wait }) });
 }

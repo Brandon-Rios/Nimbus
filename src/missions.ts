@@ -22,6 +22,7 @@ import * as Code from './code.js';
 import { lookup, withdraw } from './checks.js';
 import { bwrapWorks } from './sandbox.js';
 import { isValidCron } from './scheduler.js';
+import { featureOn, offError, onFeature } from './features.js';
 import { botDir } from './db.js';
 import './board.js'; // room_tasks table for syncBoard
 import { broadcast } from './events.js';
@@ -442,6 +443,8 @@ export function advance(m, { runBot, stopRun }) {
     });
     m.reviewed = true;
   }
+  // Switched off in Settings → Features: running tasks finish above, the next ones wait here.
+  if (held(m)) return;
   if (Date.now() - m.start >= m.minutes * 60000 || (m.cap && m.spent >= m.cap)) {
     m.state = 'limit';
     m.steps.filter(active).forEach((s) => stopRun(s.run));
@@ -496,6 +499,18 @@ export function advance(m, { runBot, stopRun }) {
   }
 }
 
+const held = (m) => !featureOn('missions') || (m.project && !featureOn('code'));
+// Time a mission spent waiting for a switched-off feature doesn't count towards its limit.
+onFeature((id, on, since) => {
+  if (!on || !['missions', 'code'].includes(id)) return;
+  for (const row of q("SELECT * FROM missions WHERE state IN ('running','paused','blocked')").all()) {
+    const m = load(row);
+    if (!m.start || (id === 'code' && !m.project)) continue;
+    m.start = Math.min(Date.now(), m.start + Math.max(0, Date.now() - since * 1000));
+    save(m);
+  }
+});
+
 export function registerMissions(route, services) {
   const { body, json, stopRun, steerRun = () => false } = services;
   const tick = () => {
@@ -542,7 +557,10 @@ export function registerMissions(route, services) {
   route('POST', '/api/missions', async (req, res) => {
     try {
       const b = await body(req);
-      if (!b.id) return json(res, 200, createMission(b));
+      if (!b.id) {
+        if (b.project && !featureOn('code')) throw offError('code');
+        return json(res, 200, createMission(b));
+      }
       const row = q('SELECT * FROM missions WHERE id=?').get(Number(b.id));
       check(row, 'Unknown mission');
       const m = load(row);

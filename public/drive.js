@@ -1,10 +1,13 @@
 // Generated from src/public/drive.ts by npm run build. Edit the TypeScript source.
+import { viewHeight } from './usagebar.js';
 import { closestHtml } from './dom.js';
+import { feat, offToast } from './features.js';
 // Files: every file in Nimbus in one place, like a cloud drive (server: drive.js).
 // My files (folders), Recent, Starred, From chats, Trash; list and grid; search; multi-select with click, Shift,
 // Ctrl and the keyboard; drag to move; drop files or whole folders from the computer to upload (streamed, with
 // progress, 3 at a time); right-click menu; details with versions; full-screen preview with ← → between files.
 import { highlight, langOf } from './hl.js';
+import { is3d, is3dSource, mountViewer, thumbSlot, CUBE } from './viewer3d.js';
 let X = {};
 export function initDrive(ctx) { X = ctx; }
 const $ = (s, r = document) => r.querySelector(s);
@@ -61,6 +64,7 @@ const I = {
     image: sv('<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 2.5-2.5L20 19"/>'),
     video: sv('<rect x="3" y="5.5" width="13" height="13" rx="2"/><path d="m16 10.5 5-3v9l-5-3z"/>'),
     audio: sv('<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>'),
+    model: CUBE,
     archive: sv('<path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M10 3v2h2v2h-2v2h2v2h-2v2.5"/><rect x="9" y="13.5" width="3" height="3" rx=".6"/>'),
     code: sv('<path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v5h5M10 12l-2 2.5 2 2.5M14 12l2 2.5-2 2.5"/>'),
     web: sv('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.6 5.6 3.6 9s-1.1 6.4-3.6 9c-2.5-2.6-3.6-5.6-3.6-9S9.5 5.6 12 3z"/>'),
@@ -79,6 +83,8 @@ function kindOf(f) {
         return 'video';
     if (/^audio\//.test(m) || /^(mp3|wav|ogg|m4a|flac|aac)$/.test(e))
         return 'audio';
+    if (is3d(f.name) || is3dSource(f.name))
+        return 'model';
     if (e === 'pdf')
         return 'pdf';
     if (/^(docx?|odt|rtf|pages)$/.test(e))
@@ -97,8 +103,8 @@ function kindOf(f) {
         return 'text';
     return 'other';
 }
-const KIND_NAME = { folder: 'Folder', image: 'Image', video: 'Video', audio: 'Audio', pdf: 'PDF', doc: 'Document', sheet: 'Spreadsheet', slides: 'Presentation', archive: 'Archive', web: 'Web page', code: 'Code', text: 'Text', other: 'File' };
-const previewOf = (k) => ({ image: 'image', video: 'video', audio: 'audio', pdf: 'pdf', doc: 'office', sheet: 'office', slides: 'office', web: 'html', code: 'text', text: 'text' }[k] || 'none');
+const KIND_NAME = { model: '3D model', folder: 'Folder', image: 'Image', video: 'Video', audio: 'Audio', pdf: 'PDF', doc: 'Document', sheet: 'Spreadsheet', slides: 'Presentation', archive: 'Archive', web: 'Web page', code: 'Code', text: 'Text', other: 'File' };
+const previewOf = (k) => ({ model: 'model', image: 'image', video: 'video', audio: 'audio', pdf: 'pdf', doc: 'office', sheet: 'office', slides: 'office', web: 'html', code: 'text', text: 'text' }[k] || 'none');
 const fileUrl = (f, dl) => `/api/files/${f.upload}/${encodeURIComponent(f.name)}${dl ? '?download=1' : ''}`;
 const key = (it) => (it.type === 'folder' ? 'd:' : 'f:') + it.id;
 const byKey = (k) => (k[0] === 'd' ? D.folders : D.files).find((x) => x.id === Number(k.slice(2)));
@@ -127,6 +133,10 @@ function when(sec) {
 const fullWhen = (sec) => (sec ? new Date(sec * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
 // ---------- open / close ----------
 export function openDrive(opts = {}) {
+    if (!feat('files'))
+        return offToast('files');
+    if (opts.view === 'documents' && !feat('docs'))
+        return offToast('docs');
     if (!D.open) {
         D.back = location.hash === '#files' ? '' : location.hash;
         if (location.hash !== '#files')
@@ -371,6 +381,8 @@ function thumbHtml(f, big) {
     const k = kindOf(f);
     if (f.type === 'folder')
         return `<span class="dv-ico k-folder">${I.folderFill}</span>`;
+    if (big && k === 'model' && f.upload)
+        return thumbSlot({ id: f.upload, name: f.name, size: f.size });
     if (big && k === 'image' && f.upload && f.size < 25e6)
         return `<img class="dv-th" loading="lazy" decoding="async" alt="" src="${fileUrl(f)}">`;
     if (big && (k === 'pdf' || k === 'doc' || k === 'sheet' || k === 'slides') && f.upload)
@@ -462,7 +474,7 @@ async function drawInfo() {
         return;
     }
     const it = items[0], k = kindOf(it);
-    const big = it.type === 'file' && (k === 'image' || ['pdf', 'doc', 'sheet', 'slides'].includes(k)) ? thumbHtml(it, true) : `<span class="dv-ico k-${k}">${it.type === 'folder' ? I.folderFill : I[k]}</span>`;
+    const big = it.type === 'file' && (k === 'image' || ['pdf', 'doc', 'sheet', 'slides', 'model'].includes(k)) ? thumbHtml(it, true) : `<span class="dv-ico k-${k}">${it.type === 'folder' ? I.folderFill : I[k]}</span>`;
     el.innerHTML = `${head}<div class="dv-info-big k-${k}">${big}</div><h3 title="${esc(it.name)}">${esc(it.name)}</h3>
     <dl><dt>Type</dt><dd>${KIND_NAME[k]}${it.type === 'file' && ext(it.name) ? ` (.${esc(ext(it.name))})` : ''}</dd>
     ${it.type === 'file' ? `<dt>Size</dt><dd>${size(it.size)}</dd>` : `<dt>Contains</dt><dd>${it.count} item${it.count === 1 ? '' : 's'}</dd>`}
@@ -722,7 +734,7 @@ function menu(x, y, items) {
     $('#drive').append(m);
     const r = m.getBoundingClientRect();
     m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
-    m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
+    m.style.top = Math.max(8, Math.min(y, viewHeight() - r.height - 8)) + 'px';
     m.querySelector('button')?.focus();
     m.addEventListener('keydown', (e) => {
         const bs = $$('button', m), i = bs.indexOf(document.activeElement);
@@ -750,7 +762,7 @@ function popMenu(anchor, rows) {
     $('#drive').append(m);
     const a = anchor.getBoundingClientRect(), r = m.getBoundingClientRect();
     m.style.left = Math.max(8, Math.min(a.left, innerWidth - r.width - 8)) + 'px';
-    m.style.top = (a.bottom + r.height + 8 > innerHeight ? a.top - r.height - 6 : a.bottom + 6) + 'px';
+    m.style.top = (a.bottom + r.height + 8 > viewHeight() ? a.top - r.height - 6 : a.bottom + 6) + 'px';
     m.querySelector('button')?.focus();
 }
 // ---------- preview ----------
@@ -795,9 +807,13 @@ async function drawLightbox() {
                     : pv === 'office' ? `<div class="dv-lb-wait">${I[k]}<span>Making a preview…</span></div>`
                         : pv === 'html' ? `<iframe title="${esc(f.name)}" sandbox="allow-scripts allow-forms allow-modals allow-popups" src="${fileUrl(f)}?sandbox"></iframe>`
                             : pv === 'text' ? '<pre class="dv-lb-text">Loading…</pre>'
-                                : `<div class="dv-lb-none"><span class="dv-ico k-${k}">${I[k]}</span><b>No preview for this kind of file</b><a class="btn primary" href="${fileUrl(f, true)}" download>${I.download} Download ${size(f.size)}</a></div>`}</div></div>`;
+                                : pv === 'model' && is3d(f.name) ? '<div class="viewer-3d"></div>'
+                                    : pv === 'model' ? `<div class="dv-lb-none"><span class="dv-ico k-model">${CUBE}</span><b>Convert this file to GLB to view it here</b><button class="btn primary" data-studio-convert="${f.upload}">Convert with Blender on my PC</button></div>`
+                                        : `<div class="dv-lb-none"><span class="dv-ico k-${k}">${I[k]}</span><b>No preview for this kind of file</b><a class="btn primary" href="${fileUrl(f, true)}" download>${I.download} Download ${size(f.size)}</a></div>`}</div></div>`;
     l.querySelector('[data-lb="close"]').focus();
     const stage = $('.dv-lb-stage', l), cur = f.id;
+    if (pv === 'model' && is3d(f.name))
+        await mountViewer($('.viewer-3d', l), { id: f.upload, name: f.name, size: f.size });
     if (pv === 'office') {
         const r = await fetch(`/api/preview/${f.upload}`).catch(() => null);
         if (LB.list[LB.i]?.id !== cur || !$('.dv-lb'))

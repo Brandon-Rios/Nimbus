@@ -39,8 +39,9 @@ export function recoverQueue(q: Query, record: Recorder): {runId:number; entry:Q
 }
 
 // Ignore damaged records so one bad trace cannot prevent startup.
-export function recoverTraces(q: Query) {
-  const traces = q(`SELECT id, body FROM messages WHERE kind='trace'
+// after(runId): what happens to that task next, shown on its card (see resume.ts).
+export function recoverTraces(q: Query, after: (runId: number) => Record<string, unknown> = () => ({})) {
+  const traces = q(`SELECT id, run_id, body FROM messages WHERE kind='trace'
     AND (body LIKE '%"running"%' OR body LIKE '%"stopping"%')`).all();
   for (const m of traces) {
     if (typeof m.body !== "string") continue;
@@ -49,10 +50,11 @@ export function recoverTraces(q: Query) {
     if (!isObject(body) || (body.status !== 'running' && body.status !== 'stopping')) continue;
     body.status = 'interrupted';
     body.interruptedByRestart = true;
+    Object.assign(body, after(Number(m.run_id)));
     const steps = Array.isArray(body.steps) ? body.steps.filter(isObject) : [];
     body.steps = steps;
     for (const step of steps) {
-      if (step.state === 'running' || step.state === 'waiting') step.state = 'error';
+      if (step.state === 'running' || step.state === 'waiting') { step.cutOff = step.state; step.state = 'error'; }
     }
     q('UPDATE messages SET body=? WHERE id=?').run(JSON.stringify(body), m.id);
   }

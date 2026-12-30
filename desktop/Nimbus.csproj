@@ -20,6 +20,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="bridge-test/**;update-test/**" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3595.46" />
     <AssemblyMetadata Include="NimbusOrigin" Value="$(NIMBUS_DOWNLOAD_ORIGIN)" Condition="'$(NIMBUS_DOWNLOAD_ORIGIN)' != ''" />

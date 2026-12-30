@@ -17,12 +17,31 @@ static partial class Installer
             var path = SafePath(p);
             if (string.Equals(path, InstalledExe, StringComparison.OrdinalIgnoreCase)
                 || path.StartsWith(installRoot, StringComparison.OrdinalIgnoreCase) && !string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
-                try { p.Kill(true); p.WaitForExit(5000); } catch { }
+                End(p);
         }
         Directory.CreateDirectory(InstallDir);
         File.Copy(Environment.ProcessPath, InstalledExe, true);
         progress?.Report(32);
         ExtractSolo(InstallDir, progress);
+        File.WriteAllText(RuntimeStamp, Updater.Current);
+    }
+    // Which version the Node and server files next to the app are from.
+    static string RuntimeStamp => Path.Combine(InstallDir, "runtime-version.txt");
+    internal static void RefreshRuntime()
+    {
+        try
+        {
+            if (File.Exists(RuntimeStamp) && File.ReadAllText(RuntimeStamp) == Updater.Current) return;
+            ExtractSolo(InstallDir); File.WriteAllText(RuntimeStamp, Updater.Current);
+        }
+        catch { } // the older files keep working; tried again at the next start
+    }
+
+    // Ends a program and what it started. Setup opened by Nimbus itself (an update) is one of those, and .NET then refuses
+    // to end the whole tree; ending only that program is enough to replace its file.
+    static void End(Process p)
+    {
+        try { try { p.Kill(true); } catch (InvalidOperationException) when (!p.HasExited) { p.Kill(); } p.WaitForExit(5000); } catch { }
     }
 
     static string IconPath => Path.Combine(InstallDir, "Nimbus-Glacier.ico");
@@ -79,7 +98,7 @@ static partial class Installer
     {
         foreach (var p in Process.GetProcessesByName("Nimbus"))
             if (p.Id != Environment.ProcessId && Same(SafePath(p), InstalledExe))
-                try { p.Kill(true); p.WaitForExit(5000); } catch { }
+                End(p);
         if (removeRegistration)
             foreach (var f in new[] { StartMenuLink, DesktopLink, StartMenuLink.Replace("Nimbus.lnk", "Nimbus Setup.lnk") })
                 File.Delete(f);
@@ -99,7 +118,7 @@ static partial class Installer
         }
         foreach (var d in dirs.OrderByDescending(d => d.Length))
             if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d);
-        File.Delete(IconPath);
+        File.Delete(IconPath); File.Delete(RuntimeStamp); File.Delete(InstalledExe + ".new");
         File.Delete(Path.Combine(InstallDir, "Nimbus.old.exe"));
         if (IsInstalledCopy)
         {
@@ -142,6 +161,23 @@ static partial class Installer
     }
 
     static string SafePath(Process p) { try { return p.MainModule?.FileName ?? ""; } catch { return ""; } }
+
+    // Shortcuts you pinned or copied yourself still open the old place after a move.
+    static void Repoint(string from)
+    {
+        var pinned = Path.Combine(Folder(Environment.SpecialFolder.ApplicationData), @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+        foreach (var dir in new[] { pinned, Folder(Environment.SpecialFolder.DesktopDirectory) })
+            try
+            {
+                dynamic sh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                foreach (var link in Directory.GetFiles(dir, "*.lnk"))
+                {
+                    dynamic s = sh.CreateShortcut(link);
+                    if (Same((string)s.TargetPath, from)) Shortcut(link, InstalledExe, (string)s.Arguments);
+                }
+            }
+            catch { }
+    }
 
     static void Shortcut(string link, string target, string args)
     {

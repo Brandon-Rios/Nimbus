@@ -1,5 +1,6 @@
 // Generated from src/public/panels.ts by npm run build. Edit the TypeScript source.
 // Settings windows (moved out of app.js): marketplace, plugins, Claude account, activity log, server settings, bot computers, two-factor, appearance, language, approve/reject.
+import { desktop, hasDesktop } from './desktop.js';
 import { mountMonitor } from './localmon.js';
 import { $, SKEL, askConfirm, ICON, JUST, S, api, applyTheme, avatar, bot, buzz, clip, closeModal, connect, describeTool, download, esc, fmtSize, getPrefs, modal, openThread, refreshState, renderMain, stamp, timeAgo, toast } from './app.js';
 import { THEMES } from './themes.js';
@@ -299,9 +300,9 @@ async function botPluginsModal(b, fresh = false) {
         }
     });
 }
-// Language: the app's screens (this device), what dictation listens for and what bots reply in (whole server).
+// Language: the app's screens (this device) and what bots reply in (whole server). What dictation listens for: dictationModal.
 async function languageModal() {
-    const cur = await api('/api/language').catch(() => ({ speech: '', reply: '' }));
+    const cur = await api('/api/language').catch(() => ({ reply: '' }));
     const ui = uiLang();
     const opts = (sel, first) => first + LANGS.filter(([c]) => c).map(([c, n]) => `<option value="${c}" ${sel === c ? 'selected' : ''}>${esc(n)} (${LANG_NAMES[c]})</option>`).join('');
     const el = modal(`
@@ -310,13 +311,11 @@ async function languageModal() {
       <span class="hint">Menus, buttons and settings. Translated on your server, so the first look at each screen may show English for a moment.</span></label>
     <label class="field">Bots reply in<select id="lg-reply">${opts(Object.entries(LANG_NAMES).find(([, n]) => n === cur.reply)?.[0] || '', '<option value="">The language you write in</option>')}</select>
       <span class="hint">Applies to every bot.</span></label>
-    <label class="field">Dictation and voice chat listen for<select id="lg-speech"><option value="">English only (fastest)</option><option value="auto" ${cur.speech === 'auto' ? 'selected' : ''}>Any language (detects it)</option>${LANGS.filter(([c]) => c).map(([c, n]) => `<option value="${c}" ${cur.speech === c ? 'selected' : ''}>${esc(n)} (${LANG_NAMES[c]})</option>`).join('')}</select>
-      <span class="hint">${cur.multilingual ? 'Picking one language is more accurate than “Any language”.' : 'Other languages need the multilingual speech model on the server (ggml-small.bin).'} For a bot's spoken voice, pick a voice in that language in its settings.</span></label>
     <div class="modal-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="lg-save">Save</button></div>`);
     $('#lg-save', el).onclick = async () => {
         const code = $('#lg-reply', el).value;
         try {
-            await api('/api/language', { method: 'PUT', body: { speech: $('#lg-speech', el).value, reply: code ? LANG_NAMES[code] : '' } });
+            await api('/api/language', { method: 'PUT', body: { reply: code ? LANG_NAMES[code] : '' } });
         }
         catch (err) {
             return toast(err.message);
@@ -326,6 +325,53 @@ async function languageModal() {
             return setUiLang(next);
         closeModal();
         toast('Saved');
+    };
+}
+// Dictation: which speech engine turns talking into text, and the language it listens for (whole server; voice chat too).
+async function dictationModal() {
+    let cur;
+    try {
+        cur = await api('/api/language');
+    }
+    catch (err) {
+        return toast(err.message);
+    }
+    const state = (id) => !cur[id] ? 'Not installed' : cur.running[id] ? 'Running' : id === 'whisper' || (cur.engine === id && cur.parakeetSpeaks) ? 'Starting or stopped' : 'Installed';
+    const option = (id, name, text) => `<label class="engine"><input type="radio" name="dc-engine" value="${id}" ${(cur.engine || 'whisper') === id ? 'checked' : ''} ${cur[id] ? '' : 'disabled'}>
+      <span><b class="no-i18n">${name}</b><em class="${cur.running[id] ? 'on' : ''}">${state(id)}</em><small>${text}</small></span></label>`;
+    const toggle = (id, name, text, on, off = false) => `<label class="toggle-row"><span class="m-text"><b>${name}</b><span>${text}</span></span><input type="checkbox" class="switch" id="${id}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''}></label>`;
+    const checked = (id) => $('#' + id, el).checked;
+    const el = modal(`
+    <div class="modal-head"><h2>Dictation</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <p class="muted">For the mic button and voice chat, on every device. Both engines run on your server, so your voice stays there.</p>
+    <div class="stack-list" style="gap:16px">
+    <fieldset class="engines"><legend>Speech engine</legend>
+      ${option('parakeet', 'Parakeet', cur.parakeet ? 'Faster, and more accurate on clear speech. English and most European languages. Whisper steps in when it misses something.' : 'Faster, and more accurate on clear speech. To add it, run bin/install-parakeet.sh on the server (a 669 MB download).')}
+      ${option('whisper', 'Whisper', 'The standard engine. Slower, but knows many more languages.')}
+    </fieldset>
+    <label class="field">Language to listen for<select id="dc-speech"><option value="">English only (fastest)</option><option value="auto" ${cur.speech === 'auto' ? 'selected' : ''}>Any language (detects it)</option>${LANGS.filter(([c]) => c && c !== 'en').map(([c, n]) => `<option value="${c}" ${cur.speech === c ? 'selected' : ''}>${esc(n)} (${LANG_NAMES[c]})</option>`).join('')}</select>
+      <span class="hint">${cur.multilingual ? 'Picking one language is more accurate than “Any language”.' : 'Other languages need the multilingual speech model on the server (ggml-small.bin).'}${cur.engine === 'parakeet' && !cur.parakeetSpeaks ? ' Whisper is used for this choice, because Parakeet can’t be set to it.' : ''}</span></label>
+    ${toggle('dc-live', 'Live words', cur.live ? `Show words as you say them, with a streaming model. The speech engine above still writes the final text.${cur.speech ? ' English only, so it isn’t used with this language.' : ''}` : 'Shows words as you say them, in English, for less work. To add it, run bin/install-live-words.sh on the server (an 800 MB download).', cur.live && cur.liveOn, !cur.live)}
+    <label class="field">Your words<textarea id="dc-words" rows="5" spellcheck="false" placeholder="Proxmox&#10;Tailscale: tail scale, tale scale">${esc(cur.words)}</textarea>
+      <span class="hint">Names and terms that get misheard, one on each line. After a colon you can list what Nimbus writes instead.</span></label>
+    ${toggle('dc-fillers', 'Leave out “um” and “uh”', 'Drops the sounds between words.', cur.fillers)}
+    ${toggle('dc-tidy', 'Clean up with AI', S.data.localOnly ? 'Your local model fixes punctuation and self-corrections when you finish. Takes a few seconds.' : 'Claude Haiku fixes punctuation and self-corrections when you finish. Takes a few seconds and uses a little of your Claude plan. The text is sent to Claude, never the sound.', cur.tidy)}
+    </div>
+    <div class="modal-foot"><button class="btn primary" id="dc-save">Save</button></div>`);
+    $('#dc-save', el).onclick = async (e) => {
+        const save = e.currentTarget, picked = $('input[name="dc-engine"]:checked', el);
+        save.disabled = true;
+        try {
+            await api('/api/language', { method: 'PUT', body: { speech: $('#dc-speech', el).value, engine: picked?.value === 'parakeet' ? 'parakeet' : '',
+                    words: $('#dc-words', el).value, fillers: checked('dc-fillers'), tidy: checked('dc-tidy'), ...(cur.live ? { live: checked('dc-live') } : {}) } });
+        }
+        catch (err) {
+            save.disabled = false;
+            return toast(err.message);
+        }
+        toast('Saved');
+        setTimeout(() => { if (save.isConnected)
+            dictationModal(); }, 2500); // the engine has loaded by then: show its new state
     };
 }
 function appearanceModal() {
@@ -481,6 +527,33 @@ function localModelModal({ setup = false } = {}) {
       <span class="m-text"><b>Local models only</b><span class="lm-only-note">No bot or helper uses a cloud model. No Claude account needed.</span></span>
       <input type="checkbox" class="switch" id="lm-only" disabled></label>
     <div class="lm-only-more" hidden></div>
+    <section class="lm-control pc-settings" hidden>
+      <div class="pc-box">
+        <div class="pc-row"><strong class="pc-fill">PolyStrata on Windows</strong><button class="btn small" data-lm-refresh>Refresh</button></div>
+        <div class="pc-row lm-actions">
+          <select aria-label="Windows PC running PolyStrata" class="pc-fill" data-lm-pc></select>
+          <button class="btn primary" data-lm-start disabled>Start host</button>
+          <button class="btn" data-lm-stop disabled>Stop host</button>
+        </div>
+        <small data-lm-info role="status">Checking linked PCs…</small>
+        <details><summary>Set up host control</summary>
+          <ol><li>Install the latest Windows client on the model PC and link it in Settings → Your PC.</li>
+          <li>Open the Nimbus app on that PC and go to <b>Settings → Your PC</b>. Press <b>Choose…</b> next to PolyStrata launcher and select your shortcut, batch file or executable.</li>
+          <li>Keep Nimbus running with PC access on. Use the PC’s LAN IP or computer name as the saved host address.</li></ol>
+          <p>Close any manually started model once before using Start host. Stop host ends only the launcher and processes Nimbus started, leaving Windows on.</p>
+        </details>
+      </div>
+    </section>
+    <section class="lm-control lm-switch pc-settings" hidden>
+      <div class="pc-box">
+        <strong>Model on the host</strong>
+        <div class="pc-row lm-actions">
+          <select aria-label="Model to load on the host" class="pc-fill" data-lm-model></select>
+          <button class="btn primary" data-lm-switch disabled>Switch</button>
+        </div>
+        <small data-lm-switch-info role="status"></small>
+      </div>
+    </section>
     <div class="lm-monitor"></div>
     <details class="lm-connect"><summary>Connect a host</summary>
       <p class="muted small">Run AI models on your own computer (for example with PolyStrata) and Nimbus bots set to <b>Local model host</b> use it.
@@ -516,6 +589,162 @@ function localModelModal({ setup = false } = {}) {
     const input = $('#cl-local', el), keyIn = $('#lm-key', el), auto = $('#lm-auto', el), st = $('.lm-status', el), list = $('.lm-hosts', el);
     const box = $('.lm-connect', el), checks = $('.lm-check', el), saveBtn = $('[data-save]', el);
     let polling = null, last = null, tested = '';
+    const control = $('.lm-control', el), picker = $('[data-lm-pc]', el), note = $('[data-lm-info]', el);
+    const start = $('[data-lm-start]', el), stop = $('[data-lm-stop]', el);
+    let devices = [], sending = false;
+    function modelButtons() {
+        const pc = devices.find(p => String(p.id) === picker.value);
+        const ready = pc?.online && pc.modelControl === 'ready';
+        const running = pc?.online && pc.modelControl === 'running';
+        start.disabled = sending || !ready || last?.configuredUp || last?.keyRejected;
+        stop.disabled = sending || !running;
+        picker.disabled = sending || !devices.length;
+        if (sending)
+            return;
+        note.textContent = !pc ? 'Link the Windows model PC to enable controls.'
+            : !pc.online ? 'Open Nimbus on the model PC and resume PC access.'
+                : !pc.modelControl ? 'Update the Windows client on this PC to enable host controls.'
+                    : pc.modelControl === 'setup' ? 'Choose its launcher in the Nimbus app on this PC: Settings → Your PC.'
+                        : running ? (last?.configuredUp ? 'Running under Nimbus.' : 'Launcher running. The model may still be loading.')
+                            : last?.configuredUp || last?.keyRejected ? 'This host is already responding outside Nimbus. Stop it on the PC before switching to Nimbus control.'
+                                : 'Ready to start PolyStrata on the selected PC.';
+    }
+    async function refreshDevices() {
+        if (!el.isConnected || control.hidden || sending)
+            return;
+        try {
+            const { pcs } = await api('/api/pc');
+            if (sending)
+                return;
+            const selected = picker.value || localStorage.lmPc;
+            if (JSON.stringify(pcs.map(p => [p.id, p.name])) !== JSON.stringify(devices.map(p => [p.id, p.name])) || !picker.options.length) {
+                picker.replaceChildren(...(pcs.length ? pcs.map(p => new Option(p.name, p.id)) : [new Option('No linked PC', '')]));
+                if (pcs.some(p => String(p.id) === selected))
+                    picker.value = selected;
+            }
+            devices = pcs;
+            modelButtons();
+        }
+        catch (e) {
+            note.textContent = e.message;
+            start.disabled = stop.disabled = true;
+        }
+    }
+    picker.onchange = () => { localStorage.lmPc = picker.value; modelButtons(); };
+    $('[data-lm-refresh]', el).onclick = async () => {
+        try {
+            draw(await api('/api/local-models/check', { method: 'POST' }));
+        }
+        catch (err) {
+            note.textContent = err.message;
+        }
+    };
+    async function command(action) {
+        if (sending || !last?.configured)
+            return;
+        const pc = picker.value, url = last.configured;
+        if (action === 'stop' && !await askConfirm('Stop the PolyStrata launcher and its child processes? Active model requests will be interrupted. Windows stays on.', { ok: 'Stop host' }))
+            return;
+        sending = true;
+        modelButtons();
+        note.textContent = action === 'start' ? 'Starting PolyStrata…' : 'Stopping PolyStrata…';
+        try {
+            await api('/api/local-models/control', { method: 'POST', body: { pc, action, url } });
+            toast(action === 'start' ? 'Launcher started. The model may take a few minutes to load.' : 'Stop request delivered.');
+            await load();
+        }
+        catch (e) {
+            toast(e.message);
+        }
+        finally {
+            sending = false;
+            refreshDevices();
+        }
+    }
+    start.onclick = () => command('start');
+    stop.onclick = () => command('stop');
+    // The host's installed models (PolyStrata): pick one and it is loaded in place of the one in memory.
+    const swBox = $('.lm-switch', el), swPick = $('[data-lm-model]', el), swGo = $('[data-lm-switch]', el), swNote = $('[data-lm-switch-info]', el);
+    let host = null, wasSwitching = '', swTimer = null, asking = false;
+    function switchButtons() {
+        const busy = asking || !!host?.switching, cur = host?.models.find((m) => m.current);
+        swPick.disabled = busy;
+        swGo.disabled = busy || !swPick.value || swPick.value === cur?.id;
+    }
+    async function loadModels() {
+        clearTimeout(swTimer);
+        let h;
+        try {
+            h = await api('/api/local-models/switch');
+        }
+        catch {
+            h = null;
+        } // an older server has no switcher
+        if (!el.isConnected)
+            return;
+        if (h?.switching && !h.ok && host)
+            h = { ...host, switching: h.switching, error: '' }; // the host may not answer while it loads
+        const sig = (x) => JSON.stringify(x?.models.map((m) => [m.id, m.current, m.problem]));
+        const cur = h?.models.find((m) => m.current), changed = sig(h) !== sig(host);
+        host = h;
+        swBox.hidden = !h?.ok;
+        if (!h?.ok)
+            return;
+        if (changed) {
+            const picked = swPick.value;
+            swPick.replaceChildren(...h.models.map((m) => {
+                const o = new Option(`${m.name}${m.context ? ` · ${Math.round(m.context / 1024)}K context` : ''}${m.current ? ' (in use)' : m.problem ? ' (can’t run)' : ''}`, m.id);
+                o.disabled = !!m.problem;
+                if (m.problem)
+                    o.title = m.problem;
+                return o;
+            }));
+            swPick.value = !wasSwitching && h.models.some((m) => m.id === picked && !m.problem) ? picked : cur?.id || '';
+        }
+        if (h.switching)
+            swPick.value = h.switching;
+        if (wasSwitching && !h.switching) {
+            swPick.value = cur?.id || '';
+            toast(h.error || `${cur?.name || 'The model'} is loaded`);
+        }
+        wasSwitching = h.switching;
+        swNote.textContent = h.switching ? 'Switching… The host finishes running replies first, then loads the model. This can take a few minutes.'
+            : h.error ? `The last switch failed: ${h.error}`
+                : h.models.length < 2 ? 'Only one model is installed. Install more in PolyStrata to switch between them.'
+                    : 'The host keeps one model in memory, so every bot on it uses the same one.';
+        switchButtons();
+        if (h.switching)
+            swTimer = setTimeout(loadModels, 2000);
+    }
+    swPick.onchange = switchButtons;
+    swGo.onclick = async () => {
+        const to = host?.models.find((m) => m.id === swPick.value), url = host?.url;
+        if (!to || asking)
+            return;
+        asking = true;
+        switchButtons();
+        try {
+            const small = to.context && to.context < 32768 ? ' Its context is under 32K, which is too small for bots to work well.' : '';
+            if (!await askConfirm(`Load ${to.name} on the host? Running replies finish first.${host.bots.length ? ` These bots move to it: ${host.bots.join(', ')}.` : ''}${small}`, { ok: 'Switch', danger: false }))
+                return;
+            await api('/api/local-models/switch', { method: 'POST', body: { url, model: to.id } });
+            wasSwitching = to.id;
+        }
+        catch (e) {
+            toast(e.message);
+        }
+        finally {
+            asking = false;
+            switchButtons();
+            loadModels();
+        }
+    };
+    const controlTimer = setInterval(() => {
+        if (!el.isConnected)
+            return clearInterval(controlTimer);
+        if (!control.hidden && !sending)
+            load();
+    }, 8000);
     const fmtHost = (h) => `<b>${esc(h.kind || 'Model host')}</b> <code>${esc(h.url.replace(/^https?:\/\//, ''))}</code>
     <span class="muted">${h.model ? esc(h.model) : h.models?.[0] ? esc(h.models[0]) : ''}${h.context ? ` · ${Math.round(h.context / 1024)}K context` : ''}</span>
     ${h.tooOld || h.noAnthropic ? '<span class="lm-badge key">needs an update</span>' : h.needsKey ? '<span class="lm-badge key">needs a key</span>' : h.up ? '<span class="lm-badge ok">ready</span>' : ''}`;
@@ -566,6 +795,11 @@ function localModelModal({ setup = false } = {}) {
     function draw(s) {
         last = s;
         drawOnly(s);
+        control.hidden = !s.configured;
+        if (!control.hidden)
+            refreshDevices();
+        if (!host?.switching)
+            loadModels();
         st.innerHTML = s.active ? `✅ Connected: ${s.configuredHost ? esc(s.configuredHost.kind) + ' at ' : ''}<code>${esc(s.active)}</code>${s.active !== s.configured ? ' (found on the network)' : ''}`
             : s.configured && s.keyRejected ? `🔑 <code>${esc(s.configured)}</code> is on but ${s.hasKey ? 'turned down the API key' : 'wants an API key'}. Paste it below and test.`
                 : s.configured && s.configuredUp === false ? `⚠ <code>${esc(s.configured)}</code> isn’t answering. ${s.only.on ? 'Bots can’t run' : 'Local bots use Claude'} until it’s back.`
@@ -676,6 +910,124 @@ function localModelModal({ setup = false } = {}) {
     load().then(() => api('/api/local-models').then((s) => { if (!s.scannedAt && !s.scanning)
         doScan(); }));
 }
+// Live usage: a second, usage-only Claude sign-in (usagelogin.js on the server), so the usage strip updates without a bot reply.
+function usageLoginBox(box, changed) {
+    let last = '', wasIn = null;
+    const call = (method = 'GET', suffix = '', body) => api('/api/usage-login' + suffix, { method, ...(body ? { body } : {}) });
+    function draw(s) {
+        const sig = JSON.stringify(s);
+        if (sig === last)
+            return;
+        last = sig; // a poll never wipes a code being pasted
+        if (wasIn === false && s.signedIn) {
+            toast('Signed in for live usage');
+            window.dispatchEvent(new Event('nimbus-usage'));
+            changed();
+        }
+        wasIn = s.signedIn;
+        const busy = s.status === 'code' || s.status === 'checking' || s.status === 'starting';
+        box.innerHTML = '<h3>Live usage</h3>' + (s.status === 'code' ? `<ol class="steps-list">
+        <li><a class="btn primary" href="${esc(s.url)}" target="_blank" rel="noopener">Open Claude sign-in ↗</a><br><span class="muted small">Use the same Claude account as your bots.</span></li>
+        <li>Claude then shows a code. Paste it here:<div class="ul-code"><input id="ul-code" type="password" autocomplete="off" placeholder="Paste the code" aria-label="Sign-in code"><button class="btn primary" data-ul="send">Finish</button></div></li></ol>`
+            : s.status === 'checking' ? '<p class="muted">Checking the code with Claude…</p>'
+                : s.status === 'starting' ? '<p class="muted">Starting the sign-in…</p>'
+                    : s.signedIn ? '<p>✅ On. The usage strip checks your plan about once a minute.</p>'
+                        : `${s.status === 'failed' ? `<p class="warn">Sign-in didn’t finish: ${esc(s.message)}</p>` : ''}<p>The usage strip updates only when a bot replies. Sign in to keep it current all the time.</p>`)
+            + `<p class="muted small">This sign-in is kept apart from your bots and only reads your usage.</p>
+      <div class="row">${busy ? '<button class="btn" data-ul="cancel">Cancel sign-in</button>' : s.signedIn ? '<button class="btn" data-ul="out">Turn off live usage</button>' : '<button class="btn primary" data-ul="start">Sign in for live usage</button>'}</div>`;
+    }
+    const act = async (name) => {
+        try {
+            if (name === 'start')
+                draw(await call('POST'));
+            if (name === 'cancel')
+                draw(await call('POST', '/cancel'));
+            if (name === 'send')
+                draw(await call('POST', '/code', { code: box.querySelector('#ul-code')?.value || '' }));
+            if (name === 'out') {
+                draw(await call('DELETE'));
+                window.dispatchEvent(new Event('nimbus-usage'));
+                changed();
+            }
+        }
+        catch (e) {
+            toast(e.message);
+        }
+    };
+    box.addEventListener('click', (e) => { const b = e.target.closest('[data-ul]'); if (b)
+        act(b.dataset.ul); });
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'ul-code') {
+        e.preventDefault();
+        act('send');
+    } });
+    const load = () => call().then(draw).catch((e) => { if (!last)
+        box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; });
+    load();
+    const timer = setInterval(() => { if (!box.isConnected)
+        return clearInterval(timer); load(); }, 2000);
+}
+// Settings → Usage: the plan's limits, when each resets, and the live usage sign-in.
+export function usageModal() {
+    const el = modal(`<div class="modal-head"><h2>Usage</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <div id="us-limits"><p class="muted">Loading…</p></div>
+    <div id="us-openai"><h3>ChatGPT plan</h3><p class="muted">Checking…</p></div>
+    <div id="us-gemini"><h3>Google plan (Gemini)</h3><p class="muted">Checking…</p></div>
+    <div class="us-acts"><button class="btn" data-us-refresh>Refresh</button><button class="btn" data-act="pro-usage">Usage by bot</button><a class="btn" href="https://claude.ai/settings/usage" target="_blank" rel="noopener">Open on claude.ai ↗</a></div>
+    ${S.data.localOnly ? '' : '<section id="usage-login" aria-live="polite"><p class="muted">Loading…</p></section>'}`);
+    const box = el.querySelector('#us-limits');
+    const NAMES = { '5-hour limit': 'Current session', 'Weekly limit': 'This week' };
+    const row = (w) => {
+        const used = Math.min(100, Math.max(0, w.used)), len = w.mins ? w.mins * 60e3 : w.label === '5-hour limit' ? 5 * 3600e3 : 7 * 86400e3;
+        const at = w.resets ? new Date(w.resets) : null, gone = at ? 100 * (1 - (at.getTime() - Date.now()) / len) : -1; // how far into the window we are
+        const when = at && (at.toDateString() === new Date().toDateString() ? 'at ' + at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : at.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }));
+        return `<div class="us-row"><div><b>${esc(NAMES[w.label] || w.label)}</b><small>${at ? `Resets ${esc(when)} · in ${esc(untilText(at))}` : 'Starts with your next message'}</small></div>
+      <div class="us-track ${used >= 90 ? 'hot' : used >= 70 ? 'warm' : ''}"${gone >= 0 && gone <= 100 ? ' title="The line marks now"' : ''}><i style="width:${used}%"></i>${gone >= 0 && gone <= 100 ? `<u style="left:${gone.toFixed(1)}%"></u>` : ''}</div>
+      <span>${Math.round(used)}% used<small>${100 - Math.round(used)}% left</small></span></div>`;
+    };
+    const planOf = (p) => p.plan ? ` · ${esc(p.plan[0].toUpperCase() + p.plan.slice(1))}` : '';
+    const updated = (p) => p.asOf ? `Updated ${esc(new Date(p.asOf * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}.` : '';
+    // ChatGPT and Google, each read by its own tool on the server (aiusage.js).
+    const loadOthers = async () => {
+        let r;
+        try {
+            r = await api('/api/ai-usage');
+        }
+        catch (e) {
+            r = { openai: { ok: false, error: e.message }, gemini: { ok: false, error: e.message } };
+        }
+        for (const [id, name, tab] of [['openai', 'ChatGPT plan', 'ChatGPT plan'], ['gemini', 'Google plan (Gemini)', 'Google plan (Gemini)']]) {
+            const p = r[id], b = el.querySelector('#us-' + id);
+            if (!b)
+                continue;
+            b.hidden = !p;
+            if (!p)
+                continue; // local models only
+            b.innerHTML = `<h3>${name}${planOf(p)}</h3>` + (p.ok ? p.windows.map(row).join('') + `<p class="muted small">${updated(p)}</p>`
+                : `<p class="muted">${esc(p.error || 'Usage unavailable')}. You can sign in under Settings → ${tab}.</p>`);
+        }
+    };
+    const load = async () => {
+        loadOthers();
+        try {
+            const p = await api('/api/plan-usage');
+            const plan = planOf(p);
+            box.innerHTML = p.ok ? `<h3>Claude plan${plan}</h3>${p.windows.map(row).join('')}${p.breakdown?.length ? `<p class="small">This week by app: ${p.breakdown.map((x) => `${esc(x.name)} ${Math.round(x.used)}%`).join(' · ')}</p>` : ''}${typeof p.credits === 'boolean' ? `<p class="small">Usage credits: ${p.credits ? 'on' : 'off'}</p>` : ''}<p class="muted small">${updated(p)}${p.note ? ` The last live check failed: ${esc(p.note)}.` : ''}</p>`
+                : `<p class="muted">${esc(p.error || 'Plan usage unavailable')}</p>`;
+        }
+        catch (e) {
+            box.innerHTML = `<p class="warn">${esc(e.message)}</p>`;
+        }
+    };
+    load();
+    const timer = setInterval(() => { if (!box.isConnected)
+        return clearInterval(timer); load(); }, 60_000);
+    if (!S.data.localOnly)
+        usageLoginBox(el.querySelector('#usage-login'), load);
+    el.addEventListener('click', (e) => { if (e.target.closest('[data-close]'))
+        return closeModal(); if (e.target.closest('[data-us-refresh]'))
+        load(); });
+}
+const untilText = (at) => { const m = Math.max(0, Math.round((at.getTime() - Date.now()) / 60000)); return m < 60 ? `${m}m` : m < 2880 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)} days`; };
 function claudeModal() {
     const c = S.data.claude || { mode: 'none' };
     const status = S.data.localOnly ? 'Local models only is on, so no Claude account is needed or used. You can change that in Settings → Local model host.' : c.mode === 'token' ? `✅ Connected with a Claude token${c.at ? ` since ${new Date(c.at * 1000).toLocaleDateString()}` : ''}. All bots use this account.`
@@ -785,9 +1137,53 @@ async function serverModal(part = 'computers') {
     <div class="update-box"><button class="btn small" data-test>Test computer VM</button></div>
     <div class="update-box"><button class="btn small" data-update>Update computers</button><span class="muted" id="upd-status">Rebuilds them with the latest Claude Code and Chromium. Files, browsers and sign-ins are kept; computers restart.</span></div>
 `;
+    const PANE_PC = `
+    <div class="pc-settings">
+      <div id="pc-reqs" aria-live="polite"></div>
+      <section class="pc-start">
+        <div class="pc-row">
+          <img src="/icon-192.png" width="54" height="54" alt="">
+          <div class="pc-fill"><strong>Nimbus for Windows</strong><small id="pc-version">Windows 10 or 11 · 64-bit</small></div>
+          <a class="btn primary" href="/NimbusSetup.exe" download>${ICON.download} Download for Windows</a>
+        </div>
+        ${window.NimbusApp ? '' : '<div class="pc-mobile">Using a phone? <a href="/nimbus.apk" download>Download for Android</a></div>'}
+        <details id="pc-guide">
+          <summary>How to link a PC</summary>
+          <ol>
+            <li>Install Nimbus on the Windows PC you want to link.</li>
+            <li>Choose <b>Client</b> and sign in to <strong>${esc(location.origin)}</strong>.</li>
+            <li>In that app, open <b>Settings → Your PC</b> and press <b>Link this PC</b>. If a number appears, match it here before approving.</li>
+          </ol>
+          <details class="pc-other"><summary>Other ways to connect</summary>
+            <p>Without the app, run the <a href="/pc/nimbus-pc.ps1" download>PowerShell helper</a> and approve its request here.</p>
+            <button class="btn small" data-pc-code>Generate a pairing code</button>
+            <div id="pc-code" role="status">Only needed if your client asks for a code.</div>
+          </details>
+        </details>
+      </section>
+      <section id="pc-this" hidden></section>
+      <section>
+        <div class="pc-row pc-heading"><strong class="pc-fill">Linked computers</strong>
+          ${window.NimbusDesktop && !window.NimbusDesktop.linked ? '<button class="btn small primary" data-pc-here>Link this PC</button>' : ''}
+          <button class="btn small" data-pc-add>+ Link a PC</button>
+        </div>
+        <div id="pc-list">Checking connections…</div>
+      </section>
+      <section>
+        <div class="pc-row pc-heading"><strong class="pc-fill">Bot access</strong><span id="pc-count"></span></div>
+        <div class="pc-box">
+          <div class="pc-explain">Only the bots below can request access to your linked PCs. You control folder access, commands and screen sessions on the PC.</div>
+          <input type="hidden" id="s-pc_bots" value="${esc(v.pc_bots || '')}">
+          <div id="pcb-list"></div>
+          <select id="pcb-add" aria-label="Allow another bot to request PC access"></select>
+        </div>
+      </section>
+    </div>
+`;
     const PANE_CHATS = `
     <label class="field">Threads at once per bot<select id="s-thread_limit">${['1', '2', '3'].map((n) => `<option value="${n}" ${String(v.thread_limit || '2') === n ? 'selected' : ''}>${n}${n === '1' ? ' (threads take turns)' : n === '2' ? ' (default)' : ''}</option>`).join('')}</select><span class="hint">Only your own messages use the extra slots. Routines and requests from other bots always take turns.</span></label>
     <label class="field">Usage guard (% of the 5-hour limit left)<input id="s-usage_guard_pct" type="number" min="0" max="90" value="${esc(v.usage_guard_pct || '15')}"><span class="hint">Below this much left, a bot’s threads take turns again to save your plan.</span></label>
+    <label class="field">Tasks cut off by a restart<select id="s-resume_runs"><option value="on">Pick them up again (default)</option><option value="off" ${v.resume_runs === 'off' ? 'selected' : ''}>Wait for me to press Continue</option></select><span class="hint">The bot carries on in the same conversation, and checks the step that was running before doing it again.</span></label>
     <label class="field">Auto-compact at (% of context)<input id="s-auto_compact_pct" type="number" min="0" max="95" value="${esc(v.auto_compact_pct || '20')}"><span class="hint">When a chat’s context passes this, Nimbus compacts it between messages. 0 turns it off. You can also type <code>/compact</code> in any chat.</span></label>
 `;
     const PANE_MEMORY = `
@@ -799,7 +1195,7 @@ async function serverModal(part = 'computers') {
     <label class="field">Trusted bots<input id="s-trusted_bots" value="${esc(v.trusted_bots || '')}" placeholder="3"><span class="hint">Bot numbers allowed to read Nimbus’s private data and change its code (e.g. a manager bot). Other bots can’t touch data/, .env or Nimbus’s files; their own folder, uploads and data/shared stay open.</span></label>
     <label class="field">Bot sandbox<input id="s-sandbox" value="${esc(v.sandbox || '')}" placeholder="off"><span class="hint"><code>off</code>, <code>all</code>, bot numbers like <code>5,9</code>, or <code>all,-3</code> for every bot except #3. Sandboxed bots only see their own folder and Nimbus’s tools; the rest of the home folder (keys, ~/.ssh, other bots) is hidden. Needs bubblewrap: <code>apt install bubblewrap</code>, or without root unpack Debian’s package into <code>~/opt/bubblewrap</code>. A bot set to the sandbox never runs without it. Bots on bot computers aren’t affected. Each bot’s settings also has a <b>Run in the sandbox</b> switch.</span><span class="hint" id="s-sandbox-status">Checking bwrap…</span></label>
 `;
-    const PANES = { computers: { title: 'Bot computers', html: PANE_COMPUTERS }, chats: { title: 'Chats and limits', html: PANE_CHATS }, memory: { title: 'Memory and compaction', html: PANE_MEMORY }, security: { title: 'Trusted bots and sandbox', html: PANE_SECURITY } };
+    const PANES = { computers: { title: 'Bot computers', html: PANE_COMPUTERS }, pc: { title: 'Your PC', html: PANE_PC }, chats: { title: 'Chats and limits', html: PANE_CHATS }, memory: { title: 'Memory and compaction', html: PANE_MEMORY }, security: { title: 'Trusted bots and sandbox', html: PANE_SECURITY } };
     const pane = PANES[part] || PANES.computers;
     pane.html = pane.html.replace(/<h3>[^<]*<\/h3>/, ''); // the pane title above already says this
     const el = modal(`<h3 class="pane-title">${pane.title} <span class="set-status" id="set-status" aria-live="polite"></span></h3>${pane.html}`);
@@ -838,10 +1234,125 @@ async function serverModal(part = 'computers') {
         status('…');
         typing = setTimeout(() => saveField(i), 700);
     });
+    // Avoid replacing focused controls when a refresh returns the same data.
+    function renderPC(id, markup) {
+        const target = $(id, el);
+        if (target && target._pcMarkup !== markup) {
+            target.innerHTML = markup;
+            target._pcMarkup = markup;
+        }
+    }
+    let firstList = true;
+    const pcList = () => api('/api/pc').then(({ pcs }) => {
+        if (firstList && !pcs.length)
+            $('#pc-guide', el).open = true;
+        firstList = false;
+        renderPC('#pc-list', pcs.length ? pcs.map(p => `
+      <div class="pc-box pc-device">
+        <div class="pc-row">
+          <span class="pc-monitor">${ICON.monitor}</span>
+          <div class="pc-fill"><b>${esc(p.name)}</b>
+            <small><span class="pc-state ${p.online ? 'online' : ''}">${p.online ? 'Online' : 'Offline'}</span>${!p.online && p.last_seen ? ' · Last seen ' + timeAgo(p.last_seen) + ' ago' : ''}</small>
+          </div>
+          <button class="btn small" data-pc-remove="${p.id}" aria-label="Unlink ${esc(p.name)}">Unlink</button>
+        </div>
+        ${p.online ? '' : '<small class="pc-reconnect">To reconnect, open Nimbus on this PC and check its network or VPN.</small>'}
+      </div>`).join('') : '<div class="pc-box pc-empty">No computers linked yet. Follow the steps above to connect your first PC.</div>');
+    }).catch(() => renderPC('#pc-list', '<div class="pc-box">Couldn’t check computers. Retrying…</div>'));
+    const pcReqs = () => api('/api/pc/requests').then(({ requests }) => {
+        renderPC('#pc-reqs', requests.map(r => `<div class="pc-box pc-row pc-request">
+      <div class="pc-fill"><b>${esc(r.name)} wants to link</b><small>Approve only if the PC shows <strong>${esc(r.check)}</strong>.</small></div>
+      <button class="btn small" data-pc-no="${r.id}">Deny</button>
+      <button class="btn small primary" data-pc-ok="${r.id}">Approve</button></div>`).join(''));
+    }).catch(() => renderPC('#pc-reqs', 'Couldn’t check link requests. Retrying…'));
+    const pcBots = () => {
+        const ids = $('#s-pc_bots', el).value.split(/[\s,]+/).filter(Boolean);
+        $('#pc-count', el).textContent = ids.length + ' allowed';
+        $('#pcb-list', el).innerHTML = ids.map(id => {
+            const bot = S.data.bots.find(b => String(b.id) === id);
+            const name = esc(bot?.name || '#' + id);
+            return `<div class="pc-row">${avatar(bot, 30)}<b class="pc-fill">${name}</b><button class="btn small" data-pcb-rm="${esc(id)}" aria-label="Revoke access for ${name}">Revoke</button></div>`;
+        }).join('') || '<small>No bots can request access yet.</small>';
+        const choices = S.data.bots.filter(b => !ids.includes(String(b.id)));
+        const select = $('#pcb-add', el);
+        select.disabled = !choices.length;
+        select.innerHTML = '<option value="">' + (choices.length ? 'Allow a bot…' : 'No other bots available') + '</option>' + choices.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
+    };
+    async function setPcBots(ids) {
+        const input = $('#s-pc_bots', el);
+        const value = ids.join(',');
+        if (input.disabled)
+            return;
+        input.disabled = true;
+        status('Saving…');
+        try {
+            await api('/api/settings', { method: 'PUT', body: { pc_bots: value } });
+            input.value = value;
+            status('✓ Saved');
+        }
+        catch (err) {
+            status('✗ ' + err.message);
+        }
+        finally {
+            input.disabled = false;
+            pcBots();
+        }
+    }
+    if (part === 'pc') {
+        pcBots();
+        pcList();
+        pcReqs();
+        if (hasDesktop())
+            thisPc($('#pc-this', el));
+        $('#pcb-add', el).addEventListener('change', e => {
+            if (e.target.value)
+                setPcBots([...$('#s-pc_bots', el).value.split(/[\s,]+/).filter(Boolean), e.target.value]);
+        });
+        const pcT = setInterval(() => { if (!el.isConnected)
+            return clearInterval(pcT); pcReqs(); pcList(); }, 4000);
+    }
     el.addEventListener('click', async (e) => {
         if (e.target.closest('[data-close]'))
             return closeModal();
         try {
+            if (e.target.closest('[data-pc-here]')) {
+                window.chrome?.webview?.postMessage({ linkPc: 1 });
+                addEventListener('nimbus-pc-linked', pcList, { once: true });
+                return;
+            }
+            if (e.target.closest('[data-pc-add]')) {
+                const guide = $('#pc-guide', el);
+                guide.open = true;
+                guide.querySelector('summary').focus();
+                guide.closest('section').scrollIntoView({ block: 'nearest' });
+                return;
+            }
+            if (e.target.closest('[data-pc-code]')) {
+                const { code } = await api('/api/pc/code', { method: 'POST', body: {} });
+                const output = $('#pc-code', el);
+                output.textContent = `Enter ${code} on the PC within 10 minutes.`;
+                clearTimeout(output.expiry);
+                output.expiry = setTimeout(() => { output.textContent = 'Code expired. Generate a new one to try again.'; }, 600000);
+                return;
+            }
+            const rmb = e.target.closest('[data-pcb-rm]');
+            if (rmb)
+                return setPcBots($('#s-pc_bots', el).value.split(/[\s,]+/).filter(x => x && x !== rmb.dataset.pcbRm));
+            const ok = e.target.closest('[data-pc-ok], [data-pc-no]');
+            if (ok) {
+                await api(`/api/pc/requests/${ok.dataset.pcOk || ok.dataset.pcNo}`, { method: 'POST', body: { approve: !!ok.dataset.pcOk } });
+                pcReqs();
+                pcList();
+                return;
+            }
+            const rm = e.target.closest('[data-pc-remove]');
+            if (rm) {
+                if (await askConfirm('Unlink this PC? Bots lose access until you link it again.', { ok: 'Unlink' })) {
+                    await api(`/api/pc/${rm.dataset.pcRemove}`, { method: 'DELETE' });
+                    pcList();
+                }
+                return;
+            }
             if (e.target.closest('[data-update]')) {
                 if (!await askConfirm('Update all bot computers now? Each one restarts, so any task running on a computer is interrupted. It takes a few minutes.', { ok: 'Update now', danger: false }))
                     return;
@@ -871,6 +1382,61 @@ async function serverModal(part = 'computers') {
             toast(err.message);
         }
     });
+}
+// This PC's own settings, when the page is open in the Nimbus app for Windows.
+function thisPc(box) {
+    let was = '', busy = false, timer;
+    // Older apps don't send `update`.
+    const updateNote = (s) => {
+        const u = s.update || {}, v = `Version ${esc(s.version)}. `, newer = s.latest && s.latest !== s.version;
+        if (u.phase === 'checking')
+            return v + 'Checking…';
+        if (u.phase === 'downloading')
+            return `${v}Downloading ${esc(s.latest)}: ${Number(u.percent) || 0}%<progress max="100" value="${Number(u.percent) || 0}" aria-label="Download"></progress>`;
+        if (s.restart)
+            return `${v}${esc(s.latest)} is ready. ${u.shared ? 'Windows asks for approval.' : 'It installs when you restart Nimbus, close the window or step away.'}`;
+        if (u.phase === 'error')
+            return `${v}Couldn’t update: ${esc(u.error)}`;
+        if (newer)
+            return `${v}${esc(s.latest)} is available.${u.shared ? ' Nimbus is installed for everyone on this PC, so it can’t update by itself. Updating offers to change that.' : ''}`;
+        return u.checked ? `${v}Up to date. Checked ${esc(new Date(u.checked * 1000).toLocaleTimeString([], { timeStyle: 'short' }))}.` : v.trim();
+    };
+    const updateButton = (s) => { const p = s.update?.phase; return `<button class="btn small" data-this="update" ${['checking', 'downloading'].includes(p) ? 'disabled' : ''}>${s.restart ? 'Restart to update' : p === 'available' ? 'Download update' : 'Check for updates'}</button>`; };
+    const row = (title, note, ctl) => `<div class="pc-row"><div class="pc-fill"><b>${title}</b><small>${note}</small></div>${ctl}</div>`;
+    const sw = (op, on, label) => `<input type="checkbox" data-this="${op}" aria-label="${label}" ${on ? 'checked' : ''}>`, btn = (op, label) => `<button class="btn small" data-this="${op}">${label}</button>`;
+    const run = async (op = 'state', more = {}) => {
+        clearTimeout(timer);
+        try {
+            const s = await desktop(op, more), html = `<div class="pc-row pc-heading"><strong class="pc-fill">This PC</strong><span>${esc(s.name)}</span></div><div class="pc-box">
+        ${s.linked ? row('Bots may use this PC', s.paused ? 'Paused. Bots can’t use this PC.' : esc(s.status), sw('pause', !s.paused, 'Bots may use this PC')) : ''}
+        ${row('Allowed folders', s.folders ? `${s.folders} saved. Bots use these without asking.` : 'None saved. Bots ask the first time.', s.folders ? btn('forget-folders', 'Forget all') : '')}
+        ${row('Blender, Unreal, WanGP and more', 'Find, install and connect your 3D tools.', '<button class="btn small" data-studio-tab="setup">3D Studio settings</button>')}
+        ${s.linked ? row('PolyStrata launcher', s.launcher === 'setup' ? 'Not chosen. Lets Nimbus start your local AI model.' : 'Chosen. Start it from the local model settings.', btn('launcher', s.launcher === 'setup' ? 'Choose…' : 'Change…')) : ''}
+        ${row('Start with Windows', 'Opens Nimbus in the background when you sign in.', sw('startup', s.startup, 'Start with Windows'))}
+        ${row('Update automatically', updateNote(s), sw('auto-update', s.autoUpdate, 'Update automatically') + updateButton(s))}
+        ${s.solo ? '' : row('Server address', esc(s.server), btn('server', 'Change…'))}
+        ${row('Client, server or this PC only', 'How Nimbus is set up on this PC.', btn('mode', 'Switch…'))}</div>`;
+            busy = ['checking', 'downloading'].includes(s.update?.phase);
+            if (html !== was) {
+                was = html;
+                box.innerHTML = html;
+            }
+            box.hidden = false;
+        }
+        catch (e) {
+            was = '';
+            toast(e.message);
+            if (op !== 'state')
+                return run();
+        }
+        if (box.isConnected)
+            timer = setTimeout(run, busy ? 700 : 5000);
+    };
+    box.addEventListener('change', (e) => { const t = e.target, op = t.dataset.this; if (op)
+        run(op, { on: op === 'pause' ? !t.checked : t.checked }); });
+    box.addEventListener('click', (e) => { const b = e.target.closest('button[data-this]'); if (b)
+        run(b.dataset.this); });
+    run();
 }
 // ---------- bot computers ----------
 async function computerModal(b) {
@@ -1084,4 +1650,4 @@ async function decide(id, decision, extra = {}) {
         toast(e.message);
     }
 }
-export { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal };
+export { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, decide, localModelModal, dictationModal, languageModal, marketModal, mfaModal, rejectModal, serverModal };

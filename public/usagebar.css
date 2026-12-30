@@ -1,0 +1,77 @@
+/* Usage strip (usagebar.ts): always at the bottom, above every window. Everything pinned to the
+   bottom of the screen stops at --ub instead, so nothing ends up underneath it. */
+:root { --ub: 0px; }
+html.has-ub { --ub: calc(26px + env(safe-area-inset-bottom)); }
+#usage-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1001; height: var(--ub); padding: 0 14px env(safe-area-inset-bottom);
+  display: flex; align-items: center; justify-content: flex-end; gap: 20px; overflow: hidden; white-space: nowrap;
+  font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); background: var(--side); border-top: 1px solid var(--line); }
+#usage-bar:hover { color: var(--text); }
+#usage-bar:focus-visible { outline-offset: -2px; }
+.ub-model { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ub-win { display: inline-flex; align-items: center; gap: 7px; flex: none; }
+.ub-win b { font-weight: 600; color: var(--text); }
+.ub-track { width: 64px; height: 5px; border-radius: 3px; background: var(--active); overflow: hidden; }
+.ub-track i { display: block; height: 100%; background: var(--accent); }
+.ub-win.warm .ub-track i { background: var(--warn); } .ub-win.warm b { color: var(--warn); }
+.ub-win.hot .ub-track i { background: var(--bad); } .ub-win.hot b { color: var(--bad); }
+@media (max-width: 1100px) { .ub-reset, .ub-other:not(.warm, .hot) { display: none; } }
+@media (max-width: 760px) { #usage-bar { gap: 12px; font-size: 11.5px; padding-left: 10px; padding-right: 10px; } .ub-track { width: 28px; } }
+@media (max-width: 600px) { .ub-model:not(.ub-named), .ub-m { display: none; } .ub-model { margin: 0; } #usage-bar { justify-content: space-evenly; } }
+/* Phones: a model's own weekly limit shows only once it runs low; three or more limits drop their bars, four the word "left" */
+@media (max-width: 600px) {
+  .ub-family:not(.warm, .hot) { display: none; }
+  #usage-bar:has(.ub-family:is(.warm, .hot)) .ub-track { display: none; }
+  #usage-bar:has(.ub-family:is(.warm, .hot) ~ .ub-family:is(.warm, .hot)) .ub-left { display: none; }
+}
+
+html.has-ub .app { height: calc(100dvh - var(--ub)); }
+html.has-ub :is(.aside, .docpane, .codepane, .code-resize, .scrim, .confirm-scrim, .editor-full, .voice-view, .gal-viewer, .imf, .dv-lb, .dv-drop) { bottom: var(--ub); }
+html.has-ub .modal { max-height: calc(100dvh - 32px - var(--ub)); }
+html.has-ub .modal.market { height: min(760px, calc(100dvh - 32px - var(--ub))); }
+html.has-ub .gal-stage img { max-height: calc(100dvh - 56px - var(--ub)); }
+html.has-ub .imf-frame img { max-height: calc(100dvh - 210px - var(--ub)); }
+html.has-ub :is(#toasts, .toast) { bottom: calc(24px + var(--ub)); }
+html.has-ub .dock { bottom: calc(16px + var(--ub)); }
+html.has-ub .dv-tray { bottom: calc(24px + var(--ub)); }
+@media (min-width: 761px) { html.has-ub[data-look="glass"] .side { height: calc(100dvh - 20px - var(--ub)); } }
+@media (max-width: 760px) {
+  html.has-ub .side { bottom: var(--ub); }
+  html.has-ub #tabbar { bottom: var(--ub); padding-bottom: 4px; }
+  html.has-ub body:has(#tabbar) .main, html.has-ub body:has(#tabbar) #side { padding-bottom: 58px; }
+  html.has-ub body:has(#composer) .main { padding-bottom: 0; }
+  html.has-ub .composer { padding-bottom: 10px; }
+  html.has-ub #toasts { bottom: calc(76px + var(--ub)); }
+  html.has-ub .app > #drive { bottom: calc(64px + var(--ub)); }
+  html.has-ub body .dv-tray { bottom: calc(66px + var(--ub)); }
+  html.has-ub .modal.diff-modal { height: calc(100dvh - var(--ub)); max-height: none; }
+  html.has-ub .gal-stage img { max-height: calc(100dvh - min(46vh, var(--gal-info, 46vh)) - 24px - var(--ub)); }
+}
+@media (max-width: 640px) { html.has-ub .imf-frame img { max-height: calc(100dvh - 300px - var(--ub)); } }
+@media (max-width: 600px) { html.has-ub .dock { bottom: calc(72px + var(--ub)); } }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  html.has-ub #modal-root .scrim > .set-modal { height: calc(100dvh - var(--ub)); max-height: calc(100dvh - var(--ub)); }
+}
+@media (max-width: 1400px) { #usage-bar:has(> :nth-child(n+4 of .ub-win:not(.ub-other))) .ub-reset { display: none; } } /* four limits need the room */
+
+/* Settings → Usage */
+.us-row { display: grid; grid-template-columns: minmax(150px, 1.2fr) minmax(90px, 1.4fr) 88px; align-items: center; gap: 16px; padding: 12px 0; }
+.us-row small { display: block; color: var(--muted); font-size: 12px; }
+.us-row > span { text-align: right; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.us-track { position: relative; height: 7px; border-radius: 4px; background: var(--active); }
+.us-track i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.us-track.warm i { background: var(--warn); } .us-track.hot i { background: var(--bad); }
+.us-track u { position: absolute; top: -4px; width: 2px; height: 15px; margin-left: -1px; background: var(--text); }
+#usage-login { display: grid; gap: 12px; } #usage-login :is(h3, p, ol) { margin: 0; }
+.ul-code { display: flex; gap: 8px; margin-top: 8px; }
+.ul-code input { flex: 1; min-width: 0; max-width: 360px; height: 38px; border: 1px solid var(--line-strong); border-radius: 10px; padding: 0 11px; color: var(--text); background: var(--bg); }
+@media (max-width: 600px) { .us-row { grid-template-columns: 1fr auto; gap: 8px 12px; } .us-row .us-track { grid-column: 1 / -1; grid-row: 2; } }
+.us-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+#us-limits p, #us-openai p, #us-gemini p { margin: 4px 0; }
+.ub-used i { font-style: normal; }
+/* Used and left side by side: reset times need a wide window, and a crowded phone strip keeps only what is left */
+@media (max-width: 1360px) { .ub-other .ub-used { display: none; } }
+@media (max-width: 1240px) { .ub-reset { display: none; } }
+@media (max-width: 600px) {
+  .ub-win { gap: 5px; } .ub-track { display: none; }
+  #usage-bar:has(.ub-family:is(.warm, .hot)) .ub-used { display: none; }
+}

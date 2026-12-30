@@ -8,8 +8,9 @@
 //   5. auto       Settings -> Auto-approve (rules or Haiku)                  -> allow
 //   6. stopped?   the run ended while we checked                            -> deny
 //   7. ask        an approval card in the chat                              -> ask
-// No imports from the rest of Nimbus: the server passes its parts in (createGate), so tests can pass fakes.
+// No imports from the rest of Nimbus (studioapps.js is only rules): the server passes its parts in (createGate), so tests can pass fakes.
 import path from 'node:path';
+import { studioAsk, studioScripts, studioTool } from './studioapps.js';
 // strict: a wildcard can't cover shell syntax that starts another command (; & | ` $( < > newlines), so an "Always allow"
 // rule like Bash(npm test *) doesn't also allow `npm test ; curl … | sh` or `npm test $(…)`.
 const ANY = '.*', SAFE_ANY = '[^;&|`$<>()\\n\\r]*';
@@ -25,6 +26,9 @@ export function ruleMatches(rule, tool, input, mode = 'ask') {
     if (!globToRe(m[1].trim()).test(tool))
         return false;
     const arg = toolArg(input);
+    // A script you always allow in Blender or Unreal is that exact script: a * in it is a times sign, not a wildcard.
+    if (mode === 'allow' && studioTool(tool))
+        return m[2] === JSON.stringify(input);
     if (mode === 'allow')
         return globToRe(m[2], tool === 'Bash').test(arg);
     const re = globToRe(m[2]);
@@ -51,6 +55,10 @@ export function commandPrefix(cmd) {
 }
 // The rule "Always allow" saves: the exact command, or a prefix pattern of its first words.
 export function rememberRule(tool, input, kind) {
+    if (kind === 'pattern' && studioScripts(tool, input))
+        return studioScripts(tool, input); // this bot's scripts in that app
+    if (studioAsk(tool, input))
+        return `${tool}(${JSON.stringify(input)})`; // only this exact script or action
     if (tool !== 'Bash')
         return tool;
     const cmd = String(input.command || '').trim();
@@ -176,7 +184,10 @@ export function guardNimbus(tool, input, { nimbusDir, ownDir, trusted, dataDir =
 }
 // Does this call need the user (before plan / auto-approve)? bot: { approval_rules, allow_rules }.
 export function isGated(bot, tool, input, allowedEmails = []) {
-    return bot.approval_rules.some((r) => ruleMatches(r, tool, input, 'ask')) && !bot.allow_rules.some((r) => ruleMatches(r, tool, input, 'allow'))
+    const scripts = studioScripts(tool, input);
+    if (scripts && bot.allow_rules.includes(scripts))
+        return false;
+    return (bot.approval_rules.some((r) => ruleMatches(r, tool, input, 'ask')) || !!studioAsk(tool, input)) && !bot.allow_rules.some((r) => ruleMatches(r, tool, input, 'allow'))
         && !(bot.allow_rules.includes('@self-email') && isSelfEmail(tool, input, allowedEmails));
 }
 // parts: { nimbusDir, ownDir(botId), trusted(botId, run), allowedEmails, journal(run, tool, input), planAllows(thread, tool, input),
@@ -203,8 +214,8 @@ export function createGate(parts) {
         // The check can take seconds; if the run was stopped meanwhile, don't leave a card nobody can answer.
         if (parts.runStatus(run.id) !== 'running')
             return { decision: 'deny', reason: 'The task was stopped.' };
-        const pattern = tool === 'Bash' ? commandPrefix(String(input?.command || '')).trim() + ' …' : null;
-        return { decision: 'ask', approvalId: parts.ask({ bot, run, tool, input, why: auto.why, pattern }) };
+        const pattern = tool === 'Bash' ? commandPrefix(String(input?.command || '')).trim() + ' …' : studioScripts(tool, input) ? `scripts in ${studioTool(tool).app.name}` : null;
+        return { decision: 'ask', approvalId: parts.ask({ bot, run, tool, input, why: auto.why || studioAsk(tool, input) || undefined, pattern }) };
     }
     return { decide };
 }

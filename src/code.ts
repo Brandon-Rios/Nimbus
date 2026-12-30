@@ -14,6 +14,8 @@ import { redact } from './redact.js';
 import { botDir } from './db.js';
 import { botEnv } from './sandbox.js';
 import { guidanceFor } from './codeteam.js';
+import { gitHost, parseRemote, repoOf } from './githost.js';
+import { loginFor, repoAt, savedKind } from './gitaccounts.js';
 import { initChecks, lookup, request, runningIn, settled, stopAllChecks } from './checks.js';
 
 initChecks(db);
@@ -72,6 +74,8 @@ function freeFolder(name) {
   while (fs.existsSync(path.join(CODE_ROOT, f))) f = `${base}-${n++}`;
   return f;
 }
+const GIT_URL = /^(https?:\/\/|ssh:\/\/|git@)[\w.@:/~%+-]+$/;
+const needsLogin = (e) => { throw /could not read Username|Authentication failed|terminal prompts disabled|HTTP Basic|Permission denied \(publickey/i.test(e.message) ? Object.assign(new Error('That repo needs a login, or the saved one has no access. Add it under Git accounts, then try again.'), { status: 401 }) : e; };
 // source: 'new' (empty repo), 'clone' (url), 'existing' (a folder already in ~/code).
 export async function setupRepo({ name, source, url, folder }) {
   if (source === 'existing') {
@@ -81,9 +85,9 @@ export async function setupRepo({ name, source, url, folder }) {
     return folder;
   }
   if (source === 'clone') {
-    if (!/^(https:\/\/|git@)[\w.@:/~-]+$/.test(String(url || ''))) throw Object.assign(new Error('Paste a git URL like https://github.com/owner/repo'), { status: 400 });
+    if (!GIT_URL.test(String(url || ''))) throw Object.assign(new Error('Paste a git URL like https://github.com/owner/repo'), { status: 400 });
     const f = freeFolder(String(url).replace(/\.git$/, '').split(/[/:]/).pop());
-    await git(CODE_ROOT, ['clone', url, f], { timeout: 600_000 });
+    await git(CODE_ROOT, ['clone', '--', url, f], { timeout: 600_000 }).catch(needsLogin);
     return f;
   }
   const f = freeFolder(name);
@@ -163,7 +167,7 @@ export function codeContext(key) {
     + 'The user watches your edits and the diff live in Nimbus. Make the changes, run the tests if there are any, then reply with a short summary of what changed. '
     + "Don't commit, push or merge unless the user asks: they review, commit and merge from Nimbus. Your own folder (memory, notes, tokens) is still available."
     + (testCommand(c.cwd, c.p) ? ` Tests: \`${testCommand(c.cwd, c.p)}\`.` : '')
-    + (pv ? ` The app is running for preview at http://127.0.0.1:${pv.port} (you can curl it or screenshot it).` : '') + ')\n'
+    + (pv ? ` The app is running for preview at http://127.0.0.1:${pv.port} (you can curl it or screenshot it).` : previewCommand(c.cwd, c.p) ? ' The user sees the app live with the Preview button in this chat, so don’t start a server for them or tell them to open files.' : '') + ')\n'
     + guidanceFor(key);
 }
 
@@ -188,15 +192,15 @@ export async function info(key) {
   if (c.t.branch && c.t.base) aheadOfBase = Number((await tryGit(cwd, ['rev-list', '--count', `${c.t.base}..HEAD`])).trim() || 0);
   return {
     project: { id: c.p.id, name: c.p.name, repo: c.p.repo, path: c.repo }, cwd, branch: branchLine.trim(), base: c.t.base, ownBranch: !!c.t.branch,
-    remote: redact(remote.trim()), webUrl: webUrl(remote.trim()), ahead, behind, aheadOfBase, changes, commits,
+    remote: redact(remote.trim()), webUrl: webUrl(remote.trim()), webHost: parseRemote(remote)?.host || '', ahead, behind, aheadOfBase, changes, commits,
     languages: languages(cwd), test: { cmd: testCommand(cwd, c.p), last: lastTests(key, cwd) },
     preview: previewState(key), agents: agents(c.p.id)
   };
 }
 function lineCount(f) { try { const s = fs.statSync(f); if (s.size > 2e6) return 0; const t = fs.readFileSync(f, 'utf8'); return t ? t.split('\n').length - (t.endsWith('\n') ? 1 : 0) : 0; } catch { return 0; } }
 function webUrl(remote) {
-  const m = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(remote);
-  return m ? `https://github.com/${m[1]}/${m[2]}` : null;
+  const r = parseRemote(remote); if (!r) return null;
+  const k = savedKind(r.host); return (r.host === 'dev.azure.com' ? repoOf(r, 'azure') : k && repoOf(r, k))?.web || `${r.origin}/${r.slug}`;
 }
 function agents(projectId) {
   return q(`SELECT r.bot_id, r.thread, r.started_at, r.status FROM runs r JOIN threads t ON r.thread = 't:' || t.id
@@ -406,7 +410,7 @@ export async function push(key) {
   let committed = null;
   if ((await git(c.cwd, ['status', '--porcelain'])).trim()) committed = (await commit(key, '')).message;
   try { await git(c.cwd, ['push', '-u', 'origin', branch], { timeout: 180_000 }); }
-  catch (e) { throw Object.assign(new Error(`Push failed: ${redact(e.message)}. If it needs a login, set up git credentials on the server.`), { status: 400 }); }
+  catch (e) { throw Object.assign(new Error(`Push failed: ${redact(e.message)}. If it needs a login, add one under Git accounts.`), { status: 400 }); }
   changedNow(key);
   return { ok: true, branch, committed };
 }
@@ -533,6 +537,8 @@ export function stopPreview(key) {
   v.closeProxy?.();
   broadcast('code_changed', { thread: key });
 }
+// Code switched off: its previews and terminals stop. A plain chat's terminal stays.
+export function stopCode() { for (const k of [...previews.keys()]) stopPreview(k); for (const [k, t] of terms) if (threadCode(k)) t.proc.kill(); }
 export function stopAll() { stopAllChecks(); for (const k of [...previews.keys()]) stopPreview(k); for (const t of terms.values()) t.proc.kill(); }
 
 // ---------- terminal ----------
@@ -566,29 +572,24 @@ export function changedSoon(key, file) {
   pendingChange.set(key, setTimeout(() => { pendingChange.delete(key); const f = pendingFiles.get(key); pendingFiles.delete(key); changedNow(key, f); }, 500));
 }
 
-// ---------- GitHub: link a repo, and its About box (description, stars, releases, contributors, languages) ----------
-export const ghSlug = (remote) => { const m = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(remote || ''); return m ? `${m[1]}/${m[2]}` : null; };
-// The token comes from git's own credential helper (the same one git push uses); it never leaves the server.
-export async function ghToken() {
-  return new Promise((res) => {
-    const p = execFile('git', ['credential', 'fill'], { timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (err, out) => res(err ? null : (/^password=(.+)$/m.exec(out) || [])[1] || null));
-    p.stdin.end('protocol=https\nhost=github.com\n\n');
-  });
-}
-export async function ghGet(pathname, token) {
+// ---------- the Git site: link a repo, and its About box (description, stars, releases, contributors, languages) ----------
+const ghSlug = (remote) => { const m = /(?:^|[/@.])github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(remote || ''); return m ? `${m[1]}/${m[2]}` : null; };
+const ghToken = async () => (await loginFor({ origin: 'https://github.com', host: 'github.com' }))?.token || null;
+async function ghGet(pathname, token) {
   const r = await fetch('https://api.github.com' + pathname, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Nimbus', ...(token ? { authorization: 'Bearer ' + token } : {}) }, signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw Object.assign(new Error(r.status === 404 ? 'Repo not found on GitHub (or no access)' : `GitHub said ${r.status}`), { status: r.status });
   return r.json();
 }
-export async function connectGithub(projectId, url) {
+export async function connectRepo(projectId, url) {
   const p = projectRow(projectId);
   if (!isCode(p)) throw Object.assign(new Error('Not a code project'), { status: 400 });
   url = String(url || '').trim().replace(/\/$/, '');
   if (/^[\w.-]+\/[\w.-]+$/.test(url)) url = 'https://github.com/' + url;
-  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+?(\.git)?$/.test(url)) throw Object.assign(new Error('Paste a GitHub link like https://github.com/owner/repo'), { status: 400 });
+  if (/^https?:\/\/[^/@]*:[^/@]*@/.test(url)) throw Object.assign(new Error('Leave the password out of the link. Save it under Git accounts instead.'), { status: 400 });
+  if (!GIT_URL.test(url) || !parseRemote(url)) throw Object.assign(new Error('Paste the repo’s link, like https://github.com/owner/repo'), { status: 400 });
   const dir = repoPath(p);
   if ((await tryGit(dir, ['remote'])).split('\n').includes('origin')) await git(dir, ['remote', 'set-url', 'origin', url]); else await git(dir, ['remote', 'add', 'origin', url]);
-  await git(dir, ['fetch', 'origin'], { timeout: 600_000 });
+  await git(dir, ['fetch', 'origin'], { timeout: 600_000 }).catch(needsLogin);
   const def = ((await tryGit(dir, ['ls-remote', '--symref', 'origin', 'HEAD'])).match(/refs\/heads\/(\S+)\s+HEAD/) || [])[1] || 'main';
   // A brand-new local repo (only Nimbus's Start commit, nothing changed) simply becomes the GitHub code.
   const count = Number((await tryGit(dir, ['rev-list', '--count', 'HEAD'])).trim() || 0);
@@ -606,27 +607,32 @@ export async function connectGithub(projectId, url) {
     for (const b of cur) if (!fresh.some((t) => t.branch === b)) await tryGit(dir, ['branch', '-D', b]);
     took = true;
   } else await tryGit(dir, ['branch', '--set-upstream-to', `origin/${def}`]);
-  ghCache.delete(ghSlug(url));
-  return { url, branch: def, replaced: took };
+  ghCache.delete(url);
+  return { url, branch: def, replaced: took, host: parseRemote(url).host };
 }
 const ghCache = new Capped(300);
-export async function githubAbout(key) {
+export async function repoAbout(key) {
   const c = threadCode(key); if (!c) throw Object.assign(new Error('Not a code thread'), { status: 404 });
-  const slug = ghSlug((await tryGit(c.repo, ['remote', 'get-url', 'origin'])).trim());
-  if (!slug) return { linked: false };
-  const hit = ghCache.get(slug);
+  const remote = (await tryGit(c.repo, ['remote', 'get-url', 'origin'])).trim(), slug = ghSlug(remote);
+  if (!parseRemote(remote)) return { linked: false };
+  const hit = ghCache.get(remote);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.v;
+  if (!slug) { // any other site: what they all have
+    const repo = await repoAt(remote), a = await gitHost(repo, await loginFor(repo)).about();
+    const v = { linked: true, host: repo.host, slug: repo.slug, contributors: [], languages: [], release: null, topics: [], ...a, url: repo.web };
+    ghCache.set(remote, { at: Date.now(), v }); return v;
+  }
   const tok = await ghToken();
   const [r, rel, contrib, langs] = await Promise.all([ghGet(`/repos/${slug}`, tok), ghGet(`/repos/${slug}/releases?per_page=1`, tok).catch(() => []),
     ghGet(`/repos/${slug}/contributors?per_page=12`, tok).catch(() => []), ghGet(`/repos/${slug}/languages`, tok).catch(() => ({}))]);
   const total = Object.values<number>(langs).reduce((s, n) => s + n, 0);
   const color = (n) => Object.values(LANG).find((l) => l.name === n)?.color || '#8b8b8b';
-  const v = { linked: true, slug, url: r.html_url, description: r.description || '', homepage: r.homepage || '', topics: r.topics || [], private: r.private,
+  const v = { linked: true, host: 'github.com', slug, url: r.html_url, description: r.description || '', homepage: r.homepage || '', topics: r.topics || [], private: r.private,
     stars: r.stargazers_count, watching: r.subscribers_count, forks: r.forks_count, issues: r.open_issues_count, defaultBranch: r.default_branch, pushedAt: r.pushed_at,
     release: rel[0] ? { name: rel[0].name || rel[0].tag_name, tag: rel[0].tag_name, url: rel[0].html_url, at: rel[0].published_at } : null,
     contributors: (Array.isArray(contrib) ? contrib : []).map((x) => ({ login: x.login, avatar: x.avatar_url, url: x.html_url, commits: x.contributions })),
     languages: Object.entries<number>(langs).sort((a, b) => b[1] - a[1]).map(([name, bytes]) => ({ name, bytes, color: color(name), pct: Math.round(bytes / total * 1000) / 10 })) };
-  ghCache.set(slug, { at: Date.now(), v });
+  ghCache.set(remote, { at: Date.now(), v });
   return v;
 }
 
@@ -676,7 +682,7 @@ export function registerCode(route, { json, body, addMessage, Code }) {
   route('GET', '/api/code/:thread/files', codeTry((k) => Code.listFiles(k)));
   route('GET', '/api/code/:thread/file', codeTry((k, req, url) => Code.readFile(k, url.searchParams.get('path'))));
   route('PUT', '/api/code/:thread/file', codeTry(async (k, req) => { const b = await body(req); return Code.writeFile(k, b.path, b.text, b.mtime); }));
-  route('GET', '/api/code/:thread/github', codeTry((k) => Code.githubAbout(k)));
+  route('GET', '/api/code/:thread/github', codeTry((k) => Code.repoAbout(k)));
   route('GET', '/api/code/:thread/diff', codeTry(async (k, req, url) => ({ diff: await Code.diff(k, url.searchParams.get('what') || 'working', url.searchParams.get('ref')) })));
   route('GET', '/api/code/:thread/suggest', codeTry(async (k) => ({ message: await Code.suggestMessage(k) })));
   route('POST', '/api/code/:thread/commit', codeTry(async (k, req) => Code.commit(k, (await body(req)).message)));
@@ -703,4 +709,10 @@ export function registerCode(route, { json, body, addMessage, Code }) {
     if (b.close) Code.termClose(k); else if (b.cols) Code.termResize(k, b.cols, b.rows); else Code.termInput(k, String(b.data || '').slice(0, 65536));
     return { ok: true };
   }));
+}
+
+// The remotes of every code project, for the Git accounts window.
+export async function allRemotes() {
+  const list = q("SELECT * FROM projects WHERE repo IS NOT NULL AND repo<>''").all();
+  return [...new Set(await Promise.all(list.map(async (p) => (await tryGit(repoPath(p), ['remote', 'get-url', 'origin'])).trim())))].filter(Boolean);
 }

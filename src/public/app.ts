@@ -2,6 +2,8 @@ import { KB, kbMine, kbGet, comboOf, kbLabel } from './shortcuts.js';
 let markSeenTimer;
 let balanceHomeTimer;
 import { closestHtml } from './dom.js';
+import { applySync, applyTrace, applyLive, closeOpen, type Live } from './livesync.js';
+import { drawUsageBar, resetsIn, viewHeight } from './usagebar.js';
 import { md, linkify } from './markdown.js';
 import { characters, LOOK_PARTS, outfit, lookShape, critter } from './characters.js';
 import { dashboard } from './dashboard.js';
@@ -9,24 +11,33 @@ import { dashboard } from './dashboard.js';
 import { attachAutocorrect } from './autocorrect.js';
 import { THEMES, resolveTheme, applyThemeVars } from './themes.js';
 import { startVoice, voiceMessage } from './voice.js';
+import { startLive } from './live.js';
 import { LANGS, LANG_NAMES, uiLang, setUiLang, startI18n, setI18nNames } from './i18n.js';
 import { initPages, usagePage, statusPage, updatesPage, updateCard, whatsNew, searchPage, tour, friendly, setConnected, queueSend } from './pages.js';
-import { initCode, codeSidebar, codeProject, codeThreadOpened, toggleCodePane, toggleBotTile, syncBotBtns, onCodeChanged, renderChanges, codeStepHtml, codeProjectModal, runInTerminal, botWorkspaceUpdate, CODE_ICON, CM, setCodeMode, codeModeSide, newCodeThread, codeDraftMain, codeDraftSend, deleteCodeProject } from './codeui.js';
+import { codeBack, initCode, codeSidebar, codeProject, codeThreadOpened, toggleCodePane, toggleBotTile, syncBotBtns, onCodeChanged, renderChanges, codeStepHtml, codeProjectModal, runInTerminal, botWorkspaceUpdate, CODE_ICON, CM, setCodeMode, codeModeSide, newCodeThread, codeDraftMain, codeDraftSend, deleteCodeProject } from './codeui.js';
 import { highlight } from './hl.js';
+import { gitAccountsModal } from './gitpages.js';
 import { initCodeIde, renderTestRun, fileMatches } from './codeide.js';
 import { initCodeReview } from './codereview.js';
 import { initAiTools, autoApprovePage, dreamPage, skillsPage, youPage, connectorsPage, memoryButton, cameraModal, voiceMode } from './aitools.js';
 import { renderLibrary } from './library.js';
 import { renderGallery, IMG_ICON } from './gallery.js';
+import { is3d, is3dSource, mountViewer, thumbSlot, watchThumbs, CUBE } from './viewer3d.js';
+import { renderStudio, studioChanged } from './studio.js';
+import { renderAssets, assetsChanged, scanMoved, ASSET_ICON } from './assets.js';
+import { renderStorage, storageChanged } from './storage.js';
 import { renderHelp, HELP_ICON } from './help.js';
 import { initImgFocus, openImageFocus } from './imgfocus.js';
+import { chaptersOf, rowsOf, tally, runStudio, studioLabel, resultOf } from './steps.js';
 import { initDocEditor, DOC, closeDoc, openDoc, reloadDoc } from './docedit.js';
-import { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, providerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal } from './panels.js';
-import { initWidgets, openWidgets } from './widgets.js';
+import { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, providerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal, usageModal } from './panels.js';
+import { initWidgets, openWidgets, closeWidgets } from './widgets.js';
+import { initFeatures, feat, actOn, slashOn, applyFeatures, featuresPage, offToast } from './features.js';
 import { initDrive, openDrive, closeDrive, driveIsOpen, driveChanged } from './drive.js';
 import { initJournal, journalPage, routingPage, PLAN_TAG, planButton, approvePlan } from './journal.js';
 import { initAutomation, watchdogPage, playbooksPage, chainsPage, factsPage, budgetsPage, laterModal, saveAsPlaybook, postMortemPrompt, digestCard, learnCard } from './automation.js';
-import { startRecording, stopRecording, cancelRecording, isRecording, browserDictation } from './dictation.js';
+import { initDictation, toggleDictation, finishDictation, leaveDictation, mountDictation, dictating } from './dictation-ui.js';
+import { dictationModal } from './panels.js';
 const $ = (s, el: ParentNode = document) => el.querySelector<HTMLElement>(s);
 // Split panes: an extra pane is this same app in a frame (?pane=<id>), showing one chat without the sidebar.
 const EMBED = new URLSearchParams(location.search).get('pane') || '';
@@ -36,8 +47,8 @@ const EFFORTS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh
 let MODELS = null; // the plan's model list, loaded once per page
 // Model and effort menus: open below their button, or above it when the button sits low (the composer chips).
 function placePop(el, r) {
-  const h = el.offsetHeight, below = innerHeight - r.bottom - 6;
-  el.style.top = (below >= h + 8 || r.top < h + 14 ? Math.min(r.bottom + 6, innerHeight - h - 8) : r.top - h - 6) + 'px';
+  const h = el.offsetHeight, below = viewHeight() - r.bottom - 6;
+  el.style.top = (below >= h + 8 || r.top < h + 14 ? Math.min(r.bottom + 6, viewHeight() - h - 8) : r.top - h - 6) + 'px';
   el.style.left = Math.max(8, Math.min(r.right - el.offsetWidth, innerWidth - el.offsetWidth - 8)) + 'px';
 }
 async function loadModels() {
@@ -49,8 +60,26 @@ async function loadModels() {
 let MODELS_ASKED = false;
 function modelName(id) {
   if (!id) return 'Default model';
-  return MODELS?.find((m) => m.id === id)?.name || id;
+  return [...(MODELS || []), ...Object.values(PROV_MODELS).flat()].find((m) => m.id === id)?.name || id;
 }
+// The other AI accounts a bot can run on, and the models each one offers (loaded when first needed).
+const PROVS = [['claude', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemini'], ['local', 'Local']];
+const provName = (id) => PROVS.find(([p]) => p === id)?.[1] || 'Claude';
+const PROV_MODELS: Record<string, any[]> = {};
+const provAsked = new Set();
+async function loadProvModels(id): Promise<{ models?: any[]; error?: string }> {
+  if (id === 'claude') { const models = await loadModels(); return models ? { models } : { error: 'Couldn’t load models. Default is used.' }; }
+  if (PROV_MODELS[id]) return { models: PROV_MODELS[id] };
+  provAsked.add(id);
+  try {
+    const r = await api(id === 'local' ? '/api/models?local=1' : `/api/providers/${id}/models`);
+    if (!r?.ok) return { error: r?.error || 'Couldn’t load models' };
+    if (id !== 'local') PROV_MODELS[id] = r.models; // the local host can come and go, so it is asked each time
+    return { models: r.models };
+  } catch (e) { return { error: e.message }; }
+}
+// What the composer's model button says: the model, and which account when it isn't Claude.
+const botModelName = (b) => (b.provider || 'claude') === 'claude' ? modelName(b.model) : `${provName(b.provider)} · ${b.model ? modelName(b.model) : 'Default'}`;
 const BOT_COLORS = ['#f4f6ff', '#c7e3ff', '#d9d1ff', '#ffd3e0', '#ffe6a8', '#c9f2d8', '#ffcfb0', '#8fb8ff', '#b39dff', '#ff9fb5', '#7fd6c2', '#9aa3ad',
   '#ff6b6b', '#ff9f43', '#feca57', '#a3e635', '#2ed573', '#1dd1a1', '#48dbfb', '#54a0ff', '#5f27cd', '#c56cf0', '#ff7eb3', '#576574', '#f5e6d3', '#8d6e63', '#2d3436', '#ffffff'];
 const svg = (d, w = 18) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
@@ -102,7 +131,6 @@ interface AppState {
   helpPage?: string;
   helpAt?: string;
   planFirst?: boolean;
-  whisper?: boolean;
   lastPlain?: string;
   hasOlder?: boolean;
   loadingOlder?: boolean;
@@ -118,7 +146,7 @@ async function api(path, opts: { method?:string; body?: unknown } = {}) {
   catch (e) { const err = Object.assign(new Error(friendly(e)), { offline:true }); throw err; }
   if (res.status === 401) { location.href = '/login'; throw new Error('Logged out'); }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(friendly(data.error || 'Request failed'));
+  if (!res.ok) throw Object.assign(new Error(friendly(data.error || 'Request failed')), { data });
   return data;
 }
 // Downloads go through fetch so errors show, and so the Android app (whose WebView ignores download links)
@@ -303,12 +331,21 @@ initAutomation({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toa
 initJournal({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k) });
 initWidgets({ api, esc, toast, bot, ICON });
 initImgFocus({ api, esc, toast });
+watchThumbs();
+// "Convert with Blender on my PC" on a .blend or USD file, in the side pane and in Files.
+document.addEventListener('click', async (e) => {
+  const b = closestHtml(e.target, '[data-studio-convert]') as HTMLButtonElement | null; if (!b || b.disabled) return;
+  b.disabled = true; b.textContent = 'Converting… answer on your PC if it asks';
+  try { const { file } = await api('/api/studio/convert/' + b.dataset.studioConvert, { method: 'POST' }); toast(`Saved ${file.name}`, { type: 'ok' }); if (b.isConnected) openViewer(file.id, file.doc); }
+  catch (x) { toast(x.message, { type: 'bad', ms: 9000 }); } finally { b.disabled = false; b.textContent = 'Convert with Blender on my PC'; }
+});
 initDrive({ renderLibrary, api, esc, toast, renderSide: () => renderSide(), modal, closeModal, askConfirm, openThread: (k) => openThread(k), openViewer: (f, d) => openViewer(f, d) });
 initCodeIde({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), refreshState: () => refreshState() });
 initCodeReview({ api, esc, modal, closeModal: (...a) => closeModal(...a), toast, ICON, threadKey: () => threadKey() });
 initAiTools({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), addFiles: (f) => addFiles(f) });
+initFeatures({ S, api, esc, modal, toast, askConfirm: (q, o) => askConfirm(q, o), refreshState: () => refreshState(), openSettings: (k) => openSettings(k), threadName: (k) => { const t = threadOf(k), [type, id] = k.split(':'); return t?.title || (type === 'room' ? S.data.rooms.find((r) => r.id === Number(id))?.name : bot(t?.bot_id ?? id)?.name) || ''; } });
 initPages({ S, api, esc, modal, closeModal, toast, bot, avatar, ICON, openThread, refreshState: () => refreshState(), stamp, threadName, botOfThread: (k) => { const m = /^bot:(\d+)$/.exec(k || ''); return m ? Number(m[1]) : threadOf(k)?.bot_id ?? null; }, kbHint: (a) => { if (a === 'palette') return 'Ctrl+K'; const c = kbGet(a); return c ? kbLabel(c) : ''; } });
-initCode({ mountBrowser: (id, el) => openBrowser(id, el), stopBrowserView: () => stopBrowserView(), browserBot: () => BR.bot, botEnvHtml, S, api, esc, modal, closeModal, toast, bot, avatar, ICON, TI, BOT_COLORS, threadKey, threadOf, openThread, refreshState, renderSide: () => renderSide(), renderMain: () => renderMain(), stamp, popover, sideOpen });
+initCode({ toolIcon: (k) => btSvg(k), mountBrowser: (id, el) => openBrowser(id, el), stopBrowserView: () => stopBrowserView(), browserBot: () => BR.bot, botEnvHtml, S, api, esc, modal, closeModal, toast, bot, avatar, ICON, TI, BOT_COLORS, threadKey, threadOf, openThread, refreshState, renderSide: () => renderSide(), renderMain: () => renderMain(), stamp, popover, sideOpen });
 function crumbHtml() {
   const t = threadOf(threadKey()), p = t?.project_id ? projectOf(t.project_id) : null;
   const nm = threadName(threadKey()), def = !p && nm === 'General'; // the default chat name is dropped on phones
@@ -353,8 +390,10 @@ function sidebarProjects(key) {
         <div class="side-sub-add"><button data-proj-thread="${p.id}">${ICON.plus}<span>New thread</span></button></div></div>` : '');
   }).join('');
 }
-const BT = [['review', 'Review: requirements, checks and approval', '<path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6z"/><path d="m9 12 2 2 4-4"/>'], ['about', 'Overview: branch, merge, push', '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-12 6"/>'], ['terminal', 'Terminal', '<path d="m5 8 4 4-4 4M12 16h7"/>'], ['changes', 'Changes', '<path d="M12 4v10M7 9h10M7 20h10"/>'], ['preview', 'Browser: app preview', '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>'], ['files', 'Files', '<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/>'], ['tests', 'Tests', '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"/>'], ['commits', 'Commits', '<circle cx="12" cy="12" r="3"/><path d="M3 12h6M15 12h6"/>'], ['pr', 'Pull request: checks and review comments', '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v8M18 16V9a3 3 0 0 0-3-3h-4m2-2-2 2 2 2"/>'], ['issues', 'GitHub issues', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5"/>'], ['search', 'Search in files (Ctrl+Shift+F)', '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>'], ['problems', 'Problems: lint and type errors', '<path d="M12 3 2 20h20L12 3zM12 10v4M12 17h.01"/>']];
-const BT_BTNS = `<span class="bt-group">${BT.map(([k, l, d]) => `<button class="icon-btn bt-btn" data-bt="${k}" title="${l}" aria-label="${l}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>${k === 'changes' ? '<small class="bt-n"></small>' : ''}</button>`).join('')}</span>`;
+const BT = [['review', 'Review: requirements, checks and approval', '<path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6z"/><path d="m9 12 2 2 4-4"/>'], ['about', 'Overview: branch, merge, push', '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-12 6"/>'], ['terminal', 'Terminal', '<path d="m5 8 4 4-4 4M12 16h7"/>'], ['changes', 'Changes', '<path d="M12 4v10M7 9h10M7 20h10"/>'], ['preview', 'Preview: your website or app, running', '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>'], ['files', 'Files', '<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/>'], ['tests', 'Tests', '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"/>'], ['commits', 'Commits', '<circle cx="12" cy="12" r="3"/><path d="M3 12h6M15 12h6"/>'], ['pr', 'Pull request: checks and review comments', '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v8M18 16V9a3 3 0 0 0-3-3h-4m2-2-2 2 2 2"/>'], ['issues', 'GitHub issues', '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5"/>'], ['search', 'Search in files (Ctrl+Shift+F)', '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>'], ['problems', 'Problems: lint and type errors', '<path d="M12 3 2 20h20L12 3zM12 10v4M12 17h.01"/>']];
+const btSvg = (k) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${BT.find(([x]) => x === k)[2]}</svg>`;
+// Phones get one button for all of them (codeui.ts, the panel on a phone).
+const BT_BTNS = `<button class="code-go" data-code-go aria-label="Code: changes, files, app preview and more">${CODE_ICON}<small class="bt-n"></small></button><button class="code-pv" data-bt="preview" title="See your website or app running" aria-label="Preview"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>Preview</span></button><span class="bt-group">${BT.filter(([k]) => k !== 'preview').map(([k, l, d]) => `<button class="icon-btn bt-btn" data-bt="${k}" title="${l}" aria-label="${l}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>${k === 'changes' ? '<small class="bt-n"></small>' : ''}</button>`).join('')}</span>`;
 const WS_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M9 12h12"/></svg>';
 const PENDING_DEL = new Set(); // threads deleted a moment ago, still undoable
 async function newThread(botId, projectId = null) {
@@ -497,9 +536,11 @@ function workspaceNav(key) {
     ${entry('nav-code','Code',CODE_ICON,0,false,'data-code-mode')}
     ${entry('drive','Files',TI.inbox,0,files)}
     ${entry('images','Images',IMG_ICON,0,!files && S.home === 'images')}
+    ${entry('assets','Assets',ASSET_ICON,0,!files && S.home === 'assets')}
+    ${entry('studio','3D Studio',CUBE,0,!files && S.home === 'studio')}
     ${branch('automations','Automations',bolt,() =>
       `<button data-ex-open="playbooks">Playbooks</button><button data-ex-open="handoffs">Hand-offs</button>
-       <div class="ws-label">Routines by bot</div>${botLinks('routines')}`)}
+       <div class="ws-label ws-routines">Routines by bot</div>${botLinks('routines')}`)}
     ${branch('memory','Memory',ICON.book,() =>
       `<button data-ex-open="you">About you</button><button data-ex-open="facts">Team memory</button>
        <div class="ws-label">Bot memory</div>${botLinks('memory')}`)}
@@ -559,7 +600,7 @@ function renderSideContents() {
         </button>${it.bot && !sideQuery && sideIsOpen(it.bot.id) ? sideTree(it.bot, key) : ''}`).join('') + (g ? '</div>' : '')).join('') + (sideQuery ? '' : d.sideOrder ? '<button class="side-reset" data-act="side-recent">↺ Sort by recent activity</button>'
           : items.length > 1 ? '<div class="side-hint">Tip: drag chats to arrange them</div>' : '')
         : sideQuery ? `<div class="side-empty">${cloudArt('sad')}No chats match</div>`
-        : `<div class="side-empty">${cloudArt('calm')}No bots yet.<br><button class="link" data-act="market">Browse Connectors</button> or <button class="link" data-act="new-bot">make one</button>.</div>`}
+        : `<div class="side-empty">${cloudArt('calm')}No bots yet.<br>${feat('connectors') ? '<button class="link" data-act="market">Browse Connectors</button> or ' : ''}<button class="link" data-act="new-bot">${feat('connectors') ? 'make one' : 'Make one'}</button>.</div>`}
     </div>
     ${sideQuery.length >= 2 ? `<div class="side-hits" id="side-hits"><div class="side-empty">Searching messages…</div></div>` : ''}
     <div class="side-foot ws-foot">
@@ -726,7 +767,7 @@ function menuAt(x, y, html) {
   el.className = 'popover ctx-menu'; el.innerHTML = html;
   document.body.append(el);
   el.style.left = Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8)) + 'px';
-  el.style.top = Math.max(8, Math.min(y, innerHeight - el.offsetHeight - 8)) + 'px';
+  el.style.top = Math.max(8, Math.min(y, viewHeight() - el.offsetHeight - 8)) + 'px';
   return el;
 }
 document.addEventListener('contextmenu', (e) => {
@@ -899,19 +940,25 @@ function usageFallback(d, pct) {
     : `<div class="row"><span>Est. usage, last 5 hours</span><span>$${d.usage.windowCost.toFixed(2)}</span></div>`)
     + `<div class="muted">${d.usage.running} running · ${d.bots.filter((b) => b.status.state === 'working').length} bots busy</div>`;
 }
-let planLast = null, planAt = 0;
+let planLast = null, planAt = 0, aiLast = null;
 async function loadPlanUsage() {
   if (planLast) drawPlanUsage(planLast);
-  if (Date.now() - planAt < 60_000) return;
+  if (Date.now() - planAt < 55_000) return;
   planAt = Date.now();
+  api('/api/ai-usage').then((r) => { aiLast = r; usageBar(); }).catch(() => {}); // ChatGPT and Google answer slower; don't hold Claude's numbers up
   try { planLast = await api('/api/plan-usage'); } catch { planLast = { ok: false }; }
-  drawPlanUsage(planLast);
+  drawPlanUsage(planLast); usageBar();
 }
-function resetsIn(iso) {
-  const m = Math.max(0, Math.round((new Date(iso).getTime() - Date.now()) / 60000));
-  if (m < 60) return `${m}m`;
-  if (m < 48 * 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
-  return new Date(iso).toLocaleDateString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+// The strip at the bottom of every screen (usagebar.ts). Split panes are frames inside the main window, which has it already.
+function usageBar() {
+  if (EMBED || !S.data) return;
+  const b = S.current?.type === 'bot' ? bot(S.current.id) : null;
+  drawUsageBar(planLast, { model: b ? modelName(b.model) : '', provider: b?.provider || '', localOnly: !!S.data.localOnly }, () => openSettings('usage'), aiLast);
+}
+if (!EMBED) {
+  setInterval(() => { if (S.data && !document.hidden) { loadPlanUsage(); usageBar(); } }, 60_000);
+  document.addEventListener('visibilitychange', () => { if (S.data && !document.hidden) loadPlanUsage(); });
+  addEventListener('nimbus-usage', () => { planAt = 0; loadPlanUsage(); }); // live usage was turned on or off
 }
 function drawPlanUsage(p) {
   const box = $('#usage-box'); if (!box || !p?.ok) return;
@@ -958,7 +1005,10 @@ let viewKey = '';
 function renderMain() {
   requestAnimationFrame(syncBotBtns);
   if (!MODELS_ASKED) loadModels().then(() => renderMain()); // so the header can show the model's name
+  { const p = S.current?.type === 'bot' && bot(S.current.id)?.provider; if (p && !['claude', 'local'].includes(p) && !provAsked.has(p) && !S.data.localOnly) loadProvModels(p).then(() => renderMain()); }
   renderDock(); // the dock hides the bot you're already in
+  if (dictating() !== threadKey()) leaveDictation(); // left the chat: the microphone goes off
+  usageBar();
   const main = $('#main');
   // Switching chats (or to Home) fades the new view in; redraws of the same view don't.
   const vk = S.current ? threadKey() : S.home === true ? 'home' : S.home || '';
@@ -966,6 +1016,8 @@ function renderMain() {
   if (CM.draft) { main.innerHTML = codeDraftMain(); attachAutocorrect($('#msg')); autosize($('#msg')); return; }
   if (!S.current && S.home === 'documents' && !EMBED) return renderLibrary(main);
   if (!S.current && S.home === 'images' && !EMBED) return renderGallery(main);
+  if (!S.current && S.home === 'assets' && !EMBED) return renderAssets(main);
+  if (!S.current && S.home === 'studio' && !EMBED) return renderStudio(main);
   if (!S.current && S.home === 'help' && !EMBED) {
     // Live updates redraw the page; keep the guide page (and where you were reading) as it is.
     if (main.querySelector(`.help-page[data-page="${S.helpPage}"]`)) return;
@@ -1030,13 +1082,13 @@ function renderMain() {
         <button type="button" class="plus" data-act="attach" aria-label="Attach files">${ICON.clip}</button>
         <button type="button" class="plus plan-tg ${S.planFirst ? 'on' : ''}" data-act="plan-toggle" aria-pressed="${!!S.planFirst}" aria-label="Plan first" title="Plan first: the bot shows its plan and commands, you approve once">${ICON.check}</button>
         <button type="button" class="plus" data-act="later" aria-label="Send later" title="Send later">${ICON.clock}</button>
-        <button type="button" class="plus mic" data-act="dictate" aria-label="Dictate" title="Dictate (tap to start, tap to stop)">${ICON.mic}</button>
-        ${isBot ? `<button type="button" class="plus" data-act="voice-mode" aria-label="Voice mode" title="Voice mode: talk back and forth, hands-free">${ICON.wave}</button>` : ''}
+        <button type="button" class="plus mic" data-act="dictate" aria-label="Dictate" title="Dictate: your words appear as you talk">${ICON.mic}</button>
+        ${isBot ? `<button type="button" class="plus" data-act="voice-mode" aria-label="Live" title="Live: talk naturally, interrupt any time, show your camera or screen">${ICON.wave}</button>` : ''}
         <button type="button" class="plus" data-act="camera" aria-label="Camera" title="Take a photo and attach it">${ICON.camera}</button>
         <input type="file" id="file-pick" multiple hidden>
         <label for="msg" class="sr">Message</label>
         <textarea id="msg" rows="1" placeholder="${isBot ? `Message ${esc(b.name)}${codeProject(threadKey()) ? ' · @ any bot to hand it work' : ''}` : `Message ${esc(r.name)} · @ a bot to direct it`}"></textarea>
-        ${isBot ? `<div class="chips"><button type="button" class="chip-btn" data-act="model-menu" title="Model: which Claude model this bot uses" aria-label="Model" aria-haspopup="menu">${esc(modelName(b.model))}</button><button type="button" class="chip-btn" data-act="effort-menu" title="Effort: higher is smarter but uses more of your plan" aria-label="Effort" aria-haspopup="menu">${esc(EFFORTS.find(([v]) => v === b.effort)?.[1] || 'Medium')}</button></div>` : ''}
+        ${isBot ? `<div class="chips"><button type="button" class="chip-btn" data-act="model-menu" title="Model: which AI account and model this bot uses" aria-label="Model" aria-haspopup="menu">${esc(botModelName(b))}</button><button type="button" class="chip-btn" data-act="effort-menu" title="Effort: higher is smarter but uses more of your plan" aria-label="Effort" aria-haspopup="menu">${esc(EFFORTS.find(([v]) => v === b.effort)?.[1] || 'Medium')}</button></div>` : ''}
         <button class="send" aria-label="Send">${ICON.send}</button>
       </form>
     </div>`}`;
@@ -1044,7 +1096,7 @@ function renderMain() {
   if (cm) { // Nimbus Code: a quiet header, project / thread, like T3 Code
     const ini = (cm.p.name.match(/[A-Za-z0-9]+/g) || ['?']).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
     main.querySelector('.head').innerHTML = `<button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button>
-      <span class="cm-crumb"><i class="cm-badge">${esc(ini)}</i><button class="linkish" data-code-edit-p="${cm.p.id}">${esc(cm.p.name)}</button> <span class="muted">/</span> <button class="linkish" data-act="thread-menu"><b>${esc(cm.t.title || 'New thread')}</b></button></span>
+      <span class="cm-crumb"><i class="cm-badge">${esc(ini)}</i><button class="linkish" data-code-edit-p="${cm.p.id}">${esc(cm.p.name)}</button> <span class="muted">/</span> <button class="linkish cm-th" data-act="thread-menu"><b>${esc(cm.t.title || 'New thread')}</b></button></span>
       <div class="actions">${(S.data.busyThreads || []).includes(threadKey()) ? `<span class="status working">${esc(b.name)} working</span>` : ''}
         <label class="effort" title="Effort"><button class="effort-btn" data-act="effort-menu" aria-label="Effort" aria-haspopup="menu">${avatar(b, 16)} ${esc(b.name)} · ${esc(EFFORTS.find(([v]) => v === b.effort)?.[1] || 'Medium')}</button></label>
         <button class="icon-btn" data-act="files" title="Files in this chat" aria-label="Files in this chat">${ICON.folder}</button>
@@ -1054,13 +1106,13 @@ function renderMain() {
   }
   if (!$('#msg')) { const th = $('#thread'); th.scrollTop = th.scrollHeight; return; }
   attachAutocorrect($('#msg'));
-  if (isRecording() || browserStop) micState('recording'); // re-render during dictation
   const th = $('#thread');
   th.scrollTop = th.scrollHeight;
   const ta = $('#msg');
   const draft = sessionDraft.get(threadKey());
   if (draft) (ta as HTMLInputElement).value = draft;
   autosize(ta);
+  if (mountDictation()) return; // redrawn while dictating: the bar and the words so far come back
   if (matchMedia('(min-width: 761px)').matches) ta.focus();
 }
 const sessionDraft = new Map();
@@ -1127,6 +1179,8 @@ function renderFiles(m) {
         <a class="btn pill small primary" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">Open</a></div></div>`
     : isImage(f)
     ? `<span class="file-img-wrap"><a class="file-img" href="${fileUrl(f)}" target="_blank" rel="noopener" data-imf-open="${m.id}:${f.id}" title="Open to view, mark up or ask for changes"><img src="${fileUrl(f)}" alt="${esc(f.name)}" loading="lazy"></a>${m.author === 'user' ? `<button type="button" class="file-del" data-file-del="${m.id}:${f.id}" title="Delete this image" aria-label="Delete ${esc(f.name)}">${ICON.close}</button>` : ''}</span>`
+    : is3d(f.name) || is3dSource(f.name) ? `<div class="file-card m3d-card"><a href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}" aria-label="Open ${esc(f.name)}">${thumbSlot(f)}</a>
+        <div class="fc-row">${CUBE}<span>${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small><a class="btn pill small" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">Open</a></div></div>`
     : f.preview ? `<div class="file-card"><a href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}"><img src="${fileUrl(f.preview)}" alt="Preview of ${esc(f.name)}" loading="lazy"></a>
         <div class="fc-row">${ICON.file}<span>${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small><a class="btn pill small" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">Open</a></div></div>`
         : `<a class="file-chip" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">${ICON.file}<span>${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small></a>`).join('')}</div>`;
@@ -1179,7 +1233,7 @@ document.addEventListener('contextmenu', (e) => {
     ${(() => { const mm = S.messages.find((x) => x.id === id); let n = 0; try { n = JSON.parse(mm?.files || '[]').length; } catch {} return mm?.author === 'user' && n ? `<button data-file-del="${id}:all">${ICON.close}<span>Delete ${n > 1 ? `all ${n} files` : 'attached file'}</span></button>` : ''; })()}`;
   document.body.append(el);
   el.style.left = Math.max(8, Math.min(e.clientX, innerWidth - el.offsetWidth - 8)) + 'px';
-  el.style.top = Math.max(8, Math.min(e.clientY, innerHeight - el.offsetHeight - 8)) + 'px';
+  el.style.top = Math.max(8, Math.min(e.clientY, viewHeight() - el.offsetHeight - 8)) + 'px';
   el.addEventListener('click', async (ev) => {
     const b = closestHtml(ev.target, 'button'); if (!b) return;
     closePopover();
@@ -1211,7 +1265,7 @@ const SLASH: [string, string, string, ((args:string, current:ReturnType<typeof b
   ['/compact', '', 'Shrink this chat’s history so it uses less context (memory is kept)', null],
   ['/new', '', 'Start this thread fresh (memory is kept)', () => api(`/api/bots/${S.current.id}/reset`, { method: 'POST', body: { thread: threadKey() } })],
   ['/clear', '', 'Same as /new', () => api(`/api/bots/${S.current.id}/reset`, { method: 'POST', body: { thread: threadKey() } })],
-  ['/model', '[name]', 'Change this bot’s model', (a, b) => slashModel(a, b)],
+  ['/model', '[name]', 'Change this bot’s model or AI account', (a, b) => slashModel(a, b)],
   ['/effort', '[low|medium|high|xhigh|max]', 'Change this bot’s effort', (a, b) => slashEffort(a, b)],
   ['/usage', '', 'How much of your Claude plan is left', () => slashUsage()],
   ['/cost', '', 'Same as /usage', () => slashUsage()],
@@ -1241,7 +1295,7 @@ function slashHint(v) {
   const show = S.current?.type === 'bot' && /^\/[\w:.-]*$/.test(v);
   const q = v.toLowerCase();
   const items = !show ? [] : [
-    ...SLASH.filter(([c]) => c.startsWith(q)).map(([c, a, d]) => ({ c, a, d })),
+    ...SLASH.filter(([c]) => c.startsWith(q) && slashOn(c)).map(([c, a, d]) => ({ c, a, d })),
     ...loadBotCmds(S.current.id).filter((x) => x.cmd.toLowerCase().includes(q.slice(1)) && !SLASH.some(([c]) => c === x.cmd)).map((x) => ({ c: x.cmd, a: x.args || '', d: x.desc, src: x.source, api: x.api }))
   ].sort((a, b) => Number(!a.c.toLowerCase().startsWith(q)) - Number(!b.c.toLowerCase().startsWith(q))).slice(0, 40);
   if (!items.length) return box?.remove();
@@ -1303,6 +1357,7 @@ function runSlash(text) {
   const cmd = SLASH.find(([c]) => c === m[1].toLowerCase());
   const tool = !cmd && (botCmds.get(S.current.id)?.list || []).find((x) => x.api && x.cmd === m[1].toLowerCase());
   if (tool) { runApiTool(bot(S.current.id), tool.cmd.slice(1), (m[2] || '').trim()).catch((err) => toast(err.message)); return true; }
+  if (cmd && !slashOn(cmd[0])) { toast(`${cmd[0]} is switched off. See Settings → Features.`, { type: 'info' }); return true; }
   if (!cmd || !cmd[3]) return false;
   Promise.resolve(cmd[3]((m[2] || '').trim(), bot(S.current.id))).catch((err) => toast(err.message));
   return true;
@@ -1357,20 +1412,93 @@ function slashHelp() {
   const mine = botCmds.get(S.current?.id)?.list || [];
   const el = modal(`<h3>Slash commands</h3>
     <p class="muted">Type <b>/</b> in a bot chat. These run in Nimbus and don’t use your plan:</p>
-    <div class="kb-list">${SLASH.filter(([, , , fn]) => fn).map(([c, a, d]) => `<div class="kb-row"><span><b>${c}</b> <i class="muted">${esc(a)}</i></span><span class="muted" style="flex:2">${esc(d)}</span></div>`).join('')}</div>
+    <div class="kb-list">${SLASH.filter(([c, , , fn]) => fn && slashOn(c)).map(([c, a, d]) => `<div class="kb-row"><span><b>${c}</b> <i class="muted">${esc(a)}</i></span><span class="muted" style="flex:2">${esc(d)}</span></div>`).join('')}</div>
     <p class="muted">Sent to the bot (Claude Code runs them, like a normal message): <b>/compact</b>${mine.length ? ` and this bot’s ${mine.length} skills and commands:` : '.'}</p>
     ${mine.length ? `<div class="kb-list">${mine.map((x) => `<div class="kb-row"><span><b>${esc(x.cmd)}</b></span><span class="muted" style="flex:2">${esc(x.desc)} <em>· ${esc(x.source)}</em></span></div>`).join('')}</div>` : ''}
     <div class="row"><button class="btn primary" data-close>Done</button></div>`, { wide: true });
   el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeModal(); });
 }
+// The composer's model menu: pick an AI account on top, then one of its models.
+function modelMenu(btn, b) {
+  const r = btn.getBoundingClientRect(), el = document.createElement('div'), now = b.provider || 'claude';
+  el.className = 'popover effort-pop model-pop';
+  const only = S.data.localOnly ? ['local'] : b.computer && S.data.computers ? ['claude', 'local'] : null; // bot computers only have Claude Code
+  const tabs = PROVS.filter(([id]) => !only || only.includes(id) || id === now);
+  el.innerHTML = `<div class="seg model-provs" role="group" aria-label="AI account">${tabs.map(([id, l]) => `<button type="button" data-prov="${id}">${l}</button>`).join('')}</div><div class="model-list"></div><div class="pop-hint"></div>`;
+  const list = el.querySelector('.model-list'), hint = el.querySelector('.pop-hint');
+  let shown = '', offered = [];
+  const show = async (id) => {
+    shown = id;
+    for (const x of el.querySelectorAll('[data-prov]')) x.setAttribute('aria-pressed', String((x as HTMLElement).dataset.prov === id));
+    list.innerHTML = '<div class="model-note">Loading models…</div>'; hint.textContent = ''; placePop(el, r);
+    const { models, error } = await loadProvModels(id);
+    const out = !['claude', 'local'].includes(id) && !(await api('/api/providers').catch(() => [])).find((p) => p.id === id)?.signedIn;
+    if (!el.isConnected || shown !== id) return; // closed, or another account was clicked meanwhile
+    const mine = id === now ? b.model || '' : null; // no tick on an account the bot isn't using
+    const setup = (text, label) => { list.innerHTML = `<div class="model-note">${esc(text)}</div><button type="button" data-prov-setup>${ICON.plug}<span>${label}</span></button>`; hint.textContent = ''; };
+    if (out) setup(`${provName(id)} isn’t signed in yet.`, `Sign in to ${provName(id)}`);
+    else if (!models && id === 'local') setup('No local model host is answering.', 'Set up a local host');
+    else {
+      offered = models || [];
+      list.innerHTML = [{ id: '', name: 'Default' }, ...offered].map((m) => `<button type="button" data-model="${esc(m.id)}" aria-pressed="${mine === m.id}"${m.problem ? ` disabled title="${esc(m.problem)}"` : ''}>${mine === m.id ? ICON.check : '<i></i>'}<span>${esc(m.name)}${m.load ? ` <small class="muted">${m.problem ? 'can’t run' : 'not loaded'}</small>` : ''}</span></button>`).join('');
+      hint.textContent = error ? 'Couldn’t load the model list. You can still pick Default.' : (['openai', 'gemini'].includes(id)
+        ? `${provName(id)} works in ${b.name}’s own folder. It can’t use connected apps${b.plugins?.includes('unreal') ? ' like Unreal Engine' : ''}, and doesn’t ask for approvals.`
+        : id === now ? `Used in all of ${b.name}’s chats, from the next message.` : `Switching keeps this chat going, from the next message.`);
+    }
+    placePop(el, r);
+    list.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
+  };
+  document.body.append(el);
+  el.addEventListener('click', async (ev) => {
+    const p = closestHtml(ev.target, '[data-prov]'), o = closestHtml(ev.target, '[data-model]');
+    if (p) { ev.stopPropagation(); if (p.dataset.prov !== shown) show(p.dataset.prov); return; }
+    if (closestHtml(ev.target, '[data-prov-setup]')) { const id = shown; closePopover(); return id === 'local' ? localModelModal() : providerModal(id); }
+    if (!o) return;
+    const to = shown; closePopover(); buzz(8);
+    const m = offered.find((x) => x.id === o.dataset.model);
+    await (m?.load ? loadLocalModel(b, m) : setBotModel(b, to, o.dataset.model, m?.name || 'Default'));
+  });
+  show(now);
+}
+// A model that is installed on the host but not in memory (PolyStrata): load it, then the bot uses it.
+// The host keeps one model at a time, so the other bots on it move along.
+async function loadLocalModel(b, m) {
+  try {
+    if (m.problem) return toast(m.problem);
+    const h = await api('/api/local-models/switch'), others = h.bots.filter((n) => n !== b.name);
+    if (!await askConfirm(`Load ${m.name} for ${b.name}? The host keeps one model in memory, so it replaces the one in use once running replies finish.${others.length ? ` These bots move to it too: ${others.join(', ')}.` : ''}`, { ok: 'Load', danger: false })) return;
+    await api('/api/local-models/switch', { method: 'POST', body: { url: h.url, model: m.id, bot: b.id } });
+    toast(`Loading ${m.name}… This can take a few minutes.`);
+    for (const end = Date.now() + 6 * 60_000; Date.now() < end;) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const s = await api('/api/local-models/switch').catch(() => null);
+      if (!s || s.switching) continue;
+      await refreshState(); renderMain();
+      return toast(s.error ? `Couldn’t load ${m.name}: ${s.error}` : `${b.name} now uses ${m.name}`);
+    }
+  } catch (e) { toast(e.message); }
+}
+async function setBotModel(b, provider, model, name) {
+  const moved = provider !== (b.provider || 'claude');
+  try { await api(`/api/bots/${b.id}`, { method: 'PATCH', body: moved ? { provider, model } : { model } }); } catch (e) { return toast(e.message); }
+  await refreshState(); renderMain();
+  toast(moved ? `${b.name} now uses ${provName(provider)} (${name}) from the next message` : `${b.name} now uses ${name}`);
+}
 async function slashModel(arg, b) {
   if (!arg) return botModal(b);
-  const r = await api('/api/models');
-  if (!r?.ok) throw new Error('Couldn’t load models');
-  const q = arg.toLowerCase(), m = /^default$/.test(q) ? { id: '', name: 'Default' } : r.models.find((x) => x.id.toLowerCase() === q) || r.models.find((x) => x.name.toLowerCase().includes(q) || x.id.toLowerCase().includes(q));
-  if (!m) return toast(`No model matches “${arg}”. Try: ${r.models.map((x) => x.name).join(', ')}, default`);
-  await api(`/api/bots/${b.id}`, { method: 'PATCH', body: { model: m.id } });
-  await refreshState(); renderMain(); toast(`${b.name} now uses ${m.name}`);
+  const q = arg.toLowerCase(), now = b.provider || 'claude';
+  const allowed = S.data.localOnly ? ['local'] : b.computer && S.data.computers ? ['claude', 'local'] : PROVS.map(([id]) => id);
+  const prov = PROVS.find(([id, l]) => allowed.includes(id) && (id === q || l.toLowerCase() === q)); // "/model chatgpt": that account's default
+  if (prov) return setBotModel(b, prov[0], '', 'Default');
+  if (q === 'default') return setBotModel(b, now, '', 'Default');
+  const names = [];
+  for (const id of [now, ...allowed.filter((x) => x !== now)]) { // this account's models first, then the others'
+    const { models = [] } = await loadProvModels(id);
+    const m = models.find((x) => x.id.toLowerCase() === q) || models.find((x) => x.name.toLowerCase().includes(q) || x.id.toLowerCase().includes(q));
+    if (m) return m.load ? loadLocalModel(b, m) : setBotModel(b, id, m.id, m.name);
+    if (id === now) names.push(...models.map((x) => x.name));
+  }
+  toast(`No model matches “${arg}”. Try: ${[...names, ...allowed.map(provName)].join(', ')}, default`);
 }
 async function slashEffort(arg, b) {
   if (!arg) return $('[data-act="effort-menu"]')?.click();
@@ -1457,54 +1585,8 @@ window.nimbusShare = (share) => {
 };
 
 // ---------- dictation ----------
-// Tap the mic to start, tap again to stop; the text lands at the cursor for you to edit before sending.
-let browserStop = null;
-function insertAtCursor(text) {
-  const ta = $('#msg'); if (!ta || !text) return;
-  const a = (ta as HTMLInputElement).selectionStart ?? (ta as HTMLInputElement).value.length, b = (ta as HTMLInputElement).selectionEnd ?? a;
-  const before = (ta as HTMLInputElement).value.slice(0, a), after = (ta as HTMLInputElement).value.slice(b);
-  const piece = (before && !/\s$/.test(before) ? ' ' : '') + text.trim() + (after && !/^\s/.test(after) ? ' ' : '');
-  (ta as HTMLInputElement).value = before + piece + after;
-  const pos = before.length + piece.length;
-  ta.focus(); (ta as HTMLInputElement).setSelectionRange(pos, pos); autosize(ta);
-}
-function micState(state) {
-  const btn = $('.composer .mic'); if (!btn) return;
-  btn.classList.toggle('recording', state === 'recording');
-  btn.classList.toggle('busy', state === 'busy');
-  btn.setAttribute('aria-label', state === 'recording' ? 'Stop dictation' : 'Dictate');
-  if (state !== 'recording') btn.style.removeProperty('--level');
-}
-async function finishDictation() {
-  micState('busy');
-  try { insertAtCursor(await stopRecording(api)); }
-  catch (err) {
-    toast(err.message);
-  } finally { micState('idle'); }
-}
-async function toggleDictation(btn) {
-  buzz(10);
-  if (browserStop) { browserStop(); browserStop = null; return micState('idle'); }
-  if (isRecording()) return finishDictation();
-  if (btn.classList.contains('busy')) return;
-  if (S.whisper === undefined) S.whisper = (await api('/api/transcribe').catch(() => ({}))).available;
-  if (!S.whisper) {
-    // Server dictation is off: use the browser's own recognition if it has one.
-    browserStop = browserDictation(insertAtCursor, () => { browserStop = null; micState('idle'); });
-    if (browserStop) { micState('recording'); return toast('Using your browser’s dictation (server dictation is off)'); }
-    return toast('Dictation isn’t available right now');
-  }
-  try {
-    await startRecording({
-      onLevel: (p) => btn.style.setProperty('--level', Math.min(1, p * 3).toFixed(2)),
-      onLimit: () => { toast('Stopped at 5 minutes'); finishDictation(); }
-    });
-    micState('recording');
-  } catch (err) {
-    cancelRecording();
-    toast(err.name === 'NotAllowedError' ? 'Microphone access was blocked. Allow it in your browser’s site settings.' : err.message);
-  }
-}
+// The mic turns the message box into a dictation bar with a live waveform; words appear at the cursor as you talk.
+initDictation({ api, toast, announce, autosize, buzz, icons: ICON, key: threadKey });
 
 // ---------- attachments ----------
 // Files upload as soon as they're picked, pasted or dropped; Send includes the finished ones.
@@ -1542,9 +1624,11 @@ function clearAttachments() {
   attachments = []; drawAttachments();
 }
 
+// Can a waiting message go into the task running here? (Claude Code takes input while it works; Codex and Gemini don't.)
+const canSteer = (m) => !/^\s*(\/|\[Plan first\])/.test(m.body || '') && S.messages.some((x) => x.kind === 'trace' && x.body.includes('"steer":true') && x.body.includes('"status":"running"'));
 function renderMessage(m, prev) {
-  if (m.author === 'user') return `<div class="msg user" data-mid="${m.id}">${renderFiles(m)}${m.body ? `<div class="bubble">${linkify(esc(m.body))}</div>` : ''}${msgStamp(m.created_at)}
-    ${m.queued ? `<div class="queued-tag">Queued · waits for the current task</div><div class="msg-actions show" data-keep><button data-qedit="${m.id}">Edit</button><button data-qcancel="${m.id}">Cancel</button></div>` : m.body ? `<div class="msg-actions"><button data-copy="${m.id}" title="Copy">Copy</button><button data-edit="${m.id}" title="Edit and resend">Edit</button><button data-retry="${m.id}" title="Send again">Retry</button>${S.current?.type === 'bot' ? `<button data-rewind="${m.id}" title="Undo everything from here on: the bot’s file changes and this part of the chat">Rewind</button>` : ''}</div>` : ''}</div>`;
+  if (m.author === 'user') return `<div class="msg user" data-mid="${m.id}">${renderFiles(m)}${m.body ? `<div class="bubble">${linkify(esc(m.body))}</div>` : ''}${m.steered_run ? '<div class="queued-tag">Sent into the running task</div>' : ''}${msgStamp(m.created_at)}
+    ${m.queued ? `<div class="queued-tag">Queued · waits for the current task</div><div class="msg-actions show" data-keep>${canSteer(m) ? `<button data-qsteer="${m.id}" title="Give this to the bot now, in the task it’s working on (Ctrl+Enter sends that way)">Send now</button>` : ''}<button data-qedit="${m.id}">Edit</button><button data-qcancel="${m.id}">Cancel</button></div>` : m.body ? `<div class="msg-actions"><button data-copy="${m.id}" title="Copy">Copy</button><button data-edit="${m.id}" title="Edit and resend">Edit</button><button data-retry="${m.id}" title="Send again">Retry</button>${S.current?.type === 'bot' ? `<button data-rewind="${m.id}" title="Undo everything from here on: the bot’s file changes and this part of the chat">Rewind</button>` : ''}</div>` : ''}</div>`;
   if (m.kind === 'testrun') return renderTestRun(m);
   if (m.kind === 'note') return renderNote(m);
   if (m.kind === 'quiet') return `<div class="note quiet-ok" data-mid="${m.id}" title="Quiet check at ${clock(m.created_at)}">✓ All clear · ${esc(m.body)} <span class="muted">· ${clock(m.created_at)}</span></div>`;
@@ -1560,14 +1644,14 @@ function renderMessage(m, prev) {
       <div class="docuse-acts">${docs.map((d) => d.acts.map((a) => `<button class="docuse-act" data-doc-open="${esc(d.id)}">${names[a] || esc(a)}${docs.length > 1 ? ` · <span class="muted">${esc(d.title)}</span>` : ''} <span class="go">›</span></button>`).join('')).join('')}</div></details></div>`;
   }
   if (m.kind === 'doc') { let d: { docId?: any; title?: any } = {}; try { d = JSON.parse(m.body); } catch {} return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m, prev)}<button class="doc-card" data-doc-open="${esc(d.docId || '')}"><span class="dc-ico">📄</span><span><b>${esc(d.title || 'Document')}</b><small>Live document · click to open</small></span><span class="dc-open">Open</span></button></div>`; }
-  return `<div class="msg bot ${m.kind === 'error' ? 'error' : ''}" data-mid="${m.id}" title="${clock(m.created_at)}">${speakerLabel(m, prev)}${m.body ? `<div class="bubble md">${md(m.body.replace(/\n?PLAN_READY\s*$/, ''))}</div>` : ''}${m.kind === 'text' ? planButton(m) + memoryButton(m) : ''}${renderFiles(m)}${msgStamp(m.created_at)}
+  return `<div class="msg bot ${m.kind === 'error' ? 'error' : ''}" data-mid="${m.id}" title="${clock(m.created_at)}">${speakerLabel(m, prev)}${m.body ? `<div class="bubble md">${md(m.body.replace(/\n?PLAN_READY\s*$/, ''))}</div>` : ''}${m.kind === 'text' ? planButton(m) + memoryButton(m) : ''}${renderResult(m)}${renderFiles(m)}${msgStamp(m.created_at)}
     <div class="msg-actions"><button data-copy="${m.id}">Copy</button>${m.kind === 'error' ? '<button data-continue="1">Try again</button>' : `<button data-quote="${m.id}" title="Quote this in your reply">Quote</button><button data-pin="${m.id}">${isPinned(m.id) ? 'Unpin' : 'Pin'}</button><button data-ma-more aria-label="More actions" aria-expanded="false">⋯</button><span class="ma-more" hidden><button data-branch="${m.id}" title="Start a new thread that picks up from this reply">New thread from here</button><button data-speak="${m.id}">▶ Read aloud</button><button data-continue="1">Continue</button><button data-postmortem="1" title="Have the bot write up this fix as a live doc">Post-mortem</button></span>`}</div></div>`;
 }
 
 // While a bot works, the label says what it is doing right now, from its live trace:
 // the step running ("Running tests", "Reading docs.js"), or between steps, what it is doing with the results.
 // Before the first step, the label follows the time since the start (the only part the 1-second tick changes).
-const NOW_VERB: [RegExp, string][] = [[/^Read /, 'Reading '], [/^Wrote /, 'Writing '], [/^Edited /, 'Editing '], [/^Searched /, 'Searching '], [/^Looked (at|for) /, 'Looking $1 '],
+const NOW_VERB: [RegExp, string][] = [[/^Looked up /, 'Looking up '], [/^Took /, 'Taking '], [/^Moved /, 'Moving '], [/^Worked in /, 'Working in '], [/^Imported /, 'Importing '], [/^Exported /, 'Exporting '], [/^Saved /, 'Saving '], [/^Rendered /, 'Rendering '], [/^Downloaded /, 'Downloading '], [/^Generated /, 'Generating '], [/^Read /, 'Reading '], [/^Wrote /, 'Writing '], [/^Edited /, 'Editing '], [/^Searched /, 'Searching '], [/^Looked (at|for) /, 'Looking $1 '],
   [/^Opened /, 'Opening '], [/^Updated /, 'Updating '], [/^Started /, 'Starting '], [/^Loaded /, 'Loading '], [/^Stopped /, 'Stopping '], [/^Used /, 'Using '],
   [/^Asked /, 'Asking '], [/^Sent /, 'Sending '], [/^Worked on /, 'Working on '], [/^Organized /, 'Organizing '], [/^Changed /, 'Changing '],
   [/^Checked /, 'Checking '], [/^Ran /, 'Running '], [/^Installed or updated /, 'Installing or updating '], [/^Called /, 'Calling '],
@@ -1619,6 +1703,7 @@ function bashLine(t) {
 }
 
 function friendlyStep(st) {
+  const in3d = studioLabel(st); if (in3d) return in3d;
   const tool = st.tool || String(st.text).split('(')[0], arg = String(st.text).slice(tool.length + 1).replace(/\)…?$/, '');
   switch (tool) {
     case 'Read': return `Read ${baseName(arg)}`;
@@ -1664,28 +1749,110 @@ function renderTrace(m, prev) {
   const secs = Math.round((t.ended ? Math.max(0, t.ended - t.started) : elapsedMs(t.started)) / 1000);
   const interrupted = t.status === 'interrupted';
   const dur = interrupted && !t.ended ? '' : fmtDur(secs);
-  const mark = { done: '✓', waiting: '⏸', error: '✗', rejected: '✗', stopped: '■', running: '' };
   const waiting = running && t.steps.some((s) => s.state === 'waiting');
   const label = running ? (waiting ? 'Waiting for your approval' : t.source === 'auto-compact' || t.compacting ? '<span class="shimmer">Compacting the chat…</span>' : (() => { const ls = liveStatus(t); return `<span class="shimmer" ${ls.timed ? 'data-phrase' : ''} title="What the bot is doing now">${esc(ls.text)}</span>`; })()) :
     t.status === 'done' ? `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}` : t.status === 'stopped' ? 'Stopped' : interrupted ? (t.interruptedByRestart ? 'Interrupted by restart' : 'Interrupted') : 'Run failed';
-  const open = running || openTraces.has(m.id);
-  return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m, prev)}<details class="trace ${running ? 'live' : ''} ${waiting ? 'paused' : ''}" ${open ? 'open' : ''} data-started="${t.started}">
-    <summary>${running ? LOADER : ICON.chevron}<span>${label}</span><span class="sp"><span data-dur>${dur}</span>${traceStats(t)}</span>${running ? `<button class="stop" data-stop="${m.run_id}">Stop</button>` : ''}</summary>
-    ${t.interruptedByRestart ? '<p class="muted small">Nimbus restarted during this task. Check the steps below for completed work before resending your request.</p>' : ''}
-    <div class="steps"${open ? '' : ` data-lazy="${m.id}"`}>${open ? traceSteps(m, t) : ''}</div>
+  // A run with a few steps stays one line; a longer one opens while it works and folds when it's done. Your own click wins.
+  const code = !!codeProject(threadKey()), app = runStudio(t.steps), chapters = chaptersOf(t.steps), { retried, problems } = tally(chapters);
+  const open = traceOpen.get(m.id) ?? (running && (waiting || code || !!app || t.steps.length > 3));
+  const flags = `${problems ? `<span class="tr-flag bad">${problems} problem${problems === 1 ? '' : 's'}</span>` : ''}${retried ? `<span class="tr-flag" title="A step failed, then worked on another try">${retried} retried</span>` : ''}`;
+  return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m, prev)}<details class="trace ${running ? 'live' : ''} ${waiting ? 'paused' : ''} ${app ? 'studio' : ''}" ${open ? 'open' : ''} data-started="${t.started}">
+    <summary>${running ? LOADER : ICON.chevron}${app ? `<span class="tr-app" style="--app:${app.color}">${esc(app.name)}</span>` : ''}<span class="tr-label">${label}</span>${flags}<span class="sp"><span data-dur>${dur}</span>${traceStats(t)}</span>${running ? `<button class="stop" data-stop="${m.run_id}">Stop</button>` : ''}</summary>
+    ${t.interruptedByRestart ? `<p class="muted small">${t.resumed ? 'Nimbus restarted during this task. The bot picked it up again below.' : `Nimbus restarted during this task${t.notResumed ? `, and it wasn’t picked up again: ${esc(t.notResumed)}` : ''}. Check the steps below for completed work before resending your request.`}</p>${t.canContinue ? `<p><button class="btn small" data-resume-run="${m.run_id}" title="The bot carries on in the same conversation and checks the last step first">Continue</button></p>` : ''}` : ''}
+    <div class="steps"${open ? '' : ` data-lazy="${m.id}"`}>${open ? traceSteps(m, t, chapters) : ''}</div>
   </details></div>`;
 }
+const STEP_MARK = { done: '✓', retried: '↻', waiting: '⏸', error: '✗', rejected: '✗', stopped: '■', running: '' };
 // A closed trace's steps (highlighted commands, diffs) are built only when it's opened: switching chats stays fast.
-function traceSteps(m, t = JSON.parse(m.body)) {
-  const running = t.status === 'running';
-  const mark = { done: '✓', waiting: '⏸', error: '✗', rejected: '✗', stopped: '■', running: '' };
-  return `
-      ${t.steps.map((s) => codeStepHtml(s, mark[s.state] ?? '', !codeProject(threadKey())) ?? `<div class="step"><span class="mark ${s.state}">${mark[s.state] ?? ''}</span><span><code class="step-raw no-i18n">${s.tool === 'Bash' ? bashLine(s.text) : esc(s.text)}</code></span></div>`).join('')}
-      ${!running && t.steps.some((s) => s.tool === 'Bash' && s.cmd && s.state === 'done') ? `<div class="trace-tools"><button class="btn small" data-save-pb="${m.id}">${ICON.check} Save as playbook</button><span class="muted small">Rerun these commands later without Claude</span></div>` : ''}
-      ${running && t.lastThought ? `<div class="thought">${esc(t.lastThought)}</div>` : ''}
+function traceSteps(m, t = JSON.parse(m.body), chapters = chaptersOf(t.steps)) {
+  const running = t.status === 'running', code = !!codeProject(threadKey()), last = chapters.length - 1;
+  const row = (r) => {
+    const s = r.step, own = r.n === 1 && (s.diff?.length || (code && s.cmd)) ? codeStepHtml(s, STEP_MARK[s.state] ?? '', !code, friendlyStep(s)) : null;
+    if (own) return own.replace('class="step ', `data-k="${r.i}" class="step `);
+    return `<button type="button" class="step" data-k="${r.i}" data-log="${m.id}:${r.i}" title="Show the exact call"><span class="mark ${r.state}">${STEP_MARK[r.state] ?? ''}</span><span class="step-name">${esc(r.label)}${r.state === 'retried' ? ' <small>failed, then worked</small>' : ''}${r.state === 'error' && s.err ? `<small class="step-err">${esc(s.err.slice(0, 200))}</small>` : ''}</span>${r.n > 1 ? `<span class="step-n">×${r.n}</span>` : ''}</button>`;
+  };
+  const rows = (c) => rowsOf(c, t.steps, friendlyStep, (s) => !!s.diff?.length || (code && !!s.cmd)).map(row).join('');
+  const chapter = (c, k) => {
+    const key = `${m.id}:${c.at}`, now = running && k === last, open = chapterOpen.get(key) ?? (now || c.state === 'waiting' || c.state === 'problem' || chapters.length === 1);
+    const st = c.state === 'problem' ? 'error' : now && c.state === 'done' ? 'running' : c.state;
+    const said = c.say && c.say.length > c.title.length + 40 ? `<p class="ch-say">${esc(c.say.replace(/[*`]/g, ''))}</p>` : '';
+    return `<details class="chapter ${now ? 'now' : ''}" data-ch="${key}" ${open ? 'open' : ''}><summary><span class="mark ${st}">${STEP_MARK[st] ?? ''}</span><span class="ch-title">${esc(c.title)}</span>${c.problems ? `<span class="tr-flag bad">${c.problems} problem${c.problems === 1 ? '' : 's'}</span>` : ''}${c.retried ? `<span class="tr-flag">${c.retried} retried</span>` : ''}<span class="ch-n">${c.steps.length}</span></summary><div class="ch-rows">${said}${rows(c)}</div></details>`;
+  };
+  // A long run keeps its latest chapters on screen; the older ones wait behind one line.
+  const all = chapterOpen.get(`${m.id}:all`), hide = !running || all ? 0 : Math.max(0, chapters.length - 5);
+  return `${shotStrip(m, t)}
+      ${hide ? `<button type="button" class="ch-more" data-ch-all="${m.id}">${hide} earlier chapter${hide === 1 ? '' : 's'}</button>` : ''}
+      ${chapters.map((c, k) => (k < hide && c.state === 'done' ? '' : chapter(c, k))).join('')}
+      ${t.steps.length ? `<div class="trace-tools"><button type="button" class="btn small ghost" data-log="${m.id}">Full log</button>${!running && t.steps.some((s) => s.tool === 'Bash' && s.cmd && s.state === 'done') ? `<button class="btn small" data-save-pb="${m.id}">${ICON.check} Save as playbook</button><span class="muted small">Rerun these commands later without Claude</span>` : ''}</div>` : ''}
 `;
 }
-const openTraces = new Set();
+// The studio card's pictures: the newest view of the scene, and the ones before it.
+function shotStrip(m, t) {
+  const shots = t.steps.map((s, i) => ({ i, f: s.shot })).filter((x) => x.f); if (!shots.length) return '';
+  const pic = (x, n, cls) => `<button type="button" class="${cls}" data-shot="${m.id}:${x.i}" title="Open this picture"><img draggable="false" src="${fileUrl(x.f)}" alt="Viewport picture ${n} of ${shots.length}" ${cls === 'shot-main' ? '' : 'loading="lazy"'}></button>`;
+  const before = shots.slice(0, -1).slice(-8);
+  return `<div class="shots">${pic(shots[shots.length - 1], shots.length, 'shot-main')}${before.length ? `<div class="shot-strip">${before.map((x) => pic(x, shots.indexOf(x) + 1, 'shot')).join('')}</div>` : ''}</div>`;
+}
+// Under a finished reply: how the work looks now, without opening the card above it.
+function renderResult(m) {
+  if (!m.run_id || S.messages.findLast((x) => x.run_id === m.run_id && (x.kind === 'text' || x.kind === 'error'))?.id !== m.id) return '';
+  const tr = S.messages.findLast((x) => x.kind === 'trace' && x.run_id === m.run_id); if (!tr?.body.includes('"shot":')) return '';
+  const t = JSON.parse(tr.body), r = t.status === 'running' ? null : resultOf(t.steps); if (!r) return '';
+  const app = runStudio(t.steps), pic = (i, k) => `<button type="button" class="${k ? 'shot' : 'shot-main'}" data-shot="${tr.id}:${i}" title="Open this picture"><img draggable="false" src="${fileUrl(t.steps[i].shot)}" alt="${k ? 'Another angle of the result' : 'The result'}"></button>`;
+  return `<section class="result" aria-label="Result"><div class="result-head"><b>${t.status === 'done' ? 'Result' : 'Where it got to'}</b>${app ? `<span class="tr-app" style="--app:${app.color}">${esc(app.name)}</span>` : ''}${r.total > r.shots.length ? `<button type="button" class="linkish" data-shot="${tr.id}:${r.shots[0]}">All ${r.total} pictures</button>` : ''}</div>
+    ${pic(r.shots[0], 0)}${r.shots.length > 1 ? `<div class="shot-strip">${r.shots.slice(1).map((i, k) => pic(i, k + 1)).join('')}</div>` : ''}
+    ${r.after ? `<p class="muted small">${r.after} more step${r.after === 1 ? '' : 's'} in the app after this picture, so it may look a little different now.</p>` : ''}</section>`;
+}
+// The picture viewer: fills the window; click the picture to zoom in on that spot, arrow keys step through the job.
+function openShot(mid, i) {
+  const m = S.messages.find((x) => x.id === mid), steps = m ? JSON.parse(m.body).steps : [], at = steps.map((s, k) => (s.shot ? k : -1)).filter((k) => k >= 0);
+  let n = Math.max(0, at.indexOf(i)); if (!at.length) return;
+  const many = at.length > 1 ? '' : 'hidden';
+  const el = modal(`<div class="modal-head"><h2></h2><a class="btn small" target="_blank" rel="noopener">Open in new tab</a><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
+    <div class="shot-view"><button type="button" class="shot-zoom" title="Zoom in or out"><img alt="" draggable="false"></button></div>
+    <div class="row"><button class="btn" data-go="-1" ${many}>Earlier</button><button class="btn" data-go="1" ${many}>Later</button><span class="muted small shot-what"></span></div>`, { wide: true, cls: 'shot-modal' });
+  const view = el.querySelector('.shot-view'), img = el.querySelector('img');
+  const draw = () => { const f = steps[at[n]].shot; view.classList.remove('zoomed'); img.src = fileUrl(f); img.alt = `Picture ${n + 1} of ${at.length}`; el.querySelector('h2').textContent = `Picture ${n + 1} of ${at.length}`; el.querySelector('a').href = fileUrl(f);
+    el.querySelector('.shot-what').textContent = chaptersOf(steps).findLast((c) => c.at <= at[n])?.title || ''; };
+  const go = (d) => { n = (n + d + at.length) % at.length; draw(); };
+  el.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => go(Number(b.dataset.go)); });
+  el.querySelector('.shot-zoom').onclick = (e) => {
+    const r = img.getBoundingClientRect(), x = e.detail ? (e.clientX - r.left) / r.width : .5, y = e.detail ? (e.clientY - r.top) / r.height : .5;
+    if (view.classList.toggle('zoomed')) { view.scrollLeft = x * img.offsetWidth - view.clientWidth / 2; view.scrollTop = y * img.offsetHeight - view.clientHeight / 2; }
+  };
+  const keys = (e) => { if (!el.isConnected) return document.removeEventListener('keydown', keys); if (at.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); go(e.key === 'ArrowLeft' ? -1 : 1); } };
+  document.addEventListener('keydown', keys);
+  draw(); el.querySelector('.shot-zoom').focus();
+}
+// The full log, beside the chat: every step in order with its exact call. It follows a run that's still going.
+const LOG = { mid: 0 };
+function openLog(mid, at = -1) {
+  closeInfo(); LOG.mid = mid; $('#aside').classList.remove('open'); drawLog();
+  const el = $('#tracelog'); el.classList.add('open');
+  const row = at >= 0 && el.querySelector(`[data-li="${at}"]`); if (row) { row.scrollIntoView({ block: 'center' }); row.classList.add('hit'); } else el.scrollTop = 0;
+}
+function closeLog() { LOG.mid = 0; $('#tracelog')?.classList.remove('open'); }
+function drawLog() {
+  const m = S.messages.find((x) => x.id === LOG.mid); if (!m) return closeLog();
+  let el = $('#tracelog'); if (!el) { el = document.createElement('aside'); el.id = 'tracelog'; el.className = 'aside info'; el.setAttribute('aria-label', 'Full log'); $('#info').after(el); }
+  const t = JSON.parse(m.body), top = el.scrollTop, end = el.scrollHeight - top - el.clientHeight < 60 && t.status === 'running';
+  el.innerHTML = `<div class="aside-head"><b>Full log · ${t.steps.length} step${t.steps.length === 1 ? '' : 's'}</b><button class="icon-btn" data-log-close aria-label="Close">${ICON.close}</button></div>
+    <ol class="log">${t.steps.map((s, i) => `<li data-li="${i}">${s.say ? `<p class="ch-say">${esc(s.say)}</p>` : ''}<div class="log-h"><span class="mark ${s.state}">${STEP_MARK[s.state] ?? ''}</span><b>${esc(friendlyStep(s))}</b><small>${i + 1}</small></div>
+      <pre class="mono no-i18n">${s.cmd ? highlight(s.cmd, 'sh') : esc(s.args ? `${s.act || ''}\n${s.args}`.trim() : s.text)}</pre>${s.err ? `<pre class="mono log-err">${esc(s.err)}</pre>` : ''}${s.shot ? `<button type="button" class="shot" data-shot="${m.id}:${i}"><img draggable="false" src="${fileUrl(s.shot)}" alt="Viewport picture" loading="lazy"></button>` : ''}</li>`).join('')}</ol>`;
+  el.scrollTop = end ? el.scrollHeight : top;
+}
+document.addEventListener('click', (e) => {
+  const on = (sel) => closestHtml(e.target, sel);
+  if (on('[data-log-close]')) return closeLog();
+  const shot = on('[data-shot]'); if (shot) { const [mid, i] = shot.dataset.shot.split(':').map(Number); return openShot(mid, i); }
+  const log = on('[data-log]'); if (log && !getSelection().toString()) { const [mid, i] = log.dataset.log.split(':').map(Number); return openLog(mid, i ?? -1); }
+  const more = on('[data-ch-all]'); if (more) { const id = Number(more.dataset.chAll), m = S.messages.find((x) => x.id === id); chapterOpen.set(`${id}:all`, true); if (m) more.closest('.steps').innerHTML = traceSteps(m); return; }
+  // Remember what you open and fold yourself; what Nimbus opens on its own isn't your choice, so it can fold again.
+  const sum = on('summary'), d = sum?.parentElement as HTMLDetailsElement; if (!d || on('summary button')) return;
+  if (d.matches('details.chapter')) chapterOpen.set(d.dataset.ch, !d.open);
+  else if (d.matches('details.trace')) traceOpen.set(Number(closestHtml(d, '[data-mid]').dataset.mid), !d.open);
+});
+const traceOpen = new Map<number, boolean>(), chapterOpen = new Map<string, boolean>();
 
 const JUST = new Map(); // approvals decided on this screen in the last few seconds: their card plays the stamp once
 // Nimbus's own notes in a chat: a small card with a severity color, and "Settings → X" becomes a button.
@@ -1718,7 +1885,7 @@ function renderApproval(m, b, prev) {
       <button class="btn" data-reject="${a.approvalId}">Reject…</button>
       <label>Then <select data-remember="${a.approvalId}">
         <option value="">ask again next time</option>
-        <option value="exact">always allow ${a.tool === 'Bash' ? 'this exact command' : 'this tool'}</option>
+        <option value="exact">always allow ${a.tool === 'Bash' ? 'this exact command' : /^mcp__(blender|unreal|wangp|houdini|unity|godot|maya|substance)__/.test(a.tool) ? 'exactly this' : 'this tool'}</option>
         ${a.pattern ? `<option value="pattern">always allow “${esc(a.pattern)}”</option>` : ''}
       </select></label>
     </div>` : ''}
@@ -1727,10 +1894,13 @@ function renderApproval(m, b, prev) {
 
 // ---------- navigation ----------
 let openSeq = 0;
+const chatCopy = new Map<string, { tag: string; data: any }>(); // thread key -> the last page as the server sent it
 const threadCache = new Map(); // thread key -> its messages when you last left it
+const latePatches = [], lateLive = []; // step and reply changes that arrived meanwhile, in order
 const liveBuf = new Map(); // id -> message (or a deletion) that arrived for the chat being loaded
-async function openThread(key) {
-  closeDrive();
+async function openThread(key, again = false) {
+  if (again) return reloadThread(key, true);
+  closeDrive(); closeLog();
   let [type, id] = key.split(':'), thread = null;
   if (type === 't') {
     const t = threadOf(key);
@@ -1748,21 +1918,46 @@ async function openThread(key) {
   if (infoBot) { if (type === 'bot') { if (infoBot !== Number(id)) { $('#info').innerHTML = ''; openInfo({ id: Number(id) }); } } else closeInfo(); }
   // The last chats you opened show at once from memory while the fresh copy loads.
   if (prev && prev !== key && S.messages.length && !S.loadingThread) { threadCache.delete(prev); threadCache.set(prev, S.messages.slice(-PAGE)); if (threadCache.size > 12) threadCache.delete(threadCache.keys().next().value); }
-  const seq = ++openSeq; S.loadingThread = true; S.messages = (threadCache.get(key) || []).slice(); liveBuf.clear();
+  const seq = ++openSeq; S.loadingThread = true; S.messages = (threadCache.get(key) || []).slice(); liveBuf.clear(); latePatches.length = lateLive.length = 0;
   $('#side').classList.remove('open'); $('#aside').classList.remove('open');
-  renderSide(); renderMain();
+  LIVE.clear(); renderSide(); renderMain();
   codeThreadOpened(key);
-  const list = await api(`/api/threads/${encodeURIComponent(key)}/messages`);
+  return reloadThread(key, false, seq);
+}
+// Fetches the open chat. again: it is already on screen (the connection was gone for a while).
+async function reloadThread(key, again, seq = ++openSeq) {
+  const before = again ? JSON.stringify(S.messages) : '', first = again && !S.messages.length;
+  if (again) { S.loadingThread = true; liveBuf.clear(); latePatches.length = lateLive.length = 0; }
+  const from = chatCopy.get(key); let r;
+  try { r = await api(`/api/threads/${encodeURIComponent(key)}/messages?c=${APP_ID}&since=${from?.tag || ''}`); }
+  catch (e) { if (again && seq === openSeq) S.loadingThread = false; throw e; }
+  const copy = synced(from, Array.isArray(r) ? { rows: r } : r);
+  chatCopy.delete(key); chatCopy.set(key, copy); if (chatCopy.size > 12) chatCopy.delete(chatCopy.keys().next().value);
+  const list = structuredClone(copy.data.rows);
   // Clicking another chat while this one loaded: a late answer must not replace the newer chat's messages.
   if (seq !== openSeq || threadKey() !== key) return;
   // Messages and step updates that arrived while loading are newer than (or missing from) the list: keep them.
   const byId = new Map<number,number>(list.map((m, i) => [m.id, i]));
   for (const m of liveBuf.values()) { if (m.deleted) { if (byId.has(m.id)) list[byId.get(m.id)] = null; } else if (byId.has(m.id)) list[byId.get(m.id)] = m; else if (!list.length || m.id > list[list.length - 1].id) list.push(m); }
   liveBuf.clear();
-  S.messages = list.filter(Boolean).sort((a, b) => a.id - b.id);
-  S.hasOlder = S.messages.length >= PAGE; S.loadingOlder = false;
+  // Pages you had scrolled back to stay.
+  const older = again && list.length >= PAGE ? S.messages.filter((m) => m.id < list[0]?.id) : [];
+  S.messages = [...older, ...list.filter(Boolean).sort((a, b) => a.id - b.id)];
+  if (!older.length) S.hasOlder = S.messages.length >= PAGE;
+  S.loadingOlder = false;
+  for (const p of latePatches.splice(0)) {
+    const i = S.messages.findIndex((x) => x.id === p.id), body = i >= 0 ? applyTrace(S.messages[i].body, p) : 'old';
+    if (!body) refetchMessage(p.id, (m) => onUpdated(m)); else if (body !== 'old') S.messages[i] = { ...S.messages[i], body };
+  }
   S.loadingThread = false;
+  LIVE.clear(); for (const e of [...(r.live || []), ...lateLive.splice(0)]) applyLive(LIVE, e);
+  // Coming back to the same chat after a short break: redraw only if something changed, and stay where you were reading.
+  if (again && !first && $('#thread')) {
+    if (JSON.stringify(S.messages) !== before) { const th = $('#thread'), end = th.scrollHeight - th.scrollTop - th.clientHeight, inner = $('.thread-inner', th); inner.innerHTML = renderMessages(); requestAnimationFrame(syncBotBtns); inner.classList.remove('fade-in'); th.scrollTop = th.scrollHeight - th.clientHeight - end; }
+    return drawLive();
+  }
   renderMain(); $('.thread-inner')?.classList.add('fade-in');
+  drawLive();
 }
 
 // Older messages load in pages as you scroll up to the top of a chat.
@@ -1786,20 +1981,33 @@ async function loadOlder() {
   } catch (e) { toast(e.message); }
   finally { S.loadingOlder = false; th.classList.remove('loading-older'); }
 }
-document.addEventListener('click', (e) => { const st = closestHtml(e.target, '[data-step-raw]'); if (st && !getSelection().toString()) st.classList.toggle('show-raw'); });
 document.addEventListener('scroll', (e) => { if ((e.target as HTMLElement).id === 'thread' && (e.target as HTMLElement).scrollTop < 400) loadOlder(); }, true);
 
-let stateSeq = 0;
+// The new copy from an answer. A server that hasn't been restarted since an update answers with the whole thing, untagged.
+const synced = (from, r) => ({ tag: r.tag || '', data: r.tag ? r.full || applySync(from.data, r.patch) : r });
+let stateSeq = 0, stateCopy: { tag: string; data: any } | null = null;
 async function refreshState() {
   // Overlapping refreshes can finish out of order; only the newest one wins.
   const seq = ++stateSeq;
-  const data = await api('/api/state');
+  // Only what changed since the copy here (livesync.ts). A newer answer may have replaced that copy meanwhile.
+  const from = stateCopy, r = await api('/api/state?since=' + (from?.tag || ''));
   if (seq !== stateSeq) return;
-  S.data = data;
+  const { data } = stateCopy = synced(from, r);
+  S.data = structuredClone(data); // pages change theirs in place
+  if (applyFeatures()) leaveSwitchedOff();
   const focused = document.activeElement?.id === 'side-search';
   renderSide(); renderAside(); renderDock();
   if (S.home && !S.current && !CM.draft && $('.thread.home')) renderMain();
   if (focused) { const i = $('#side-search'); i.focus(); (i as HTMLInputElement).setSelectionRange((i as HTMLInputElement).value.length, (i as HTMLInputElement).value.length); }
+}
+
+// A feature was switched off (maybe on another device) while its page or pane is open: go Home.
+function leaveSwitchedOff() {
+  if (typeof S.home === 'string' && ['images', 'assets', 'studio'].includes(S.home) && !feat(S.home)) openHome('home', true); // Settings may be open on top
+  if (driveIsOpen() && !feat('files')) closeDrive();
+  if (!feat('docs') && DOC.id) closeDoc();
+  if (!feat('widgets')) closeWidgets();
+  if (!feat('code')) { if (CM.draft || (S.current?.thread && !threadOf(S.current.thread))) openHome('home', true); else if (CM.on) setCodeMode(false); }
 }
 
 // Approvals waiting on you, on every screen: approve or reject from here without opening the bot's chat.
@@ -1824,11 +2032,50 @@ function renderDock() {
 }
 
 // ---------- live updates ----------
+const APP_ID = 'a' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+const LIVE = new Map<number, Live>(); // replies being written in the open chat (livesync.ts)
+let liveAt = 0, liveTimer;
+// Shows them below the last message. Redrawing gets slower as a reply grows, so it also happens less often then.
+function drawLive() {
+  clearTimeout(liveTimer); liveTimer = null;
+  const inner = $('#thread .thread-inner'), here = [...LIVE.values()].filter((l) => l.thread === threadKey() && l.text.trim());
+  document.querySelectorAll<HTMLElement>('#thread .live-reply').forEach((el) => { if (!here.some((l) => String(l.run) === el.dataset.live)) el.remove(); });
+  if (!inner || !here.length || S.loadingThread) return;
+  const th = $('#thread'), nearBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 200, t0 = performance.now();
+  for (const l of here) {
+    let el = inner.querySelector(`[data-live="${l.run}"]`);
+    if (!el) {
+      el = document.createElement('div'); el.className = 'msg bot live-reply'; (el as HTMLElement).dataset.live = String(l.run); el.setAttribute('aria-hidden', 'true'); // the finished reply is announced
+      el.innerHTML = speakerLabel({ author: String(l.bot), kind: 'text' }, S.messages[S.messages.length - 1]) + '<div class="bubble md"></div>';
+      const label = document.querySelector(`#thread .trace.live [data-stop="${l.run}"]`)?.closest('summary')?.querySelector('.tr-label .shimmer'); if (label) { label.textContent = 'Writing the reply'; label.removeAttribute('data-phrase'); }
+    }
+    if (el !== inner.lastElementChild) inner.append(el);
+    el.lastElementChild.innerHTML = md(closeOpen(l.text.replace(/\n?PLAN_READY\s*$/, '')));
+  }
+  if (nearBottom) th.scrollTop = th.scrollHeight;
+  liveAt = performance.now() + Math.min(700, (performance.now() - t0) * 8);
+}
+const drawLiveSoon = () => { liveTimer ||= setTimeout(drawLive, Math.max(0, liveAt - performance.now())); };
+// The whole message again, when a change to its step card was missed.
+let onUpdated: (m: any) => void = () => {};
+const refetching = new Set<number>();
+async function refetchMessage(id, use) {
+  if (refetching.has(id)) return; refetching.add(id);
+  try { const m = await api(`/api/messages/${id}`); refetching.delete(id); use(m); } catch {} finally { refetching.delete(id); }
+}
 function connect() {
-  const es = new EventSource('/api/events');
+  const es = new EventSource(`/api/events?c=${APP_ID}&t=${encodeURIComponent(threadKey() || '')}`);
+  es.addEventListener('reply_live', (e) => {
+    const l = JSON.parse(e.data); if (l.thread !== threadKey()) return;
+    if (S.loadingThread) return void lateLive.push(l);
+    if (applyLive(LIVE, l)) drawLiveSoon();
+  });
   es.addEventListener('message', (e) => {
     const m = JSON.parse(e.data);
     voiceMessage(m);
+    // The finished reply takes the place of the one being written.
+    const written = m.run_id && m.kind !== 'trace' && m.kind !== 'approval' && m.author !== 'user' && LIVE.delete(m.run_id);
+    if (written) document.querySelector(`#thread [data-live="${m.run_id}"]`)?.remove();
     if (S.loadingThread && m.thread === threadKey()) { liveBuf.set(m.id, m); return soon(); }
     if (m.thread === threadKey() && m.author !== 'user' && isArtifactMsg(m) && !S.messages.some((x) => x.id === m.id)) artifactAdded();
     if (m.thread === threadKey() && !S.messages.some((x) => x.id === m.id)) {
@@ -1840,8 +2087,10 @@ function connect() {
       const inner = $('.thread-inner', th);
       if (S.messages.length === 1) inner.innerHTML = '';
       inner.insertAdjacentHTML('beforeend', renderMessage(m, prev));
-      inner.lastElementChild?.classList.add('enter');
-      if (m.author !== 'user' && m.kind === 'text') { buzz(6); revealWords(inner.lastElementChild?.querySelector('.bubble')); }
+      if (m.kind === 'changes') requestAnimationFrame(syncBotBtns);
+      if (!written) inner.lastElementChild?.classList.add('enter');
+      if (m.author !== 'user' && m.kind === 'text') { buzz(6); if (!written) revealWords(inner.lastElementChild?.querySelector('.bubble')); }
+      drawLive();
       if (nearBottom || m.author === 'user') th.scrollTop = th.scrollHeight;
       botWorkspaceUpdate();
     }
@@ -1855,8 +2104,16 @@ function connect() {
     S.messages = S.messages.filter((x) => x.id !== id);
     document.querySelector(`#thread [data-mid="${id}"]`)?.remove();
   });
-  es.addEventListener('message_update', (e) => {
-    const m = JSON.parse(e.data);
+  es.addEventListener('trace_patch', (e) => {
+    const p = JSON.parse(e.data); if (p.thread !== threadKey()) return;
+    if (S.loadingThread) return void latePatches.push(p); // the page being loaded may or may not have it
+    const m = S.messages.find((x) => x.id === p.id); if (!m) return;
+    const body = applyTrace(m.body, p);
+    if (body === 'old') return;
+    if (body) updated({ ...m, body }); else refetchMessage(p.id, updated);
+  });
+  es.addEventListener('message_update', (e) => updated(JSON.parse(e.data)));
+  const updated = (m) => {
     if (S.loadingThread && m.thread === threadKey()) { liveBuf.set(m.id, m); return; }
     const i = S.messages.findIndex((x) => x.id === m.id);
     if (i < 0) return;
@@ -1867,16 +2124,25 @@ function connect() {
     if (el) {
       const th = $('#thread');
       const nearBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 200;
-      const before = el.querySelectorAll('.trace .steps > .step');
-      const was = [...before].map((x) => x.querySelector('.mark')?.className), wasLive = !!el.querySelector('.trace.live');
+      const was = new Map([...el.querySelectorAll<HTMLElement>('.trace [data-k]')].map((x) => [x.dataset.k, x.querySelector('.mark')?.className])), wasOpen = !!el.querySelector('.trace[open]'), wasLive = !!el.querySelector('.trace.live');
+      el.parentElement?.classList.remove('fade-in'); // that's for opening a chat; left on, each update would fade the card in again
       el.outerHTML = renderMessage(m, S.messages[i - 1]);
-      animateTrace(document.querySelector(`[data-mid="${m.id}"]`), was, wasLive, m);
+      animateTrace(document.querySelector(`[data-mid="${m.id}"]`), was, wasLive, m, wasOpen);
+      if (LOG.mid === m.id) drawLog();
       if (nearBottom) th.scrollTop = th.scrollHeight;
     }
-  });
+  };
+  onUpdated = updated;
   let pending;
   const soon = () => { clearTimeout(pending); pending = setTimeout(async () => { await refreshState(); if (S.current) updateHeaderBits(); }, 150); };
   for (const ev of ['bot_status', 'state_changed', 'approvals_changed']) es.addEventListener(ev, soon);
+  es.addEventListener('assets_scan', (e) => { storageChanged(); scanMoved(JSON.parse(e.data)); });
+  es.addEventListener('studio_changed', () => { studioChanged(); assetsChanged(); });
+  es.addEventListener('studio_job', (e) => {
+    if (EMBED) return; const j = JSON.parse(e.data), text = j.status === 'done' ? `${j.title}: ${j.note || 'done'}` : j.status === 'error' ? `${j.title} failed: ${j.note}` : ''; if (!text) return;
+    if (document.visibilityState === 'visible') toast(text.slice(0, 160), { type: j.status === 'done' ? 'ok' : 'bad', action: 'Open', onAction: () => openHome('studio') });
+    else if ('Notification' in window && Notification.permission === 'granted') { const n = new Notification('3D Studio', { body: text, icon: '/icon-192.png', tag: 'studio-' + j.id }); n.onclick = () => { window.focus(); openHome('studio'); }; }
+  });
   es.addEventListener('images_changed', () => $('.gallery .lib-inner')?.dispatchEvent(new Event('gallery-change')));
   es.addEventListener('docs_changed', () => { fileDocsChanged(); driveChanged(); $('.gallery .lib-inner')?.dispatchEvent(new Event('gallery-change')); });
   es.addEventListener('thread_reload', (e) => { if (JSON.parse(e.data).thread === threadKey()) openThread(threadKey()); });
@@ -1891,7 +2157,17 @@ function connect() {
     reloadDoc(m.blocks || []);
   });
   es.onerror = () => { setConnected(false); fetch('/api/state').then((r) => { if (r.status === 401) location.href = '/login'; }).catch(() => {}); };
-  es.onopen = () => { setConnected(true); refreshState(); if (S.current) openThread(threadKey()); };
+  let old; // no `sync` after connecting: a server from before it existed
+  es.onopen = () => { setConnected(true); clearTimeout(old); old = setTimeout(() => { if (!first) refreshState().catch(() => {}); if (!first && S.current) openThread(threadKey(), true).catch(() => {}); first = false; }, 3000); };
+  // resumed: everything missed is on its way. Otherwise (a long break, a restart, the first time) ask what changed.
+  let first = true;
+  es.addEventListener('sync', (e) => {
+    clearTimeout(old);
+    const { resumed } = JSON.parse(e.data), load = !resumed && !first; first = false;
+    if (LIVE.size) { LIVE.clear(); drawLive(); }
+    if (!resumed) refreshState().then(() => { if (S.current) updateHeaderBits(); }).catch(() => {});
+    if (load && S.current) openThread(threadKey(), true).catch(() => {});
+  });
 }
 // New replies fade in word by word (about a second at most; code blocks fade in whole). Skipped with reduced motion.
 function revealWords(el) {
@@ -1912,12 +2188,12 @@ function revealWords(el) {
   el.querySelectorAll('.codeblk').forEach((c) => { c.classList.add('w'); c.style.animationDelay = Math.round(i * step) + 'ms'; });
 }
 // Steps that just finished tick in; when the whole run finishes the bot gives a little hop.
-function animateTrace(el, was, wasLive, m) {
+function animateTrace(el, was, wasLive, m, wasOpen) {
   if (!el || m.kind !== 'trace') return;
-  el.querySelectorAll('.trace .steps > .step').forEach((st, k) => {
-    const mk = st.querySelector('.mark');
-    if (k >= was.length) st.classList.add('step-new');
-    if (mk && mk.className !== was[k] && /\b(done|error|rejected)\b/.test(mk.className)) mk.classList.add('tick');
+  if (wasOpen) el.querySelectorAll('.trace [data-k]').forEach((st) => {
+    const mk = st.querySelector('.mark'), k = st.dataset.k;
+    if (!was.has(k)) st.classList.add('step-new');
+    if (mk && was.has(k) && mk.className !== was.get(k) && /\b(done|error|rejected)\b/.test(mk.className)) mk.classList.add('tick');
   });
   if (wasLive && !el.querySelector('.trace.live')) {
     el.querySelector('.trace')?.classList.add('finished');
@@ -1964,7 +2240,7 @@ function popover(anchor, items) {
   el.className = 'popover';
   el.innerHTML = items.map(([act, label, icon]) => `<button data-act="${act}">${icon || ''}<span>${label}</span></button>`).join('');
   document.body.append(el);
-  const below = r.bottom + el.offsetHeight + 8 < innerHeight;
+  const below = r.bottom + el.offsetHeight + 8 < viewHeight();
   el.style.top = (below ? r.bottom + 6 : r.top - el.offsetHeight - 6) + 'px';
   el.style.left = Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 8)) + 'px';
 }
@@ -2018,13 +2294,14 @@ const CTX_COLORS = { 'System prompt': '#9ca3af', 'System tools': '#6366f1', 'Sys
 // Chat details: a side panel like Claude's — where the bot runs, what's using its context, its connectors.
 let infoBot = null, infoBusy = false;
 function openInfo(b) {
+  closeLog();
   infoBot = b.id;
   $('#aside').classList.remove('open');
   const el = $('#info');
   el.classList.add('open');
   loadInfo();
 }
-function closeInfo() { infoBot = null; $('#info').classList.remove('open'); }
+function closeInfo() { infoBot = null; closeLog(); $('#info').classList.remove('open'); }
 async function loadInfo() {
   const b = bot(infoBot), el = $('#info');
   if (!b || infoBusy) return;
@@ -2164,6 +2441,7 @@ function botModal(b?) {
   };
   preview();
   // Claude bots pick from the models on the Claude plan; OpenAI and Gemini bots type the model name their CLI takes (empty = its default).
+  let toLoad = []; // installed on the local host but not in memory: loaded after saving
   const loadClaudeModels = (local = false) => api(local ? '/api/models?local=1' : '/api/models').then((r) => {
     const sel = $('#f-model', el), hint = $('#f-model-hint', el);
     if (!sel || ($('#f-provider', el) as HTMLInputElement).value !== (local ? 'local' : 'claude')) return; // switched provider while loading
@@ -2175,8 +2453,9 @@ function botModal(b?) {
       return;
     }
     const known = new Set(r.models.map((m) => m.id));
+    toLoad = r.models.filter((m) => m.load);
     sel.innerHTML = `<option value="">Default</option>${mine && !known.has(mine) ? `<option value="${esc(mine)}">${esc(mine)}</option>` : ''}`
-      + r.models.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+      + r.models.map((m) => `<option value="${esc(m.id)}"${m.problem ? ' disabled' : ''}>${esc(m.name)}${m.load ? m.problem ? ' (can’t run)' : ' (not loaded)' : ''}</option>`).join('');
     (sel as HTMLInputElement).value = mine;
     hint.textContent = local ? `Models on your local model host. When it’s down, this bot ${S.data.localOnly ? 'stops and says so' : 'runs on Claude'}.` : 'Models available on your Claude plan.';
   }).catch((e) => { $('#f-model-hint', el).textContent = `Couldn’t load models (${e.message}); Default is used.`; });
@@ -2245,11 +2524,14 @@ function botModal(b?) {
       const payload = { name: ($('#f-name', el) as HTMLInputElement).value.trim(), role: ($('#f-role', el) as HTMLInputElement).value.trim(), instructions: ($('#f-instr', el) as HTMLInputElement).value, color, shape: lookShape(look),
         effort: ($('#f-effort', el) as HTMLInputElement).value, provider: ($('#f-provider', el) as HTMLInputElement).value, computer: ($('#f-computer', el) as HTMLInputElement).checked, ...(sbLoaded ? { sandbox: ($('#f-sandbox', el) as HTMLInputElement).checked } : {}), model: ($('#f-model', el) as HTMLInputElement).value.trim(), approval_rules: lines('#f-rules'), allow_rules: lines('#f-allow') };
       if (!payload.name) return toast('Give the bot a name');
+      const load = payload.provider === 'local' && payload.model !== b.model && toLoad.find((m) => m.id === payload.model);
+      if (load) payload.model = b.provider === 'local' ? b.model || '' : ''; // the bot gets the new one once it is loaded
       try {
         const saved = isNew ? await api('/api/bots', { method: 'POST', body: payload }) : await api(`/api/bots/${b.id}`, { method: 'PATCH', body: payload });
         const v = ($('#f-voice', el) as HTMLInputElement).value;
         if (v !== (el.dataset.voice || '')) await api(`/api/bots/${saved.id}/voice`, { method: 'PUT', body: { voice: v } });
         closeModal(); await refreshState(); openThread('bot:' + saved.id);
+        if (load) loadLocalModel(saved, load);
       } catch (err) { toast(err.message); }
     }
   });
@@ -2412,6 +2694,7 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.act?.startsWith('code-edit:')) { closePopover(); return codeProjectModal(projectOf(Number(t.dataset.act.slice(10)))); }
   if (t.dataset.act?.startsWith('ptb:')) { closePopover(); return newThread(Number(t.dataset.act.slice(4)), menuProject.id); }
   if (t.dataset.computer) { const cb = bot(t.dataset.computer); if (cb) return computerModal(cb); }
+  if (t.dataset.qsteer) { try { await api(`/api/messages/${t.dataset.qsteer}/queued`, { method: 'POST', body: { action: 'steer' } }); } catch (err) { toast(err.message); } return; }
   if (t.dataset.qcancel) { try { await api(`/api/messages/${t.dataset.qcancel}/queued`, { method: 'POST', body: { action: 'cancel' } }); toast('Removed from the queue'); } catch (err) { toast(err.message); } return; }
   if (t.dataset.qedit) {
     // Edit in place: the bubble becomes a text box with Save / Cancel.
@@ -2453,6 +2736,7 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.copy) { const m = S.messages.find((x) => x.id === Number(t.dataset.copy)); const ok = await clip(m?.body || ''); buzz(6); return toast(ok ? 'Copied' : 'Couldn’t copy'); }
   if (t.dataset.edit) { const m = S.messages.find((x) => x.id === Number(t.dataset.edit)); const ta = $('#msg'); if (ta && m) { (ta as HTMLInputElement).value = m.body; autosize(ta); ta.focus(); } return; }
   if (t.dataset.retry) { const m = S.messages.find((x) => x.id === Number(t.dataset.retry)); if (m) await api(`/api/threads/${encodeURIComponent(threadKey())}/messages`, { method: 'POST', body: { text: m.body } }); return; }
+  if (t.dataset.resumeRun) { (t as HTMLButtonElement).disabled = true; try { await api(`/api/runs/${t.dataset.resumeRun}/resume`, { method: 'POST', body: {} }); } catch (err) { toast(err.message); (t as HTMLButtonElement).disabled = false; } return; }
   if (t.dataset.continue) { await api(`/api/threads/${encodeURIComponent(threadKey())}/messages`, { method: 'POST', body: { text: t.textContent === 'Try again' ? 'That failed. Please try again.' : 'Continue.' } }); return; }
   if (t.dataset.speak) return speak(t);
   if (t.dataset.hit) return openThread(t.dataset.hitThread).then(() => flashMessage(Number(t.dataset.hit)));
@@ -2516,6 +2800,8 @@ document.addEventListener('click', async (e) => {
     case 'claude': return openSettings('claude'); // one settings place: opens as a section of Settings
     case 'docs': $('#side').classList.remove('open'); return openHome('documents');
     case 'images': $('#side').classList.remove('open'); return openHome('images');
+    case 'assets': $('#side').classList.remove('open'); return openHome('assets');
+    case 'studio': $('#side').classList.remove('open'); return openHome('studio');
     case 'help': $('#side').classList.remove('open'); return openHelp();
     case 'plan-toggle': S.planFirst = !S.planFirst; t.classList.toggle('on', S.planFirst); t.setAttribute('aria-pressed', String(S.planFirst)); return toast(S.planFirst ? 'Plan first: the bot plans, you approve once, then it runs' : 'Plan first off', { ms: 2500 });
     case 'artifacts': return openArtifacts();
@@ -2535,10 +2821,10 @@ document.addEventListener('click', async (e) => {
     case 'appearance': return openSettings('appearance'); // one settings place: opens as a section of Settings
     case 'language': return openSettings('language'); // one settings place: opens as a section of Settings
     case 'attach': return $('#file-pick').click();
-    case 'dictate': return toggleDictation(t);
-    case 'voice-mode': return voiceMode();
+    case 'dictate': return toggleDictation();
+    case 'voice-mode': { leaveDictation(); const b = bot(S.current?.id); return b && S.current?.type === 'bot' ? startLive({ api, thread: threadKey(), bot: b, character: { color: b.color, ...outfit(b) }, toast, older: voiceMode }) : voiceMode(); }
     case 'camera': return cameraModal();
-    case 'voice': { const b = bot(S.current?.id); return b && startVoice({ api, thread: threadKey(), botName: b.name, avatarHtml: avatar(b, 28), character: { color: b.color, ...outfit(b) }, toast }); }
+    case 'voice': { leaveDictation(); const b = bot(S.current?.id); return b && startVoice({ api, thread: threadKey(), botName: b.name, avatarHtml: avatar(b, 28), character: { color: b.color, ...outfit(b) }, toast }); }
     case 'mfa': return openSettings('mfa'); // one settings place: opens as a section of Settings
     case 'server': return openSettings('chats'); // the old Server settings page is now several Settings panes
     case 'log': return openSettings('log'); // one settings place: opens as a section of Settings
@@ -2573,29 +2859,7 @@ document.addEventListener('click', async (e) => {
     case 'new-code-project': return codeProjectModal();
     case 'code-pane': return toggleCodePane();
     case 'side-recent': S.data.sideOrder = null; renderSide(); return api('/api/side-order', { method: 'PUT', body: { order: null } });
-    case 'model-menu': {
-      e.stopPropagation(); closePopover();
-      const r = t.getBoundingClientRect(), el = document.createElement('div');
-      el.className = 'popover effort-pop model-pop';
-      el.innerHTML = '<div class="pop-hint">Loading models…</div>';
-      document.body.append(el);
-      const place = () => placePop(el, r);
-      place();
-      const models = await loadModels();
-      if (!el.isConnected) return;
-      if (!models) { el.innerHTML = '<div class="pop-hint">Couldn’t load models. Default is used.</div>'; return; }
-      el.innerHTML = [['', 'Default'], ...models.map((m) => [m.id, m.name])].map(([v, l]) => `<button data-model="${esc(v)}" aria-pressed="${(cur.model || '') === v}">${(cur.model || '') === v ? ICON.check : '<i></i>'}<span>${esc(l)}</span></button>`).join('')
-        + '<div class="pop-hint">Models available on your Claude plan.</div>';
-      place();
-      el.addEventListener('click', async (ev) => {
-        const o = closestHtml(ev.target, '[data-model]'); if (!o) return;
-        closePopover(); buzz(8);
-        await api(`/api/bots/${cur.id}`, { method: 'PATCH', body: { model: o.dataset.model } });
-        await refreshState(); renderMain();
-        toast(`${cur.name} now uses ${o.textContent.trim()}`);
-      });
-      return;
-    }
+    case 'model-menu': e.stopPropagation(); closePopover(); return modelMenu(t, cur);
     case 'effort-menu': {
       e.stopPropagation(); closePopover();
       const r = t.getBoundingClientRect(), el = document.createElement('div');
@@ -2637,13 +2901,23 @@ document.addEventListener('change', async (e) => {
 });
 document.addEventListener('toggle', (e) => {
   if ((e.target as Element).matches?.('details.trace')) {
-    const id = Number(closestHtml(e.target, '[data-mid]').dataset.mid); (e.target as HTMLDetailsElement).open ? openTraces.add(id) : openTraces.delete(id);
+    const id = Number(closestHtml(e.target, '[data-mid]').dataset.mid); 
     const lazy = (e.target as HTMLDetailsElement).open && (e.target as HTMLElement).querySelector(':scope > .steps[data-lazy]'), m = lazy && S.messages.find((x) => x.id === id);
     if (m) { lazy.innerHTML = traceSteps(m); lazy.removeAttribute('data-lazy'); }
   }
 }, true);
+// While you type, the server gets the bot ready, so the reply starts sooner. At most one call every 700 ms.
+let warmAt = 0, warmTimer: any = null;
+function warmSoon() {
+  if (warmTimer || attachments.length || S.planFirst || CM.draft || !/^(bot|t):/.test(threadKey() || '')) return;
+  warmTimer = setTimeout(() => {
+    warmTimer = null;
+    const draft = ($('#msg') as HTMLTextAreaElement | null)?.value.trim(), key = threadKey(); if (!draft || !key) return;
+    warmAt = Date.now(); api(`/api/threads/${encodeURIComponent(key)}/warm`, { method: 'POST', body: { draft: draft.slice(0, 200) } }).catch(() => {});
+  }, Math.max(0, warmAt + 700 - Date.now()));
+}
 document.addEventListener('input', (e) => {
-  if ((e.target as HTMLElement).id === 'msg') { autosize(e.target); slashHint((e.target as HTMLInputElement).value); mentionHint(e.target); }
+  if ((e.target as HTMLElement).id === 'msg') { warmSoon(); autosize(e.target); slashHint((e.target as HTMLInputElement).value); mentionHint(e.target); }
   if ((e.target as HTMLElement).id === 'side-search') { sideQuery = (e.target as HTMLInputElement).value.trim().toLowerCase(); refreshSideOnly(); }
 });
 let searchSeq = 0, searchTimer;
@@ -2677,13 +2951,16 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     // A half-typed command with the list open: Enter picks the top match.
     const first = document.querySelectorAll('#slash-hint [data-slash]')[slashSel], v = (e.target as HTMLInputElement).value.trim();
-    if (first && /^\/[\w:.-]*$/.test(v) && !SLASH.some(([c]) => c === v.toLowerCase()) && !botCmds.get(S.current?.id)?.list.some((x) => x.cmd === v)) return (first as HTMLElement).click(); ($('#composer') as HTMLFormElement).requestSubmit();
+    if (first && /^\/[\w:.-]*$/.test(v) && !SLASH.some(([c]) => c === v.toLowerCase()) && !botCmds.get(S.current?.id)?.list.some((x) => x.cmd === v)) return (first as HTMLElement).click(); steerNext = e.ctrlKey || e.metaKey; ($('#composer') as HTMLFormElement).requestSubmit();
   }
 });
+let steerNext = false; // Ctrl+Enter: into the running task
 document.addEventListener('submit', async (e) => {
   if ((e.target as HTMLElement).id !== 'composer') return;
   e.preventDefault();
   $('#mention-hint')?.remove();
+  const steer = steerNext; steerNext = false;
+  if (dictating()) return finishDictation(); // the words go in the box first; sending is a separate step
   if (CM.draft) return codeDraftSend();
   const ta = $('#msg'); let text = (ta as HTMLInputElement).value.trim();
   if (!attachments.length && runSlash(text)) { (ta as HTMLInputElement).value = ''; autosize(ta); $('#slash-hint')?.remove(); return; }
@@ -2696,7 +2973,7 @@ document.addEventListener('submit', async (e) => {
   sendBtn?.classList.remove('launch'); void sendBtn?.offsetWidth; sendBtn?.classList.add('launch');
   buzz(10);
   (ta as HTMLInputElement).value = ''; autosize(ta); $('#slash-hint')?.remove(); sessionDraft.delete(threadKey()); attachments = []; drawAttachments();
-  try { await api(`/api/threads/${encodeURIComponent(threadKey())}/messages`, { method: 'POST', body: { text, files } }); kept.forEach((a) => a.preview && URL.revokeObjectURL(a.preview)); }
+  try { await api(`/api/threads/${encodeURIComponent(threadKey())}/messages`, { method: 'POST', body: { text, files, ...(steer ? { steer: true } : {}) } }); kept.forEach((a) => a.preview && URL.revokeObjectURL(a.preview)); }
   catch (err) { if (err.offline) { queueSend(threadKey(), text, files); return; } (ta as HTMLInputElement).value = text; attachments = kept; drawAttachments(); sendError(err.message); }
 });
 // A failed send stays visible above the box (your text is put back) until you retry or type.
@@ -2729,7 +3006,7 @@ window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
   if (/^(bot|room|t):\d+$/.test(h) && h !== threadKey()) openThread(h);
   else if (h === 'home' && S.home !== true) openHome();
-  else if (['documents', 'images'].includes(h) && !EMBED) openHome(h);
+  else if (['documents', 'images', 'assets', 'studio'].includes(h) && !EMBED) openHome(h);
   else if (/^help(\/|$)/.test(h) && !EMBED) { const [, p, a] = h.split('/'); if (S.home !== 'help' || (p || 'index') !== S.helpPage || (a || '') !== S.helpAt) openHelp(p, a); }
   else if (h === 'files') openDrive();
 });
@@ -2741,7 +3018,7 @@ const V: { doc: any; fileId: any; follow: boolean; code: boolean; dirty: boolean
 const isWordName = (n) => /\.(docx|odt|rtf)$/i.test(n);
 // Word documents shown as HTML (pandoc on the server): no scripts run; editing turns the page itself editable.
 const wordPage = (html, editing) => `<!doctype html><meta charset=utf-8><style>body{font:16px/1.55 Georgia,serif;max-width:46em;margin:2em auto;padding:0 1.5em;color:#222;background:#fff}${editing ? 'body{outline:none;min-height:80vh}' : ''}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}img{max-width:100%}</style><body${editing ? ' contenteditable="true"' : ''}>${html}</body>`;
-const previewKind = (f) => isImage(f) ? 'image' : /pdf$/.test(f.type) ? 'pdf' : /\.html?$/i.test(f.name) ? 'html'
+const previewKind = (f) => is3d(f.name) ? 'model' : is3dSource(f.name) ? 'model-source' : isImage(f) ? 'image' : /pdf$/.test(f.type) ? 'pdf' : /\.html?$/i.test(f.name) ? 'html'
   : /\.(docx?|xlsx?|pptx?|od[tsp]|rtf)$/i.test(f.name) ? 'office' : /^text\/|json$/.test(f.type) || /\.(csv|md|txt|log|json)$/i.test(f.name) ? 'text' : 'none';
 const pdfUrl = (f) => `/api/preview/${f.id}`;
 async function openViewer(fileId, docId) {
@@ -2756,7 +3033,7 @@ async function drawViewer() {
   const el = $('#docpane'), f = viewerFile(), d = V.doc;
   if (!f) return closeDoc();
   const kind = previewKind(f);
-  el.classList.add('open'); el.classList.toggle('wide', kind === 'html');
+  el.classList.add('open'); el.classList.toggle('wide', kind === 'html' || kind === 'model');
   el.innerHTML = `<header class="viewer-head">
       <div class="viewer-title">${ICON.file}<b title="${esc(f.name)}">${esc(f.name)}</b></div>
       ${d && d.versions.length > 1 ? `<select class="viewer-ver" aria-label="Version">${d.versions.map((v) => `<option value="${v.id}" ${v.id === f.id ? 'selected' : ''}>v${v.version}${v.id === d.latest.id ? ' (latest)' : ''} · ${esc(v.authorName || '')} · ${timeAgo(v.at)}</option>`).join('')}</select>` : ''}
@@ -2780,6 +3057,8 @@ async function drawViewer() {
       : kind === 'pdf' || kind === 'office' ? `<div class="viewer-wait">${kind === 'office' ? 'Making a preview…' : ''}</div><iframe title="Preview of ${esc(f.name)}" src="${kind === 'pdf' ? fileUrl(f) : pdfUrl(f)}#view=FitH"></iframe>`
       : kind === 'html' ? `<iframe class="html-frame${V.code ? ' editing' : ''}" title="${V.code ? 'Editing' : 'Preview of'} ${esc(f.name)}" sandbox="${V.code ? 'allow-same-origin' : 'allow-scripts allow-forms allow-modals allow-popups'}"></iframe>`
       : kind === 'text' ? '<pre class="viewer-text">Loading…</pre>'
+      : kind === 'model' ? '<div class="viewer-3d"></div>'
+      : kind === 'model-source' ? `<div class="viewer-none">Convert this file to GLB to view it here.<br><button class="btn primary" data-studio-convert="${f.id}">Convert with Blender on my PC</button><br><a class="btn ghost" href="${fileUrl(f)}?download=1" download>${ICON.download} Download</a></div>`
       : `<div class="viewer-none">No preview for this kind of file.<br><a class="btn" href="${fileUrl(f)}?download=1" download>${ICON.download} Download ${esc(f.name)}</a></div>`}</div>`;
   if (V.word) {
     const r = await api(`/api/preview-html/${f.id}`).catch((e) => ({ error: e.message }));
@@ -2806,6 +3085,12 @@ async function drawViewer() {
       if (w?.html != null) { $('.viewer-body', el).innerHTML = `<iframe class="word-frame" title="Preview of ${esc(f.name)}" sandbox=""></iframe>`; ($('.word-frame', el) as HTMLIFrameElement).srcdoc = wordPage(w.html, false); $('.viewer-bar a[href*="/api/preview/"]', el)?.remove(); }
       else $('.viewer-body', el).innerHTML = `<div class="viewer-none">${esc(e.error || 'Preview unavailable.')}<br><a class="btn" href="${fileUrl(f)}?download=1" download>${ICON.download} Download</a></div>`;
     }
+  }
+  if (kind === 'model') {
+    const box = $('.viewer-3d', el), composer = () => { const c = $('#msg'); if (!c) toast('Open a chat first, then add your note'); return c as HTMLTextAreaElement | null; };
+    await mountViewer(box as HTMLElement, { ...f, version: f.version }, { versions: d?.versions || [],
+      onNote: ({ text, image }) => { const c = composer(); if (!c) return; c.value = (c.value.trim() ? c.value.trimEnd() + '\n\n' : '') + text; autosize(c); addFiles([new File([image], 'note-on-model.png', { type: 'image/png' })]); c.focus(); toast('Added to your message'); },
+      onSnapshot: (pics) => { if (composer()) addFiles(pics.map((p) => new File([p.blob], p.name, { type: 'image/png' }))); } });
   }
   if (kind === 'text') {
     const t = await fetch(fileUrl(f)).then((r) => r.text()).catch(() => '');
@@ -2992,7 +3277,7 @@ applyTheme();
   const first = Object.entries<{at:number}>(S.data.last).sort((a, b) => b[1].at - a[1].at)[0]?.[0];
   if (/^(bot|room|t):\d+$/.test(hash)) openThread(hash);
   else if (hash === 'files' && !EMBED) { openHome(); openDrive({ view: 'files' }); }
-  else if (!EMBED && ['documents', 'images'].includes(hash)) openHome(hash);
+  else if (!EMBED && ['documents','images','assets','studio'].includes(hash)) openHome(hash);
   else if (!EMBED && /^help(\/|$)/.test(hash)) { const [, p, a] = hash.split('/'); openHelp(p, a); }
   else if (!EMBED && (hash === 'home' || !hash)) openHome();
   else if (hash === 'code' && !EMBED) newCodeThread();
@@ -3281,7 +3566,7 @@ function paneMenu(x, y, from) {
   const fr = from && from !== 'main' ? document.querySelector(`.pane-frame[data-pane="${from}"]`)?.getBoundingClientRect() : null;
   const px = (fr?.left || 0) + x, py = (fr?.top || 0) + y;
   el.style.left = Math.max(8, Math.min(px - el.offsetWidth, innerWidth - el.offsetWidth - 8)) + 'px';
-  el.style.top = Math.max(8, Math.min(py, innerHeight - el.offsetHeight - 8)) + 'px';
+  el.style.top = Math.max(8, Math.min(py, viewHeight() - el.offsetHeight - 8)) + 'px';
   el.insertAdjacentHTML('beforeend', `<button data-pn="shortcuts">${ICON.keyboard}<span>Keyboard shortcuts</span><kbd>${esc(kbLabel(kbGet('shortcuts')))}</kbd></button>`);
   el.addEventListener('click', (ev) => { const b = closestHtml(ev.target, '[data-pn]'); if (!b) return; closePopover(); paneDo(b.dataset.pn, from); });
 }
@@ -3390,18 +3675,20 @@ document.addEventListener('click', (e) => {
 });
 
 // ---------- Home ----------
-function openHome(page = 'home') {
+export function openHome(page = 'home', keepWindow = false) {
+  if (EMBED && page !== 'home') { parent.location.hash = page; return; } // a split pane shows chats only: pages open in the main window
   // Documents moved into Files: old links and shortcuts open Files → Documents.
   if (page === 'documents') { openHome(); return openDrive({ view: 'documents' }); }
   chatsOnly = false;
-  closeDrive();
-  const section = page === 'documents' || page === 'images' || page === 'help' ? page : 'home';
+  closeDrive(); if (!keepWindow) closeModal(true); // Settings and other windows would stay on top of the page
+  const section = page === 'documents' || (['images', 'assets', 'studio'].includes(page) && feat(page)) || page === 'help' ? page : 'home';
   const prev = threadKey(); if (prev) sessionDraft.set(prev, ($('#msg') as HTMLTextAreaElement)?.value || '');
   if (BR.bot) closeDoc();
   if ($('#home-q')) S.homeDraft = ($('#home-q') as HTMLInputElement).value;
   S.current = null; S.home = section === 'home' ? true : section; S.messages = []; CM.draft = null; setCodeMode(false);
   history.replaceState(null, '', '#' + section + (section === 'help' && S.helpPage && S.helpPage !== 'index' ? '/' + S.helpPage + (S.helpAt ? '/' + S.helpAt : '') : ''));
-  if (!EMBED) paneMainKey?.('home');
+  if (!EMBED) { paneMainKey?.('home'); if (PN.zoom || PN.focus !== 'main') { PN.zoom = null; PN.focus = 'main'; panesLayout(); } } // not behind a zoomed pane
+  closeInfo(); $('#side').classList.remove('open'); $('#aside').classList.remove('open');
   renderSide(); renderMain();
 }
 function greeting() { const h = new Date().getHours(); return h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; }
@@ -3434,12 +3721,12 @@ function renderHome() {
         ${d.approvals.length ? card(`${ICON.lock} Needs you`, d.approvals.map((a) => row(a.thread, avatar(bot(a.bot_id), 30), esc(bot(a.bot_id)?.name || 'Bot'), esc(describeTool(a.tool, a.input)), `<span class="muted">${timeAgo(a.created_at)}</span>`)).join(''), 'urgent wide') : ''}
         ${working.length ? card('Working now', working.map((b) => row('bot:' + b.id, avatar(b, 30), esc(b.name), esc(b.status.label || 'Working…'), '<span class="dot working"></span>')).join('')) : ''}
         ${unread.length ? card('Unread', unread.map((it) => row(it.key, it.av, esc(it.name), esc(it.last.text), `<span class="muted">${stamp(it.last.at)}</span>`)).join('')) : ''}
-        <section class="home-card" id="home-goals"><h3>Shared objectives</h3>${SKEL}</section>
+        ${feat('tasks') ? `<section class="home-card" id="home-goals"><h3>Shared objectives</h3>${SKEL}</section>` : ''}
         <section class="home-card" id="home-digest"><h3>Last 24 hours</h3>${SKEL}</section>
-        ${card('Routines', (ranToday.length ? ranToday.map((r) => row('bot:' + r.bot_id, avatar(bot(r.bot_id), 30), esc(bot(r.bot_id)?.name || 'Bot'), esc(r.prompt.slice(0, 80)), `<span class="muted">ran ${clock(r.last_run)}</span>`)).join('') : '<div class="muted">Nothing has run yet today.</div>')
+        ${!feat('routines') ? '' : card('Routines', (ranToday.length ? ranToday.map((r) => row('bot:' + r.bot_id, avatar(bot(r.bot_id), 30), esc(bot(r.bot_id)?.name || 'Bot'), esc(r.prompt.slice(0, 80)), `<span class="muted">ran ${clock(r.last_run)}</span>`)).join('') : '<div class="muted">Nothing has run yet today.</div>')
           + (d.upNext.length ? `<div class="home-next">Next: ${d.upNext.slice(0, 3).map((r) => `<span>${whenNext(r.next)} · ${esc(bot(r.bot_id)?.name || '')}</span>`).join('')}</div>` : ''))}
         <section class="home-card home-localai" id="home-localai" hidden></section>
-        <section class="home-card" id="home-learn"><h3>Learning this week</h3>${SKEL}</section>
+        ${feat('memory') ? `<section class="home-card" id="home-learn"><h3>Learning this week</h3>${SKEL}</section>` : ''}
         ${card('Recent conversations', recent.map((it) => row(it.key, it.av, esc(it.name), esc((it.last.author === 'user' ? 'You: ' : '') + it.last.text), `<span class="muted">${stamp(it.last.at)}</span>`)).join('') || `<div class="empty-art">${cloudArt('calm')}<b>No chats yet</b><span>Ask a bot something above to get started.</span></div>`, 'wide timeline')}
       </div>
     </div></div>`;
@@ -3475,17 +3762,17 @@ function paletteItems() {
   const cur = bot(S.current?.id);
   if (cur && S.current?.type === 'bot') out.push(['new-thread', `New thread with ${cur.name}`, 'Action', ICON.compose], ['routines', `${cur.name}’s routines`, 'Action', ICON.clock],
     ['memory', `${cur.name}’s memory`, 'Action', ICON.book], ['plugins', `${cur.name}’s plugins`, 'Action', ICON.plug], ['edit-bot', `${cur.name} settings`, 'Action', ICON.gear], ['voice', `Voice chat with ${cur.name}`, 'Action', ICON.voice]);
-  out.push(['dashboard','Mission Control · Missions and insights','Open',ICON.home], ['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['images', 'Images', 'Open', IMG_ICON], ['help', 'Help', 'Open', HELP_ICON], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave],
+  out.push(['dashboard','Mission Control · Missions and insights','Open',ICON.home], ['new-bot', 'New bot', 'Action', ICON.plus], ['new-room', 'New group chat', 'Action', ICON.plus], ['drive', 'Files', 'Open', ICON.folder], ['images', 'Images', 'Open', IMG_ICON], ['assets', 'Assets', 'Open', ASSET_ICON], ['studio', '3D Studio', 'Open', CUBE], ['help', 'Help', 'Open', HELP_ICON], ['docs', 'Documents', 'Open', ICON.book], ['set:autoapprove', 'Auto-approve', 'Open', ICON.check], ['set:skills', 'Skills', 'Open', ICON.box], ['set:connectors', 'Custom connectors (MCP)', 'Open', ICON.plug], ['set:dream', 'Self-review', 'Open', ICON.book], ['voice-mode', 'Voice mode', 'Action', ICON.wave], ['set:journal', 'Change journal', 'Open', ICON.clock],
     ['appearance', 'Appearance and themes', 'Settings', ICON.gear],  ['log', 'Activity log', 'Open', ICON.clock],
-    ['market', 'Connectors', 'Open', ICON.grid], ['cc-plugins', 'Plugins & skills', 'Open', ICON.plug], ['shortcuts', 'Keyboard shortcuts', 'Help', ICON.keyboard], ['panel', 'Approvals and activity', 'Open', ICON.bell], ['side-slim', document.body.classList.contains('side-slim') ? 'Full sidebar' : 'Slim sidebar (icons only)', 'Action', ICON.sidebar]);
-  return out;
+    ['market', 'Connectors', 'Open', ICON.grid], ['cc-plugins', 'Plugins & skills', 'Open', ICON.plug], ['set:features', 'Turn features on or off', 'Settings', ICON.check], ['shortcuts', 'Keyboard shortcuts', 'Help', ICON.keyboard], ['panel', 'Approvals and activity', 'Open', ICON.bell], ['side-slim', document.body.classList.contains('side-slim') ? 'Full sidebar' : 'Slim sidebar (icons only)', 'Action', ICON.sidebar]);
+  return out.filter(([act]) => actOn(act));
 }
 function openPalette() {
   if (document.querySelector('.palette')) return;
   modal(`<div class="palette"><label class="search pal-search">${ICON.search}<input id="pal-q" placeholder="Jump to a bot, thread or action…" autocomplete="off"></label><div class="pal-list" id="pal-list"></div>
     <div class="pal-hint">↑↓ to move · Enter to open · Esc to close · type 2+ letters to search chats, files, document titles, team memory and tasks</div></div>`, { cls: 'pal-modal' });
   const base = paletteItems(), seen = new Set(base.map((i) => i[0]));
-  for (const [g, list] of SET_NAV) for (const [k, l, ic] of list) if (!seen.has('set:' + k)) base.push(['set:' + k, l, 'Settings · ' + g, ic]);
+  for (const [g, list] of SET_NAV) for (const [k, l, ic] of list) if (!seen.has('set:' + k) && actOn('set:' + k)) base.push(['set:' + k, l, 'Settings · ' + g, ic]);
   const recentActs = (() => { try { return JSON.parse(localStorage.palRecent || '[]'); } catch { return []; } })();
   const recent = recentActs.map((a) => base.find((i) => i[0] === a)).filter(Boolean).map((i) => [i[0], i[1], 'Recent', i[3]]);
   const items = [...recent, ...base.filter((i) => !recentActs.includes(i[0]))];
@@ -3560,11 +3847,12 @@ new MutationObserver(() => applyAsideFilter()).observe(document.getElementById('
 
 // ---------- Settings: one window, every setting in it ----------
 const SET_NAV: [string, [string, string, string, () => unknown][]][] = [
-  ['Personal', [['language', 'Language', ICON.globe, () => languageModal()], ['notify', 'Notifications', ICON.bell, () => notifyPane()], ['shortcuts', 'Keyboard shortcuts', ICON.keyboard, () => shortcutsModal()], ['appearance', 'Appearance', ICON.gear, () => appearanceModal()]]],
-  ['Accounts', [['claude', 'Claude account', ICON.plug, () => claudeModal()], ['localmodel', 'Local model host', ICON.monitor, () => localModelModal()], ['openai', 'ChatGPT plan', ICON.plug, () => providerModal('openai')], ['gemini', 'Google plan (Gemini)', ICON.plug, () => providerModal('gemini')], ['mfa', 'Two-factor sign-in', ICON.lock, () => mfaModal()]]],
-  ['Bots', [['chats', 'Chats and limits', ICON.clock, () => serverModal('chats')], ['computers', 'Bot computers', ICON.monitor, () => serverModal('computers')], ['autoapprove', 'Auto-approve', ICON.check, () => autoApprovePage()], ['dream', 'Self-review', ICON.book, () => dreamPage()], ['skills', 'Skills', ICON.box, () => skillsPage()], ['you', 'About you', ICON.book, () => youPage()], ['connectors', 'Custom connectors', ICON.plug, () => connectorsPage()]]],
+  ['Nimbus', [['features', 'Features', ICON.check, () => featuresPage()]]],
+  ['Personal', [['language', 'Language', ICON.globe, () => languageModal()], ['dictation', 'Dictation', ICON.mic, () => dictationModal()], ['notify', 'Notifications', ICON.bell, () => notifyPane()], ['shortcuts', 'Keyboard shortcuts', ICON.keyboard, () => shortcutsModal()], ['appearance', 'Appearance', ICON.gear, () => appearanceModal()]]],
+  ['Accounts', [['claude', 'Claude account', ICON.plug, () => claudeModal()], ['usage', 'Usage', ICON.clock, () => usageModal()], ['localmodel', 'Local model host', ICON.monitor, () => localModelModal()], ['openai', 'ChatGPT plan', ICON.plug, () => providerModal('openai')], ['gemini', 'Google plan (Gemini)', ICON.plug, () => providerModal('gemini')], ['git', 'Git, Linear and Jira', ICON.plug, () => gitAccountsModal()], ['mfa', 'Two-factor sign-in', ICON.lock, () => mfaModal()]]],
+  ['Bots', [['chats', 'Chats and limits', ICON.clock, () => serverModal('chats')], ['computers', 'Bot computers', ICON.monitor, () => serverModal('computers')], ['pc', 'Your PC', ICON.monitor, () => serverModal('pc')], ['autoapprove', 'Auto-approve', ICON.check, () => autoApprovePage()], ['dream', 'Self-review', ICON.book, () => dreamPage()], ['skills', 'Skills', ICON.box, () => skillsPage()], ['you', 'About you', ICON.book, () => youPage()], ['connectors', 'Custom connectors', ICON.plug, () => connectorsPage()]]],
   ['Automation', [['watchdog', 'Watchdog', ICON.monitor, () => watchdogPage()], ['routing', 'Model routing', ICON.plug, () => routingPage()], ['journal', 'Change journal', ICON.clock, () => journalPage()], ['playbooks', 'Playbooks', ICON.check, () => playbooksPage()], ['handoffs', 'Hand-offs', ICON.plug, () => chainsPage()], ['facts', 'Team memory', ICON.book, () => factsPage()], ['budgets', 'Budgets', ICON.clock, () => budgetsPage()]]],
-  ['Server', [['updates', 'Updates', ICON.download, () => updatesPage()], ['memory', 'Memory and compaction', ICON.book, () => serverModal('memory')], ['security', 'Trusted bots and sandbox', ICON.lock, () => serverModal('security')], ['nbackup', 'Nimbus backup', ICON.box, () => serverModal('nbackup')], ['status', 'System status', ICON.monitor, () => statusPage()], ['usage', 'Usage history', ICON.clock, () => usagePage()], ['log', 'Activity log', ICON.clock, () => activityLogModal()]]],
+  ['Server', [['updates', 'Updates', ICON.download, () => updatesPage()], ['assetstorage', 'Asset storage', ASSET_ICON, () => renderStorage()], ['memory', 'Memory and compaction', ICON.book, () => serverModal('memory')], ['security', 'Trusted bots and sandbox', ICON.lock, () => serverModal('security')], ['status', 'System status', ICON.monitor, () => statusPage()], ['usage', 'Usage history', ICON.clock, () => usagePage()], ['log', 'Activity log', ICON.clock, () => activityLogModal()]]],
   ['Help', [['new', 'What’s new', ICON.book, () => whatsNew()], ['docs', 'Documents (in Files)', ICON.book, () => { closeModal(true); openHome('documents'); }], ['tour', 'Take the tour', ICON.home, () => { closeModal(true); setTimeout(() => tour(), 200); }]]],
 ];
 function notifyPane() {
@@ -3577,14 +3865,16 @@ function notifyPane() {
 const phoneSettings = matchMedia('(max-width: 760px), (max-height: 500px) and (pointer: coarse)');
 window.nimbusSettingsBack = () => {
   const dialog = document.querySelector('#modal-root .scrim:not(.closing) > .set-modal');
-  if (!dialog) return false;
+  if (!dialog) return codeBack();
   if (phoneSettings.matches && dialog.classList.contains('set-detail')) (dialog.querySelector('[data-set-back]') as HTMLElement).click();
   else closeModal(true);
   return true;
 };
 const SETTINGS_JUMPS = ['docs', 'tour'];
 function openSettings(key = null, render = null) {
-  const initial = key || (SETTINGS_JUMPS.includes(localStorage.setKey) ? 'appearance' : localStorage.setKey) || 'appearance';
+  if (key && !actOn('set:' + key)) key = 'features';
+  const saved = localStorage.setKey && !actOn('set:' + localStorage.setKey);
+  const initial = key || (saved || SETTINGS_JUMPS.includes(localStorage.setKey) ? 'appearance' : localStorage.setKey) || 'appearance';
   closeModal(true);
   setTimeout(() => {
     const el = modal(`<header class="set-phone-head">
@@ -3627,7 +3917,7 @@ function openSettings(key = null, render = null) {
       const q = find.value.trim().toLowerCase();
       el.querySelectorAll('.set-group').forEach((g) => {
         let any = false;
-        g.querySelectorAll('button').forEach((btn) => { const hit = !q || (g.querySelector('small').textContent + ' ' + btn.textContent).toLowerCase().includes(q); btn.hidden = !hit; any = any || hit; });
+        g.querySelectorAll('button').forEach((btn) => { const hit = actOn('set:' + btn.dataset.set) && (!q || (g.querySelector('small').textContent + ' ' + btn.textContent).toLowerCase().includes(q)); btn.hidden = !hit; any = any || hit; });
         g.hidden = !any;
       });
       el.querySelector('.set-empty').hidden = !!nav.querySelector('.set-group:not([hidden])');
@@ -3722,4 +4012,4 @@ function openSettings(key = null, render = null) {
   document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
 })();
 
-export { $, ART, SKEL, askConfirm, ED, ICON, JUST, S, V, api, applyTheme, avatar, bot, buzz, clip, closeInfo, closeModal, connect, copyText, describeTool, download, esc, fmtSize, getPrefs, md, modal, openThread, refreshState, renderMain, stamp, stopBrowserView, stopEditor, svg, timeAgo, toast, userName };
+export { openViewer, openSettings, $, ART, SKEL, askConfirm, ED, ICON, JUST, S, V, api, applyTheme, avatar, bot, buzz, clip, closeInfo, closeModal, connect, copyText, describeTool, download, esc, fmtSize, getPrefs, md, modal, openThread, refreshState, renderMain, stamp, stopBrowserView, stopEditor, svg, timeAgo, toast, userName };

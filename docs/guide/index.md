@@ -23,9 +23,13 @@ Nimbus is your own team of AI bots, running on your server. You chat with them i
 | **Files → Documents** | [Live documents](files-documents.md) bots write while you watch |
 | **Files** | Every file in your chats |
 | **Images** | The [gallery](images.md) of pictures bots made |
+| **3D Studio** | [3D models, and Blender, Unreal and WanGP](3d-studio.md) on your PC |
+| **Assets** | Everything bots made, and your own files from [a folder or shared drive](asset-storage.md) |
 | **Automations** | [Routines, playbooks and hand-offs](automations.md) |
 | **Memory** | [What your bots know](memory.md) about you and your work |
 | **Help** | This guide |
+
+Don't need all of it? [Turn features off](features.md) in **Settings → Features** and they leave the sidebar.
 
 Press **Ctrl+K** (or **Jump to…** at the top) to open anything by typing its name.
 

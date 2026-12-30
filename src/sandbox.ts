@@ -18,6 +18,7 @@ import net from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getSetting, DATA_DIR } from './db.js';
+import { store } from './assetdir.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOME = os.homedir();
@@ -170,7 +171,7 @@ export function wrap(cmd, args, botDir, { sharedLogin = false, work = [], chdir 
   }
   rw(own); rw(proj);
   // Chat attachments this prompt names, read-only (the rest of the uploads folder stays hidden from the box).
-  for (const f of files) { const a = path.resolve(f); if (a.startsWith(path.join(DATA_DIR, 'uploads') + path.sep) && fs.existsSync(a)) ro(a); }
+  for (const f of files) { const a = path.resolve(f); if ((a.startsWith(path.join(DATA_DIR, 'uploads') + path.sep) || (store.online && a.startsWith(path.resolve(store.dir) + path.sep))) && fs.existsSync(a)) ro(a); }
   for (const h of homeRw) { const p = path.join(HOME, h); fs.mkdirSync(p, { recursive: true }); rw(p); }
   for (const w of work) { rw(path.resolve(w)); const wp = projectDir(path.resolve(w)); fs.mkdirSync(wp, { recursive: true }); rw(wp); }
   b.push('--bind', claudeJson, path.join(HOME, '.claude.json'));

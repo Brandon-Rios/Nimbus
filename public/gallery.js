@@ -1,13 +1,13 @@
 // Generated from src/public/gallery.ts by npm run build. Edit the TypeScript source.
 import { closestHtml } from './dom.js';
-// Images: every image made in Nimbus, as a page like Documents (library.js). Server: GET /api/drive/images.
-// "Made by bots" is the default view (images bots generated, from their own image tool or make-image);
-// "All images" adds every other picture in chats and My files. Grouped by day, filter by bot, search the
+// Images: the pictures in your chats, as a page like Documents (library.js). Server: GET /api/drive/images.
+// Views: All, You sent, From bots. Grouped by day and by who sent them, with a badge on each; filter by bot, search the
 // descriptions; a viewer with ← → between images, the description, the chat it came from and Download.
 import { api, avatar, bot, clip, download, esc, fmtSize, ICON, openThread, svg, timeAgo, toast } from './app.js';
 // A plain string, not svg(): app.js imports this module before its own helpers exist.
 const IMG_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>';
-const G = { view: 'made', bot: '', q: '', offset: 0, items: [], total: 0, seq: 0 };
+const G = { view: 'all', bot: '', q: '', offset: 0, items: [], total: 0, seq: 0 };
+const VIEWS = { all: 'All', sent: 'You sent', made: 'From bots' };
 export { IMG_ICON };
 const fileUrl = (i) => `/api/files/${i.upload}/${encodeURIComponent(i.name)}`;
 function dayLabel(sec) {
@@ -30,7 +30,7 @@ export function renderGallery(main) {
       <div class="lib-tools"><h2>Images <span data-total></span></h2>
         <label>${ICON.search}<input type="search" aria-label="Search images" placeholder="Search tags, descriptions and chats" maxlength="200"></label>
         <select aria-label="Filter by bot" data-gal-bot><option value="">All bots</option></select></div>
-      <div class="lib-views"><button data-gal-view="made">Made by bots</button><button data-gal-view="all">All images</button></div>
+      <div class="lib-views"><button data-gal-view="all">All</button><button data-gal-view="sent">You sent</button><button data-gal-view="made">From bots</button></div>
       <div class="gal-tags" aria-label="Tags"></div>
       <div data-results aria-live="polite">Loading images…</div>
       <div class="lib-pages"></div>
@@ -49,8 +49,9 @@ export function renderGallery(main) {
             G.items = data.items;
             G.total = data.total;
             find('[data-total]').textContent = data.total;
-            root.querySelector('[data-gal-view="made"]').textContent = `Made by bots${data.counts.made ? ` · ${data.counts.made}` : ''}`;
-            root.querySelector('[data-gal-view="all"]').textContent = `All images${data.counts.all ? ` · ${data.counts.all}` : ''}`;
+            for (const [v, t] of Object.entries(VIEWS))
+                root.querySelector(`[data-gal-view="${v}"]`).textContent = t + (data.counts[v] ? ` · ${data.counts[v]}` : '');
+            botSel.hidden = G.view === 'sent';
             const opts = data.bots.map((id) => [id, bot(id)?.name || `Bot ${id}`]).sort((a, b) => a[1].localeCompare(b[1]));
             botSel.innerHTML = '<option value="">All bots</option>' + opts.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('');
             botSel.value = opts.some(([id]) => String(id) === G.bot) ? G.bot : '';
@@ -60,19 +61,22 @@ export function renderGallery(main) {
             results.className = 'gal-results';
             if (!data.items.length) {
                 const filtered = G.q || G.bot;
-                results.innerHTML = `<div class="lib-empty">${IMG_ICON}<b>${filtered ? 'No matching images' : G.view === 'made' ? 'No images made yet' : 'No images yet'}</b>
+                results.innerHTML = `<div class="lib-empty">${IMG_ICON}<b>${filtered ? 'No matching images' : G.view === 'made' ? 'No images from bots yet' : G.view === 'sent' ? 'You haven’t sent any images yet' : 'No images yet'}</b>
           ${filtered ? '<button class="link" data-gal-clear>Show all images</button>'
                     : '<span>Ask any bot for a picture in chat. Bots on a ChatGPT model make it themselves; others make it on your ChatGPT plan.</span>'}</div>`;
             }
             else {
-                const groups = [];
-                for (const [n, i] of data.items.entries()) {
+                const days = [];
+                for (const i of data.items) {
                     const label = dayLabel(i.at);
-                    if (groups.at(-1)?.label !== label)
-                        groups.push({ label, tiles: [] });
-                    groups.at(-1).tiles.push(tile(i, n));
+                    if (days.at(-1)?.label !== label)
+                        days.push({ label, bot: [], you: [] });
+                    days.at(-1)[i.from].push(i);
                 }
-                results.innerHTML = groups.map((g) => `<section class="gal-day"><h3>${esc(g.label)}</h3><div class="gal-grid">${g.tiles.join('')}</div></section>`).join('');
+                G.items = days.flatMap((d) => [...d.bot, ...d.you]); // the viewer's arrows follow the page
+                let n = 0;
+                const part = (list, title) => (list.length ? `${G.view === 'all' ? `<h4>${title} <small>${list.length}</small></h4>` : ''}<div class="gal-grid">${list.map((i) => tile(i, n++)).join('')}</div>` : '');
+                results.innerHTML = days.map((d) => `<section class="gal-day"><h3>${esc(d.label)}</h3>${part(d.bot, 'From bots')}${part(d.you, 'You sent')}</section>`).join('');
             }
             find('.lib-pages').innerHTML = data.total > 60 ? `<button class="btn small" data-gal-prev ${!G.offset ? 'disabled' : ''}>Previous</button>
         ${G.offset + 1}–${G.offset + data.items.length} of ${data.total}<button class="btn small" data-gal-next ${G.offset + data.items.length >= data.total ? 'disabled' : ''}>Next</button>` : '';
@@ -87,6 +91,7 @@ export function renderGallery(main) {
         const b = i.bot != null ? bot(i.bot) : null;
         return `<button class="gal-tile" data-gal-open="${n}" title="${esc(i.prompt || i.name)}">
       <img src="${fileUrl(i)}" alt="${esc(i.prompt || i.name)}" loading="lazy" decoding="async">
+      <span class="gal-from ${i.from}">${i.from === 'you' ? 'You' : 'Bot'}</span>
       <span class="gal-cap">${b ? avatar(b, 20) : ''}<span><b>${esc(byName(i))}</b><small>${esc(i.caption || i.prompt || i.chat || i.name)}</small></span></span></button>`;
     }
     root.addEventListener('gallery-change', () => { clearTimeout(timer); timer = setTimeout(load, 300); });
@@ -98,6 +103,8 @@ export function renderGallery(main) {
             return;
         if (el.dataset.galView) {
             G.view = el.dataset.galView;
+            if (G.view === 'sent')
+                G.bot = '';
             G.offset = 0;
             load();
         }

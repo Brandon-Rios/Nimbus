@@ -25,7 +25,7 @@ export async function watchdogPage(edit = null) {
     const el = page('Watchdog', 'Nimbus checks these every 2 minutes on its own (no Claude). When one goes down twice in a row, the bot that owns it gets a note, and can run a playbook or be woken up to fix it.');
     let w, pb, log, sp;
     try {
-        [w, pb, log, sp] = await Promise.all([X.api('/api/extras/watches'), X.api('/api/extras/playbooks'), X.api('/api/extras/watch-log'), X.api('/api/extras/status-page')]);
+        [w, pb, log, sp] = await Promise.all([X.api('/api/extras/watches'), X.api('/api/extras/playbooks').catch(() => ({ items: [] })), X.api('/api/extras/watch-log'), X.api('/api/extras/status-page')]);
     }
     catch (e) {
         return fail(e);

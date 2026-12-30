@@ -7,6 +7,8 @@ export interface RunJob {
   source: string;
   quiet: boolean;
   voice?: string | null;
+  /** Picks up a task Nimbus was restarted in the middle of (resume.ts). */
+  resume?: { session: string | null; root: number; attempts: number; provider: string };
 }
 interface Services {
   threadLimit(): number;

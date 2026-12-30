@@ -74,7 +74,19 @@ Open a bot's settings and set **Provider** to **Local model host**. Then pick a 
 
 If the host goes down, Local bots (unless [Local models only](#local-models-only) is on) fall back to your Claude account, so they never get stuck. Nimbus checks the host every minute and switches back as soon as it answers.
 
+Nimbus tells the bot how much context the model really has, when the host reports it. Long chats are then compacted before they overflow. The **Auto-compact** percentage in Server settings doesn’t apply to models under 200K.
+
 **Pick a model that can use tools.** Bots read files, run commands and search, and they do all of that through tools. Coding models such as Qwen3-Coder, GLM or gpt-oss work well. Small chat-only models may answer but can't do the work.
+
+### Switch the model on PolyStrata
+
+PolyStrata keeps one model in memory, and every bot on that host uses it. The model menu next to the message box lists all your installed models under **Local**. Pick one marked **not loaded** and Nimbus loads it, then sets the bot to it. You can also open **Settings → Local model host**, pick another under **Model on the host** and press **Switch**. The list shows the models installed in PolyStrata.
+
+- Running replies finish first, then the new model loads. That can take a few minutes. If the switch fails, Nimbus shows what PolyStrata said.
+- Bots that were set to the old model move to the new one.
+- To add a model to the list, install it in PolyStrata: `START-HERE.bat --setup`, or `START-HERE.bat --custom-gguf <file>` for a GGUF you already have.
+
+To give bots on the same host different models, add `"switch_on_request": true` to the PolyStrata run config you start with, then restart PolyStrata. It then loads whichever model a bot asks for, and all of them appear in the bot's model list. Each change of model makes the next reply wait for it to load.
 
 ## Local models only
 
@@ -108,3 +120,12 @@ For hosts with a `/metrics` page, such as PolyStrata, **Settings → Local model
 | Context too small | Raise it to 32768 or more (see step 1). Bots forget things or stop early with less. |
 | No reply within 2 minutes | The model may still be loading; try again in a minute. |
 | The bot answers but never does anything | The model can't use tools. Pick a coding model, and on llama.cpp add `--jinja`. |
+
+### Start and stop PolyStrata on Windows
+
+1. On the model PC, install the current Nimbus desktop app, choose Client and link the PC. Keep Nimbus running in the tray with PC access on.
+2. In the Nimbus app on that PC, open **Settings → Your PC** and press **Choose…** next to PolyStrata launcher. Choose the local shortcut, batch file or executable you normally run. For a custom command, save a Windows shortcut with your arguments first. Approving the launcher lets signed-in Nimbus users start and stop that program. You can disable this in the same tray menu.
+3. Use the model PC’s LAN IP or Windows computer name in the saved model address. Close any manually started model first. In **Settings → Local model host**, select the linked PC and choose **Start host**. Allow 30 seconds for PC changes to appear and a few minutes for the model to load.
+4. **Stop host** ends the managed launcher and its child processes, interrupting active requests. Windows stays on. Other model hosts or Claude may still be used according to your fallback settings.
+
+Choose a launcher that runs the model directly. A shortcut that only sends commands to an existing app or service cannot give Nimbus control over that process.

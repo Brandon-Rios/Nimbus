@@ -1,6 +1,7 @@
 // Minimal 5-field cron: "min hour day-of-month month day-of-week".
 // Supports *, numbers, ranges (1-5), lists (1,3,5) and steps (*/15, 9-17/2).
 import { q } from './db.js';
+import { featureOn } from './features.js';
 import { runBot, addMessage } from './runner.js';
 import { getPlanUsage } from './planusage.js';
 import { builtIn } from './threads.js';
@@ -55,6 +56,7 @@ export function startScheduler() {
     const stamp = Math.floor(now.getTime() / 60000);
     if (stamp === lastMinute) return;
     lastMinute = stamp;
+    if (!featureOn('routines')) return; // routines missed while the feature is off are skipped
     const due = q('SELECT * FROM routines WHERE enabled=1').all().filter((r) => cronMatches(r.cron, now));
     if (!due.length) return;
     // Guardrail: when the plan's 5-hour limit is nearly used up, skip routines so it's left for you.

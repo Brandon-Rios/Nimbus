@@ -86,7 +86,7 @@ sealed class Welcome : Form
 
     public void Uninstall()
     {
-        Copy($"WINDOWS   /   {System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3)}", 21, 23, 9, true).ForeColor = Blue;
+        Copy($"WINDOWS   /   {Updater.Current}", 21, 23, 9, true).ForeColor = Blue;
         var title = Copy("Uninstall Nimbus?", 52, 56, 22, true);
         var scope = Installer.Machine ? "everyone on this PC" : "your Windows account";
         var info = Copy($"Nimbus will close and remove the desktop app and shortcuts for {scope}.", 115, 75);
@@ -152,8 +152,8 @@ sealed class Welcome : Form
         RadioButton Scope(string text, int x, int width) => new RadioButton {
             Left = x, Top = 151, Width = width, Height = 34, Text = text,
             ForeColor = Ink, Font = new Font("Segoe UI", 10, FontStyle.Bold) };
-        var everyone = Scope("Everyone (recommended)", 310, 250);
-        var personal = Scope("Just me", 568, 148);
+        var everyone = Scope("Everyone", 568, 148);
+        var personal = Scope("Just me (recommended)", 310, 250);
         var destination = Copy("Install location", 203, 22, 10, true);
         var path = new TextBox { Left = 310, Top = 235, Width = 305, ReadOnly = true,
             BackColor = Color.White, ForeColor = Ink, Font = new Font("Segoe UI", 11) };
@@ -172,14 +172,14 @@ sealed class Welcome : Form
             path.Text = everyone.Checked ? sharedPath : localPath;
             browse.Enabled = !(everyone.Checked && shared != null);
             intro.Text = everyone.Checked
-                ? (local == null ? "Available to all Windows users. Windows will ask for administrator approval."
+                ? (local == null ? "Available to all Windows users. Windows asks for administrator approval now and at every update."
                    : "Moves the app for all users. Your data stays private. Requires administrator approval.")
-                : "Installs for your Windows account. Your personal folder requires no administrator approval.";
+                : shared != null ? "Moves Nimbus to your Windows account, where it updates itself. Windows asks for approval once, to remove the shared copy."
+                : "Installs for your Windows account. Nimbus updates itself, with no administrator approval.";
         }
         everyone.CheckedChanged += (_, _) => RefreshScope();
         everyone.Checked = Installer.Machine;
         personal.Checked = !Installer.Machine;
-        if (shared != null && local == null) personal.Enabled = false;
         RefreshScope();
         browse.Click += (_, _) => {
             using var picker = new FolderBrowserDialog {

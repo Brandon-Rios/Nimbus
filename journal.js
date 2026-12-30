@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { db, q, getSetting, setSetting, DATA_DIR, Capped } from './db.js';
 import { addMessage } from './runner.js';
 import { broadcast } from './events.js';
+import { featureOn } from './features.js';
 db.exec(`
 CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER, run_id INTEGER, thread TEXT, tool TEXT, path TEXT NOT NULL,
   existed INTEGER, size INTEGER, at INTEGER DEFAULT (unixepoch()), restored_at INTEGER);
@@ -20,7 +21,7 @@ const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const MAX_SNAP = 2 * 1024 * 1024;
 export function journalBefore(run, tool, input) {
     try {
-        if (!EDIT_TOOLS.has(tool))
+        if (!EDIT_TOOLS.has(tool) || !featureOn('infra'))
             return;
         const file = input?.file_path || input?.notebook_path;
         if (!file || !path.isAbsolute(file))

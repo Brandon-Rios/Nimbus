@@ -5,10 +5,10 @@
 //   - local_model_auto ('1' = on, the default): when your host is down or none is picked, use any host the scan found that is up.
 // A background check every minute keeps activeLocalUrl() current, so runner.js can read it without waiting on the network.
 import os from 'node:os';
-import { getSetting, localOnly } from './db.js';
+import { q, getSetting, localOnly } from './db.js';
 export const SCAN_PORTS = [8080, 4000, 8000, 11434, 1234];
 const PROBE_MS = 900, CONCURRENCY = 96, CHECK_EVERY = 60_000, RESCAN_EVERY = 15 * 60_000;
-const state = { active: '', found: [], scannedAt: 0, scanning: null, up: new Map(), models: new Map(), info: new Map() }; // up: url -> boolean (last check)
+const state = { active: '', found: [], scannedAt: 0, scanning: null, up: new Map(), models: new Map(), info: new Map(), contexts: new Map() }; // up: url -> boolean (last check)
 export const trimUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
 const configured = () => trimUrl(getSetting('local_model_url', 'NIMBUS_LOCAL_MODEL_URL'));
 const autoOn = () => String(getSetting('local_model_auto') ?? '1') !== '0';
@@ -41,6 +41,15 @@ export function hostModel(url, wanted = '') {
     const loaded = state.info.get(url)?.model || state.found.find((f) => f.url === url)?.model;
     return ids.includes(loaded) ? loaded : ids.find((m) => !/embed|rerank|whisper|tts/i.test(m)) || '';
 }
+// How many tokens this model holds on this host, or 0 when the host doesn't say. A name the host doesn't list is answered by the loaded model.
+const contextOf = (m) => [m.max_model_len, m.context_length, m.max_context_length, m.meta?.n_ctx].map(Number).find((n) => n > 0) || 0;
+export const hostContext = (url, model = '') => state.contexts.get(url)?.[model] || Number(state.info.get(url)?.context) || 0;
+// Claude Code assumes 1M tokens for a model it doesn't know, so it would never compact in time. This tells it the real size, and
+// keeps the longest reply to a quarter of it: some hosts refuse a prompt that leaves no room for the whole reply.
+export function contextEnv(url, model = '') {
+    const n = hostContext(url, model);
+    return n ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(n), CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.min(32000, Math.floor(n / 4))) } : {};
+}
 const mayUse = (url) => !localOnly() || isPrivateUrl(url);
 const keyRejected = new Set(); // hosts that answered 401/403: up, but the key is missing or wrong
 // Does this URL serve Anthropic-style models? It must list models at /v1/models and have a /v1/messages route:
@@ -69,6 +78,7 @@ export async function probe(url, ms = PROBE_MS, key = localKey()) {
             return { url, models: [], needsKey: true };
         const models = j.data.map((x) => x.id).filter(Boolean).slice(0, 50);
         state.models.set(url, models);
+        state.contexts.set(url, Object.fromEntries(j.data.map((x) => [x.id, contextOf(x)])));
         return { url, models };
     }
     catch {
@@ -209,8 +219,8 @@ export async function check() {
         }
     }));
     pick();
-    if (localOnly() && state.active)
-        state.info.set(state.active, await identify(state.active)); // which model is loaded: the default for bots and helpers
+    if (state.active)
+        state.info.set(state.active, await identify(state.active)); // which model is loaded (the default for bots and helpers), and its context
     if (!state.active && autoOn() && Date.now() - state.scannedAt > RESCAN_EVERY)
         scan().catch(() => { });
     return status();
@@ -243,6 +253,80 @@ export async function metrics() {
     catch (e) {
         return { ok: false, url, error: e.name === 'TimeoutError' ? 'The host isn’t answering' : e.message };
     }
+}
+// ---------- switching the model on the host (PolyStrata) ----------
+// PolyStrata keeps one of its installed models in memory: GET /api/models lists them, POST /api/models/load changes it.
+// A switch waits for running replies (up to 2 minutes) and then loads, so it runs here while Settings asks how it goes.
+const SWITCH_MS = 290_000; // under fetch's own 5-minute limit
+let switching = null, switchError = '';
+async function hostApi(url, path, body = null, ms = 6000) {
+    const key = localKey();
+    const r = await fetch(url + path, { method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(ms),
+        headers: { 'x-api-key': key, authorization: `Bearer ${key}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const j = await r.json().catch(() => null);
+    if (!r.ok)
+        throw new Error(r.status === 401 || r.status === 403 ? 'The host turned down the API key' : String(j?.error?.message || j?.error || `The host answered ${r.status}`).slice(0, 300));
+    return j;
+}
+// Local bots set to one of these names. They move along with a switch: the host may refuse the name of a model that isn't loaded.
+const botsOn = (names) => q("SELECT id, name, model FROM bots WHERE provider='local'").all().filter((b) => names.includes(b.model));
+// → { ok, url, models: [{ id, name, context, current, problem }], bots, switching, error }; ok: false when the host can't switch models.
+export async function hostModels() {
+    const url = activeLocalUrl(), now = { url, switching: switching?.model || '', error: switchError };
+    if (!url)
+        return { ok: false, models: [], bots: [], ...now };
+    try {
+        const j = await hostApi(url, '/api/models');
+        if (!Array.isArray(j?.models) || !j.models.some((m) => 'current' in m))
+            return { ok: false, models: [], bots: [], ...now }; // not PolyStrata
+        const cur = j.models.find((m) => m.current);
+        return { ok: true, ...now, bots: cur ? botsOn([cur.id, ...(cur.aliases || [])]).map((b) => b.name) : [],
+            models: j.models.map((m) => ({ id: String(m.id), name: String(m.display_name || m.id), context: m.context || null, current: !!m.current, problem: m.status === 'unavailable' ? String(m.problem || 'It can’t run') : '' })) };
+    }
+    catch {
+        return { ok: false, models: [], bots: [], ...now };
+    }
+}
+// Checks the model, then switches in the background. Resolves { done } once the switch is under way; done resolves true when it worked.
+export async function switchModel(url, model) {
+    if (switching)
+        throw new Error('The host is already switching models');
+    if (!url || url !== activeLocalUrl())
+        throw new Error('The host in use changed. Reopen Local model host.');
+    switching = { url, model };
+    switchError = '';
+    let names = [];
+    try {
+        const list = (await hostApi(url, '/api/models'))?.models || [];
+        const to = list.find((m) => m.id === model), from = list.find((m) => m.current);
+        if (!to)
+            throw new Error('The host doesn’t have that model');
+        if (to.status === 'unavailable')
+            throw new Error(String(to.problem || 'That model can’t run on the host'));
+        if (from && from.id !== model)
+            names = [from.id, ...(from.aliases || [])];
+    }
+    catch (e) {
+        switching = null;
+        throw e;
+    }
+    const done = (async () => {
+        try {
+            await hostApi(url, '/api/models/load', { model }, SWITCH_MS);
+            for (const b of botsOn(names))
+                q('UPDATE bots SET model=? WHERE id=?').run(model, b.id);
+            return true;
+        }
+        catch (e) {
+            switchError = e.name === 'TimeoutError' ? 'The host didn’t finish switching within 5 minutes. Check its window.' : e.message;
+            return false;
+        }
+        finally {
+            await check().catch(() => { });
+            switching = null;
+        }
+    })();
+    return { done };
 }
 // Settings → Local model host → Test connection: each step in order, stopping at the first that fails, with what
 // to do about it, worded for the kind of host it is (KINDS). key: one typed in the form (not saved yet), else the saved key.

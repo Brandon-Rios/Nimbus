@@ -3,8 +3,8 @@
 // renderHelp(main, { api, esc, page }) draws the contents list and the page. Links to other guide pages
 // (other.md, other.md#part) stay inside Nimbus; ../../README.md and outside links open in a new tab.
 export const HELP_PAGES = [
-    ['index', 'Getting started'], ['providers', 'AI accounts'], ['local-models', 'Run a model on your own computer'],
-    ['chats', 'Chats and approvals'], ['images', 'Images'], ['files-documents', 'Files and documents'], ['code', 'Nimbus Code'],
+    ['index', 'Getting started'], ['features', 'Turn features on or off'], ['providers', 'AI accounts'], ['local-models', 'Run a model on your own computer'],
+    ['chats', 'Chats and approvals'], ['images', 'Images'], ['files-documents', 'Files and documents'], ['3d-studio', '3D Studio'], ['asset-storage', 'Asset storage'], ['code', 'Nimbus Code'],
     ['missions', 'Mission Control'], ['automations', 'Automations'], ['memory', 'Memory'], ['phone-apps', 'Phone and apps'], ['security', 'Security'],
     ['install', 'Install Nimbus'], ['troubleshooting', 'Troubleshooting'],
 ];
@@ -17,7 +17,7 @@ export function guideHtml(src, esc) {
         .replace(/`([^`]+)`/g, '<code>$1</code>')
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
         .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, text, href) => {
-        const g = href.match(/^([a-z-]+)\.md(?:#([\w-]+))?$/);
+        const g = href.match(/^([a-z0-9-]+)\.md(?:#([\w-]+))?$/);
         if (g)
             return `<a href="#help/${g[1]}${g[2] ? '/' + g[2] : ''}" data-help="${g[1]}"${g[2] ? ` data-help-at="${g[2]}"` : ''}>${text}</a>`;
         if (/^https?:/.test(href))

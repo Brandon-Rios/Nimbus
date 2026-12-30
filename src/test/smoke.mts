@@ -67,6 +67,16 @@ async function main() {
   const status = db.prepare('SELECT status FROM approvals WHERE id = ?').get(apId)?.status;
   check('clicking Approve in the dock records the decision', status === 'approved', `(status is ${status})`);
 
+  console.log('Usage strip');
+  const strip = `(() => { const b = document.getElementById('usage-bar'); if (!b) return false; const r = b.getBoundingClientRect(); return r.height > 0 && b.contains(document.elementFromPoint(innerWidth / 2, r.top + r.height / 2)); })()`;
+  for (const route of ['home', 'bot:1', 'documents', 'images', 'studio', 'help', 'files']) {
+    await evaluate(`location.hash = ${JSON.stringify(route)}`); await sleep(500);
+    check(`usage strip is visible on ${route}`, await evaluate(strip));
+  }
+  await evaluate(`document.querySelector('[data-act="pro-settings"]').click()`); await sleep(500);
+  check('usage strip stays visible over Settings', await evaluate(`!!document.querySelector('#modal-root .scrim') && ${strip}`));
+  await go('/'); // leave no window open for the next checks
+
   console.log('Link menu');
   await go('/#bot:1');
   await evaluate(`document.body.insertAdjacentHTML('beforeend', '<a id="smoke-link" href="https://example.com/x">example</a>')`);
@@ -120,6 +130,132 @@ async function main() {
   check("memory cap persists after editing", Number(saved.memory_cap) === 47);
   check('status line reports the save', await evaluate(`document.querySelector('#set-status')?.textContent.includes('Saved')`), '(status: ' + await evaluate(`String(document.querySelector('#set-status')?.textContent)`) + ')');
   if (process.env.SMOKE_SHOT) { const s = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(process.env.SMOKE_SHOT, Buffer.from(s.result.data, 'base64')); }
+  console.log('Your PC settings');
+  db.prepare("INSERT INTO pcs(name,token_hash,last_seen) VALUES ('STUDIO-PC','demo',unixepoch()-1641600)").run();
+  await send('Emulation.setDeviceMetricsOverride', { width: 1250, height: 840, deviceScaleFactor: 1, mobile: false });
+  await evaluate(`document.querySelector('[data-set="pc"]').click()`); await sleep(800);
+  check('offline PC has reconnect guidance', await evaluate(`document.querySelector('.pc-reconnect')?.innerText.includes('reconnect')`));
+  await evaluate(`document.querySelector('[data-pc-add]').click()`);
+  check('link action opens setup instructions', await evaluate(`document.querySelector('#pc-guide')?.open`));
+  await evaluate(`document.querySelector('#pc-guide').open = false; const sel = document.querySelector('#pcb-add'); sel.selectedIndex = 1; sel.dispatchEvent(new Event('change'));`);
+  await sleep(500);
+  check('bot access can be granted', await evaluate(`!!document.querySelector('[data-pcb-rm]')`));
+  const capturePc = async name => {
+    if (!process.env.PC_SHOT) return;
+    const shot = await send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(process.env.PC_SHOT + name + '.png', Buffer.from(shot.result.data, 'base64'));
+  };
+  await capturePc('desktop');
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await sleep(400);
+  check('PC settings fit the phone width', await evaluate(`(() => {const p = document.querySelector('#set-body'); return p && p.scrollWidth <= p.clientWidth;})()`));
+  await capturePc('phone');
+  await evaluate(`document.querySelector('[data-pcb-rm]')?.click()`); await sleep(500);
+  check('revoking removes the bot', await evaluate(`document.querySelector('#s-pc_bots')?.value === ''`));
+
+  console.log('Android settings');
+  await evaluate(`window.nimbusSettingsBack()`); await sleep(200);
+  await evaluate(`window.nimbusSettingsBack()`); await sleep(300);
+  await evaluate(`window.NimbusApp = { checkUpdate() {}, changeServer() {} }; document.querySelector('[data-act="pro-settings"]').click()`);
+  await sleep(500);
+  check('settings opens on a readable list without keyboard focus', await evaluate(`!!document.querySelector('[data-android=server]') && !document.querySelector('.set-detail') && document.activeElement.id !== 'set-find' && document.querySelector('[data-set=language]').offsetHeight >= 48`));
+  await capturePc('settings');
+  await evaluate(`(() => { const f = document.querySelector('#set-find'); f.value = 'your pc'; f.dispatchEvent(new Event('input')); document.querySelector('[data-set=pc]').click(); })()`);
+  await sleep(700);
+  check('detail gets full phone screen', await evaluate(`document.querySelector('.set-nav').offsetWidth === 0 && document.querySelector('#set-body').offsetHeight > 650 && document.querySelector('#set-body').scrollWidth <= document.querySelector('#set-body').clientWidth`));
+  await capturePc('detail');
+  await evaluate(`window.nimbusSettingsBack()`);
+  check('Android Back restores the filtered list', await evaluate(`document.querySelector('#set-find').value === 'your pc' && document.querySelector('[data-set=pc]').offsetWidth > 0 && !document.querySelector('#set-body').offsetWidth`));
+  await evaluate(`window.nimbusSettingsBack()`); await sleep(300);
+  check('Android Back closes settings from the list', await evaluate(`!document.querySelector('.set-modal')`));
+
+  // Exercise the control panel without launching a real Windows process.
+  await evaluate(`(() => {
+    const original = window.fetch;
+    let running = false;
+    window.fetch = (path, opts) => {
+      if (path === '/api/local-models') return Promise.resolve(Response.json({configured:'http://192.0.2.10:8080', configuredUp:false, hosts:[], scannedAt:1, only:{on:false, model:'', cloudBots:[]}}));
+      if (path === '/api/pc') return Promise.resolve(Response.json({pcs:[{id:1,name:'MODEL-PC',online:true,modelControl: running ? 'running' : 'ready'}]}));
+      if (path === '/api/local-models/control') {
+        const job = JSON.parse(opts.body);
+        running = job.action === 'start' && job.pc === '1' && job.url === 'http://192.0.2.10:8080';
+        return Promise.resolve(Response.json({state:running ? 'running' : 'ready'}));
+      }
+      return original(path,opts);
+    };
+    document.querySelector('[data-act="pro-settings"]').click();
+  })()`);
+  await sleep(350);
+  await evaluate(`document.querySelector('[data-set="localmodel"]').click()`);
+  await sleep(500);
+  check('offline model can be started through a ready PC', await evaluate(`document.querySelector('[data-lm-start]')?.disabled === false && document.querySelector('[data-lm-stop]').disabled`));
+  await capturePc('model');
+  await evaluate(`document.querySelector('[data-lm-start]').click()`);
+  await sleep(350);
+  check('managed model exposes Stop while loading', await evaluate(`document.querySelector('[data-lm-start]').disabled && !document.querySelector('[data-lm-stop]').disabled`));
+
+  // Switch the model on a pretend PolyStrata host; the second status answer says it is still loading.
+  await go('/#home');
+  await evaluate(`(() => {
+    const original = window.fetch;
+    let current = 'big', left = 0;
+    window.switchPosts = [];
+    window.fetch = (path, opts) => {
+      if (path === '/api/local-models') return Promise.resolve(Response.json({configured:'http://192.0.2.10:8080', active:'http://192.0.2.10:8080', configuredUp:true, hosts:[], scannedAt:1, only:{on:false, model:'', cloudBots:[]}}));
+      if (path === '/api/pc') return Promise.resolve(Response.json({pcs:[]}));
+      if (path === '/api/local-models/switch') {
+        if (opts?.method === 'POST') { window.switchPosts.push(JSON.parse(opts.body)); left = 1; return Promise.resolve(Response.json({ok:true})); }
+        const switching = left > 0 ? 'small' : '';
+        if (window.switchPosts.length && !left) current = 'small';
+        left--;
+        return Promise.resolve(Response.json({ok:true, url:'http://192.0.2.10:8080', switching, error:'', bots:['Helper'], models:[
+          {id:'big',name:'Big <b>model</b>',context:65536,current:current==='big',problem:''},{id:'small',name:'Small',context:32768,current:current==='small',problem:''},{id:'broken',name:'Broken',context:null,current:false,problem:'missing'}]}));
+      }
+      return original(path,opts);
+    };
+    document.querySelector('[data-act="pro-settings"]').click();
+  })()`);
+  await sleep(350);
+  await evaluate(`document.querySelector('[data-set="localmodel"]').click()`);
+  await sleep(600);
+  check('model switcher lists the models and marks the one in use', await evaluate(`(() => { const p = document.querySelector('[data-lm-model]'); return p.offsetHeight > 0 && p.value === 'big' && p.options.length === 3 && p.options[2].disabled && p.options[0].text.includes('<b>') && document.querySelector('[data-lm-switch]').disabled; })()`));
+  await capturePc('switch');
+  await evaluate(`(() => { const p = document.querySelector('[data-lm-model]'); p.value = 'small'; p.dispatchEvent(new Event('change')); document.querySelector('[data-lm-switch]').click(); })()`);
+  await sleep(300);
+  check('switching asks first and names the bots that move', await evaluate(`window.switchPosts.length === 0 && document.body.innerText.includes('These bots move to it: Helper')`));
+  await evaluate(`[...document.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Switch' && !b.matches('[data-lm-switch]')).pop()?.click()`);
+  await sleep(500);
+  check('the panel shows the switch under way', await evaluate(`document.querySelector('[data-lm-switch-info]').textContent.startsWith('Switching') && document.querySelector('[data-lm-model]').disabled`));
+  await sleep(2300);
+  check('the new model is in use afterwards', await evaluate(`window.switchPosts.length === 1 && window.switchPosts[0].model === 'small' && document.querySelector('[data-lm-model]').value === 'small' && !document.querySelector('[data-lm-model]').disabled && document.querySelector('[data-lm-switch]').disabled`));
+
+  // The chat's model menu lists installed models too, and loads one that isn't in memory.
+  await go('/#bot:1');
+  await evaluate(`(() => {
+    const original = window.fetch;
+    window.menuPosts = []; window.menuPatches = 0;
+    window.fetch = (path, opts) => {
+      if (opts?.method === 'PATCH') window.menuPatches++;
+      if (path === '/api/models?local=1') return Promise.resolve(Response.json({ok:true, models:[{id:'big',name:'Big'},{id:'small',name:'Small',load:true,problem:''},{id:'broken',name:'Broken',load:true,problem:'missing'}]}));
+      if (path === '/api/local-models/switch') {
+        if (opts?.method === 'POST') { window.menuPosts.push(JSON.parse(opts.body)); return Promise.resolve(Response.json({ok:true})); }
+        return Promise.resolve(Response.json({ok:true, url:'http://192.0.2.10:8080', switching:'', error:'', bots:['Helper'], models:[]}));
+      }
+      return original(path,opts);
+    };
+    document.querySelector('[data-act="model-menu"]').click();
+  })()`);
+  await sleep(500);
+  await evaluate(`document.querySelector('.model-pop [data-prov=local]').click()`);
+  await sleep(500);
+  check('model menu lists every installed local model', await evaluate(`(() => { const o = [...document.querySelectorAll('.model-pop [data-model]')]; return o.length === 4 && /not loaded/.test(o[2].textContent) && o[3].disabled && !/not loaded/.test(o[1].textContent); })()`));
+  await capturePc('picker');
+  await evaluate(`document.querySelector('.model-pop [data-model=small]').click()`);
+  await sleep(500);
+  check('picking one that isn’t loaded asks first', await evaluate(`window.menuPosts.length === 0 && document.querySelector('#cf-text')?.textContent.includes('Helper')`));
+  await evaluate(`document.querySelector('[data-cf="1"]').click()`);
+  await sleep(500);
+  check('then loads it for this bot', await evaluate(`window.menuPosts.length === 1 && window.menuPosts[0].model === 'small' && window.menuPosts[0].bot === 1 && window.menuPatches === 0`));
 
   console.log('Home sends a question once');
   for (const how of ['clicking Send', 'pressing Enter']) {
@@ -285,6 +421,22 @@ async function main() {
   if (process.env.SMOKE_PLUGIN_SHOT) { const s = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(process.env.SMOKE_PLUGIN_SHOT, Buffer.from(s.result.data, 'base64')); }
   await evaluate(`document.querySelector('[data-back]').click()`); await sleep(300);
   check('Back returns to the list', await evaluate(`!!document.querySelector('[data-detail]') && !document.querySelector('.pd')`));
+
+  console.log('Features');
+  await go('/'); await go('/#home');
+  const shown = (sel) => evaluate(`[...document.querySelectorAll(${JSON.stringify(sel)})].some((x) => getComputedStyle(x).display !== 'none')`);
+  const flip = async (id) => { await evaluate(`document.querySelector('[data-ft="${id}"]').click()`); await sleep(500); };
+  await evaluate(`document.querySelector('[data-act="pro-settings"]').click()`); await sleep(500);
+  await evaluate(`document.querySelector('[data-set="features"]').click()`); await sleep(600);
+  check('Settings → Features has a switch per feature', await evaluate(`document.querySelectorAll('[data-ft]').length === 19 && [...document.querySelectorAll('[data-ft]')].every((x) => x.checked)`));
+  await flip('images');
+  check('off: the page leaves the sidebar, and Settings stays open', !await shown('.ws-nav [data-act="images"]') && await evaluate(`!!document.querySelector('.set-modal')`));
+  await flip('assets');
+  check('turning off Assets first says what pauses with it', await evaluate(`/Asset storage and 3D Studio need Assets/.test(document.body.innerText)`));
+  await evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Turn off').click()`); await sleep(600);
+  check('Assets, Asset storage and 3D Studio are gone', !await shown('.ws-nav [data-act="assets"], .ws-nav [data-act="studio"], [data-set="assetstorage"]'));
+  await flip('images'); await flip('assets');
+  check('on again: everything is back', await shown('.ws-nav [data-act="images"]') && await shown('.ws-nav [data-act="studio"]') && await shown('[data-set="assetstorage"]'));
 
   ws.close();
 }

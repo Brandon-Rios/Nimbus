@@ -59,9 +59,11 @@ const CLAUDE = path.join(TMP, 'claude');
 fs.writeFileSync(CLAUDE, `#!${process.execPath}
 const fs = require('fs'), args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ args, env: process.env }) + '\\n');
-process.stdin.resume(); process.stdin.on('end', () => {
+let ran = false; const answer = () => {
+  if (ran) return; ran = true;
   console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'local reply', session_id: 's1', total_cost_usd: 0, usage: {} }));
-});
+};
+if (args.includes('--input-format')) process.stdin.once('data', answer); else { process.stdin.resume(); process.stdin.on('end', answer); } // like the real one
 `, { mode: 0o755 });
 const starts = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 // A server that already has a Claude login and three cloud bots, set to local only during setup.

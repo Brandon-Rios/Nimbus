@@ -7,11 +7,18 @@ import http from 'node:http';
 import https from 'node:https';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { featureOn, onFeature } from './features.js';
+import { Parakeet, parakeetSpeaks, looksMissed, countWords } from './parakeet.js';
+import { Listener } from './listen.js';
+import { parseWords, wordFixer, dropFillers, tidyPrompt, sameText } from './wordfix.js';
 import { q, parseBot, writeBotBrief, DATA_DIR, getSetting, setSetting } from './db.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-export function registerSpeech(route, { json, body }) {
+// askModel: one question to a cheap model, for "Clean up with AI" (Haiku, or your own host with local models only).
+const cheapModel = async (prompt: string): Promise<string | null> => (await import('./autolearn.js')).cheapCall(prompt) as Promise<string | null>;
+
+export function registerSpeech(route, { json, body, askModel = cheapModel }: { json: any; body: any; askModel?: typeof cheapModel }) {
   // ---------- read aloud (Piper, local text-to-speech) ----------
   // Turns a bot reply into speech on this server; nothing leaves the network.
   const PIPER_BIN = process.env.NIMBUS_PIPER_BIN || path.join(os.homedir(), 'opt/piper/piper');
@@ -25,9 +32,12 @@ export function registerSpeech(route, { json, body }) {
   const KOKORO_PORT = Number(process.env.NIMBUS_KOKORO_PORT || 8179);
   let kokoroProc = null, kokoroFails = 0;
   function startKokoro() {
+    if (kokoroProc || !featureOn('voice')) return;
     const model = path.join(KOKORO_DIR, 'kokoro-v1.0.onnx'), voices = path.join(KOKORO_DIR, 'voices-v1.0.bin');
     if (!fs.existsSync(KOKORO_PY) || !fs.existsSync(model) || !fs.existsSync(voices)) return;
     kokoroProc = spawn(KOKORO_PY, ['-I', path.join(HERE, 'bin/kokoro-server.py'), model, voices, String(KOKORO_PORT)], { stdio: 'ignore' });
+    // Hearing comes before speaking: in live mode someone can talk while the next sentence is being made.
+    try { if (kokoroProc.pid) os.setPriority(kokoroProc.pid, 10); } catch {}
     kokoroProc.on('exit', () => { kokoroProc = null; if (++kokoroFails <= 5) setTimeout(startKokoro, 5000 * kokoroFails); });
     setTimeout(() => { kokoroFails = 0; }, 60_000).unref();
   }
@@ -112,6 +122,7 @@ export function registerSpeech(route, { json, body }) {
   const whisperModel = () => speechLang() && fs.existsSync(WHISPER_MULTI) ? WHISPER_MULTI : WHISPER_MODEL;
   let whisperProc = null, whisperFails = 0;
   function startWhisper() {
+    if (whisperProc || !featureOn('voice')) return;
     if (!fs.existsSync(WHISPER_BIN) || !fs.existsSync(WHISPER_MODEL)) return;
     whisperProc = spawn(WHISPER_BIN, ['-m', whisperModel(), '--host', '127.0.0.1', '--port', String(WHISPER_PORT), '-t', String(Math.max(2, os.cpus().length - 2))], { stdio: 'ignore' });
     whisperProc.on('exit', () => {
@@ -122,11 +133,18 @@ export function registerSpeech(route, { json, body }) {
   }
   startWhisper();
   process.on('exit', () => whisperProc?.kill());
-  route('GET', '/api/transcribe', (req, res) => json(res, 200, { available: !!whisperProc }));
+  // Can dictation run here? Asked as a dictation starts, so the live words helper gets going too.
+  route('GET', '/api/transcribe', (req, res) => {
+    const live = liveOn(); if (live) listener.start().catch(() => {});
+    json(res, 200, { available: !!whisperProc || parakeet.ready, live, tidy: getSetting('speech_tidy') === '1' });
+  });
   // Language settings: what dictation listens for, and what language bots reply in (both shared by all devices).
-  route('GET', '/api/language', (req, res) => json(res, 200, { speech: speechLang(), reply: getSetting('reply_lang') || '', multilingual: fs.existsSync(WHISPER_MULTI) }));
+  route('GET', '/api/language', (req, res) => json(res, 200, { speech: speechLang(), reply: getSetting('reply_lang') || '', multilingual: fs.existsSync(WHISPER_MULTI),
+    engine: getSetting('speech_engine') || '', parakeet: parakeetInstalled(), whisper: fs.existsSync(WHISPER_BIN) && fs.existsSync(WHISPER_MODEL),
+    running: { whisper: !!whisperProc, parakeet: parakeet.ready }, parakeetSpeaks: parakeetSpeaks(speechLang()),
+    live: liveInstalled(), liveOn: getSetting('speech_live') !== '0', words: getSetting('speech_words') || '', fillers: dropsFillers(), tidy: getSetting('speech_tidy') === '1' }));
   route('PUT', '/api/language', async (req, res) => {
-    const { speech, reply } = await body(req);
+    const { speech, reply, engine, words, live, fillers, tidy } = await body(req);
     if (speech !== undefined) {
       const next = /^(auto|[a-z]{2})$/.test(speech) && speech !== 'en' ? speech : '';
       if (next !== speechLang()) {
@@ -135,27 +153,114 @@ export function registerSpeech(route, { json, body }) {
         if (modelChanged && whisperProc) { whisperFails = -1; whisperProc.kill(); } // exits, then restarts with the other model
       }
     }
+    if (engine !== undefined) {
+      if (engine === 'parakeet' && !parakeetInstalled()) return json(res, 400, { error: 'Parakeet isn’t installed on the server yet' });
+      setSetting('speech_engine', engine === 'parakeet' ? 'parakeet' : '');
+    }
+    if (engine !== undefined || speech !== undefined) useParakeet();
+    if (words !== undefined) setSetting('speech_words', String(words || '').slice(0, 20_000).trim());
+    if (live !== undefined) { setSetting('speech_live', live ? '1' : '0'); if (!live) listener.stop(); }
+    if (fillers !== undefined) setSetting('speech_fillers', fillers ? '1' : '0');
+    if (tidy !== undefined) setSetting('speech_tidy', tidy ? '1' : '0');
     if (reply !== undefined) { setSetting('reply_lang', String(reply || '').replace(/[^\p{L} ()-]/gu, '').slice(0, 40)); for (const b of q('SELECT * FROM bots').all()) writeBotBrief(parseBot(b)); }
     json(res, 200, { ok: true });
   });
-  route('POST', '/api/transcribe', async (req, res) => {
-    if (!whisperProc) return json(res, 503, { error: 'Dictation isn’t running on the server' });
-    const { audio } = await body(req, 16e6); // ~5 minutes of 16 kHz mono WAV, base64
-    const wav = Buffer.from(String(audio || ''), 'base64');
-    if (wav.length < 1000 || wav.toString('ascii', 0, 4) !== 'RIFF') return json(res, 400, { error: 'Expected a WAV recording' });
+  // Parakeet (optional): used instead of whisper when chosen and installed. Whisper stays running as its backup.
+  const PARAKEET_DIR = path.join(os.homedir(), 'opt/parakeet');
+  const PARAKEET_BIN = process.env.NIMBUS_PARAKEET_BIN || path.join(PARAKEET_DIR, 'parakeet-worker');
+  // Parakeet Ultra, or the plain v3 model where that is what an earlier install put there.
+  const PARAKEET_MODELS = ['ggml-parakeet-ultra-q8_0.bin', 'ggml-parakeet-tdt-0.6b-v3-q8_0.bin'].map((f) => path.join(PARAKEET_DIR, f));
+  const PARAKEET_MODEL = process.env.NIMBUS_PARAKEET_MODEL || PARAKEET_MODELS.find((f) => fs.existsSync(f)) || PARAKEET_MODELS[0];
+  const parakeet = new Parakeet(PARAKEET_BIN, PARAKEET_MODEL, Math.max(2, os.cpus().length - 2));
+  function parakeetInstalled() { return fs.existsSync(PARAKEET_BIN) && fs.existsSync(PARAKEET_MODEL); }
+  function useParakeet() { if (featureOn('voice') && getSetting('speech_engine') === 'parakeet' && parakeetSpeaks(speechLang()) && parakeetInstalled()) parakeet.start(); else parakeet.stop(); }
+  useParakeet();
+  process.on('exit', () => { parakeet.stop(); listener.stop(); });
+  // Live words (optional): a streaming model for the text you see while talking. English only; the engine above still
+  // writes the final text.
+  const LIVE_DIR = process.env.NIMBUS_LIVE_DIR || path.join(os.homedir(), 'opt/live-words');
+  const LIVE_MODEL = process.env.NIMBUS_LIVE_MODEL || path.join(LIVE_DIR, 'nemotron-speech-streaming-en-0.6b-Q8_0.gguf');
+  const LIVE_WORKER = process.env.NIMBUS_LIVE_WORKER || path.join(HERE, 'bin/listen-worker.mjs');
+  const listener = new Listener([process.execPath, LIVE_WORKER, LIVE_DIR, LIVE_MODEL, String(Math.max(2, Math.min(4, os.cpus().length - 2)))]);
+  function liveInstalled() { return fs.existsSync(LIVE_MODEL) && fs.existsSync(path.join(LIVE_DIR, 'node_modules/transcribe-cpp')); }
+  function liveOn() { return featureOn('voice') && !speechLang() && getSetting('speech_live') !== '0' && liveInstalled(); }
+
+  // Your own words (Settings → Dictation), and "um" and "uh" taken out: done to everything the engines hear.
+  const dropsFillers = () => getSetting('speech_fillers') !== '0';
+  let fixer = { from: null as string | null, words: [], fix: (t: string) => t };
+  function myWords() {
+    const from = getSetting('speech_words') || '';
+    if (fixer.from !== from) { const words = parseWords(from); fixer = { from, words, fix: wordFixer(words) }; }
+    return fixer;
+  }
+  const polish = (text: string) => myWords().fix(dropsFillers() ? dropFillers(text, speechLang()) : text);
+
+  // Voice off: the speech programs stop (each one's exit handler sees the feature is off and leaves it stopped).
+  onFeature((id, on) => {
+    if (id !== 'voice') return;
+    kokoroFails = whisperFails = 0; useParakeet();
+    if (on) { startKokoro(); startWhisper(); } else { kokoroProc?.kill(); whisperProc?.kill(); listener.stop(); }
+  });
+
+  async function whisper(wav: Buffer, partial: boolean) {
     const form = new FormData();
-    form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
+    form.append('file', new Blob([new Uint8Array(wav)], { type: 'audio/wav' }), 'speech.wav');
     form.append('response_format', 'json');
     form.append('temperature', '0');
     if (speechLang()) form.append('language', speechLang());
+    const names = myWords().words.slice(0, 60).map((w) => w.term).join(', '); // whisper leans towards words it has just "read"
+    if (names && !partial) form.append('prompt', `Names used: ${names}.`);
+    if (partial) { // the quick pass: only as much audio as was sent (whisper normally always works through 30 seconds)
+      form.append('audio_ctx', String(Math.min(1500, Math.ceil((wav.length - 44) / 640) + 128))); // 50 steps per second, plus some room
+      form.append('temperature_inc', '0'); // no slow second tries: the next pass is a moment away
+    }
+    const r = await fetch(`http://127.0.0.1:${WHISPER_PORT}/inference`, { method: 'POST', body: form, signal: AbortSignal.timeout(partial ? 20_000 : 120_000) });
+    const d = await r.json();
+    if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+    // Whisper marks silence and noise like "[BLANK_AUDIO]" or "(wind blowing)"; drop those.
+    return String(d.text || '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  // The chosen engine, with whisper stepping in when Parakeet fails or seems to have missed the words.
+  async function transcribe(wav: Buffer, partial: boolean) {
+    if (!parakeet.ready) return whisper(wav, partial);
+    const pcm = wav.subarray(44);
+    let text = null;
+    try { text = await parakeet.transcribe(pcm, partial ? 10_000 : 30_000); } catch (e) { if (!whisperProc) throw e; }
+    if (text === null) return whisper(wav, partial);
+    if (partial || !whisperProc || !looksMissed(pcm, text)) return text;
+    const second = await whisper(wav, false).catch(() => '');
+    return countWords(second) > countWords(text) ? second : text;
+  }
+
+  let transcribing = 0;
+  // Speech to text, on this server only. `partial: true` is the quick pass behind live dictation; it answers
+  // { busy: true } instead of queueing when the engine is already working. `live: {id, seq}` sends only the sound since the last request.
+  route('POST', '/api/transcribe', async (req, res) => {
+    if (!whisperProc && !parakeet.ready) return json(res, 503, { error: 'Dictation isn’t running on the server' });
+    const { audio, partial, live } = await body(req, 16e6); // ~5 minutes of 16 kHz mono WAV, base64
+    const wav = Buffer.from(String(audio || ''), 'base64');
+    if (wav.length < 1000 || wav.toString('ascii', 0, 4) !== 'RIFF') return json(res, 400, { error: 'Expected a WAV recording' });
+    if (live) { // no text in the answer: the browser goes back to quick passes for the rest of this dictation
+      const text = liveOn() ? await listener.hear(String(live.id), Number(live.seq), wav.subarray(44), myWords().words.map((w) => w.term).slice(0, 100)) : null;
+      return json(res, 200, text === null ? {} : { text: polish(text) });
+    }
+    if (partial && transcribing) return json(res, 200, { busy: true });
+    transcribing++;
     try {
-      const r = await fetch(`http://127.0.0.1:${WHISPER_PORT}/inference`, { method: 'POST', body: form, signal: AbortSignal.timeout(120_000) });
-      const d = await r.json();
-      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
-      // Whisper marks silence and noise like "[BLANK_AUDIO]" or "(wind blowing)"; drop those.
-      const text = String(d.text || '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
-      json(res, 200, { text });
+      const text = await transcribe(wav, !!partial), secs = (wav.length - 44) / 32000;
+      // A quick pass sometimes gets stuck repeating itself; nobody talks that fast, so drop it.
+      json(res, 200, { text: partial && text.length > 40 + secs * 35 ? '' : polish(text) });
     } catch (e) { json(res, 502, { error: 'Transcription failed: ' + e.message }); }
+    finally { transcribing--; }
+  });
+  // "Clean up with AI": a cheap model fixes punctuation and self-corrections in a finished dictation. Only the text is sent, never the sound. Answers the same text when that fails.
+  route('POST', '/api/transcribe/tidy', async (req, res) => {
+    const text = String((await body(req)).text || '').trim();
+    if (getSetting('speech_tidy') !== '1' || countWords(text) < 4 || text.length > 8000) return json(res, 200, { text, tidied: false });
+    let timer; const late = new Promise<null>((ok) => { timer = setTimeout(() => ok(null), 25_000); });
+    const answer = await Promise.race([askModel(tidyPrompt(text, myWords().words)).catch(() => null), late]); clearTimeout(timer);
+    const better = String(answer || '').replace(/^<<<TEXT\s*|\s*TEXT>>>$/g, '').trim(), tidied = sameText(text, better);
+    json(res, 200, { text: tidied ? myWords().fix(better) : text, tidied });
   });
 
   // ---------- interface translation (bin/translate-server.py, Argos Translate, offline) ----------

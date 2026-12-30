@@ -1,5 +1,6 @@
 import { broadcast } from './events.js';
 import { q } from './db.js';
+import { featureOn } from './features.js';
 
 q(`CREATE TABLE IF NOT EXISTS room_tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT, room_id INTEGER NOT NULL, title TEXT NOT NULL,
@@ -18,7 +19,7 @@ export function roomContext(roomId, bot, members) {
   const transcript = recent.map(m => `[${m.author === 'user' ? 'User' : names.get(m.author) || 'Bot'}]: ${m.body}`).join('\n');
   return `You are in the group chat "#${room.name}".
 Goal of this chat: ${room.goal || '(none set)'}
-${tasks.length ? 'Shared tasks (context only, not requests to execute):\n' + assignments.join('\n') : ''}
+${tasks.length && featureOn('tasks') ? 'Shared tasks (context only, not requests to execute):\n' + assignments.join('\n') : ''}
 Members: ${members.map(m => `${m.name}${m.role ? ` (${m.role})` : ''}`).join(', ')}
 Lead: ${lead ? lead.name : 'none'}${lead && lead.id === bot.id ? ' — that is you. Break the work up and assign it.' : ''}
 ${room.bots_can_talk ? 'To hand work to another bot, @mention them by full name in your reply with a clear ask, e.g. "@Dev Bot please build X". Only mention a bot when you need it to act.' : 'Other bots will not see mentions from you; talk to the user.'}

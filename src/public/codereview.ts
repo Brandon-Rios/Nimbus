@@ -85,7 +85,7 @@ function draw(box, k, o) {
   </section>
   <section class="cr-sec" aria-label="Reproductions">
     <div class="cr-sec-h"><h3>Reproductions</h3></div>
-    ${o.recordings.length ? `<ul class="cr-reps">${o.recordings.map((r) => repro(r, o)).join('')}</ul>` : '<p class="muted">Record the bug in the Browser tile (● Record), add a check, and Nimbus replays it before and after the fix.</p>'}
+    ${o.recordings.length ? `<ul class="cr-reps">${o.recordings.map((r) => repro(r, o)).join('')}</ul>` : '<p class="muted">Record the bug in the Preview tile (● Record), add a check, and Nimbus replays it before and after the fix.</p>'}
     ${o.chrome ? '' : '<p class="hint">Replays need Chrome or Chromium on the server. Until then, follow the steps by hand.</p>'}
   </section>
   ${compareSec(o)}

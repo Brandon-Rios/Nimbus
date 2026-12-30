@@ -63,6 +63,13 @@ function findFile(runId) {
     }
     return null;
 }
+// When a run last did anything (unix ms), or 0.
+export function lastEventAt(runId) { const f = findFile(runId); try {
+    return f ? fs.statSync(f).mtimeMs : 0;
+}
+catch {
+    return 0;
+} }
 // record(runId, type, data): one event. runId may be null for events with no run (e.g. a skipped routine):
 // those go to the audit table only. Never throws (logging must not break a run).
 export function record(runId, type, data = {}) {

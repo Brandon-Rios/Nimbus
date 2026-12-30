@@ -13,6 +13,7 @@ import { botEnv } from './sandbox.js';
 import { db, q, getSetting, setSetting, botDir } from './db.js';
 import { runBot, addMessage, runGuards, afterRun, hookRun } from './runner.js';
 import { broadcast } from './events.js';
+import { featureOn, onFeature } from './features.js';
 import { builtIn } from './threads.js';
 db.exec(`
 CREATE TABLE IF NOT EXISTS playbooks (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER, name TEXT NOT NULL, commands TEXT NOT NULL DEFAULT '[]',
@@ -144,7 +145,7 @@ export async function check(w) {
 const ICONS = { up: '🟢', down: '🔴' };
 let sweeping = false;
 async function sweep() {
-    if (sweeping)
+    if (sweeping || !featureOn('infra'))
         return; // a slow sweep (many timeouts) must not overlap the next one: that doubles alerts
     sweeping = true;
     try {
@@ -177,7 +178,7 @@ async function sweepOne(id) {
         return;
     const down = state === 'down';
     addMessage(general(w.bot_id), 'system', 'note', `${ICONS[state]} Watchdog: **${w.name}** is ${down ? 'down' : 'back up'} (${r.detail}).`);
-    if (down && w.playbook_id)
+    if (down && w.playbook_id && featureOn('playbooks'))
         runPlaybook(w.playbook_id, 'The watchdog ran').catch(() => { });
     else if (down && w.wake)
         runBot({ botId: w.bot_id, thread: general(w.bot_id), source: 'watchdog',
@@ -195,6 +196,8 @@ function seed() {
 // Bots with something of theirs down look worried in the sidebar.
 export function moods() {
     const out = {};
+    if (!featureOn('infra'))
+        return out;
     for (const r of q("SELECT bot_id FROM watches WHERE enabled=1 AND state='down' AND bot_id IS NOT NULL").all())
         out[r.bot_id] = 'worried';
     return out;
@@ -234,7 +237,7 @@ function matches(rule, text) {
     return text.toLowerCase().includes(m.toLowerCase());
 }
 afterRun.push(({ botId, thread, msg, depth, stopped, runId }) => {
-    if (stopped || msg?.kind !== 'text' || depth >= MAX_CHAIN)
+    if (stopped || msg?.kind !== 'text' || depth >= MAX_CHAIN || !featureOn('playbooks'))
         return;
     for (const c of q('SELECT * FROM chains WHERE enabled=1 AND from_bot=?').all(botId)) {
         if (!matches(c.match, msg.body) || c.to_bot === botId)
@@ -261,12 +264,21 @@ export function digest() {
     COUNT(CASE WHEN t.status='blocked' THEN 1 END) AS blocked FROM rooms r LEFT JOIN room_tasks t ON t.room_id=r.id
     GROUP BY r.id HAVING r.goal<>'' OR COUNT(t.id)>0 ORDER BY blocked DESC, total-done DESC, r.id DESC LIMIT 4`).all();
     const pending = q("SELECT COUNT(*) AS n FROM user_profile WHERE status='pending'").get().n;
-    return { changes, down, failed, runs, plays, later, watched, completed, goals, pending };
+    const infra = featureOn('infra');
+    return { failed, runs, completed, changes: infra ? changes : [], down: infra ? down : [], watched: infra ? watched : { n: 0, up: 0 },
+        plays: featureOn('playbooks') ? plays : [], later: featureOn('routines') ? later : [], goals: featureOn('tasks') ? goals : [], pending: featureOn('memory') ? pending : 0 };
 }
 // ---------- scheduled messages ----------
 let postFn = null;
+// Messages that came due while Routines was off wait (held) until you send them from Settings → Features.
+if (!q('PRAGMA table_info(scheduled)').all().some((c) => c.name === 'held'))
+    db.exec('ALTER TABLE scheduled ADD COLUMN held INTEGER DEFAULT 0');
+onFeature((id, on) => { if (id === 'routines' && on)
+    q('UPDATE scheduled SET held=1 WHERE done=0 AND at <= ?').run(now()); });
 function dueMessages() {
-    for (const m of q('SELECT * FROM scheduled WHERE done=0 AND at <= ?').all(now())) {
+    if (!featureOn('routines'))
+        return;
+    for (const m of q('SELECT * FROM scheduled WHERE done=0 AND held=0 AND at <= ?').all(now())) {
         q('UPDATE scheduled SET done=1 WHERE id=?').run(m.id);
         try {
             postFn(m.thread, m.text);
@@ -404,6 +416,12 @@ export function registerAutomation(route, { json, body, postToThread }) {
         broadcast('extras', { what: 'scheduled' });
         json(res, 200, { id: Number(r.lastInsertRowid) });
     });
+    route('POST', '/api/extras/scheduled/:id/send', (req, res, p) => {
+        if (!q('UPDATE scheduled SET held=0, at=? WHERE id=? AND done=0').run(now(), Number(p.id)).changes)
+            return json(res, 404, { error: 'That message was already sent or removed' });
+        dueMessages();
+        json(res, 200, { ok: true });
+    });
     route('DELETE', '/api/extras/scheduled/:id', (req, res, p) => { q('DELETE FROM scheduled WHERE id=? AND done=0').run(Number(p.id)); broadcast('extras', { what: 'scheduled' }); json(res, 200, { ok: true }); });
     // Bots (bin/facts.mjs, inside a run): search and add team memory.
     const hookBot = (req) => { const id = hookRun(req); return id == null ? null : (q("SELECT bot_id FROM runs WHERE id=? AND status='running'").get(id)?.bot_id ?? null); };
@@ -442,7 +460,7 @@ export function registerAutomation(route, { json, body, postToThread }) {
     route('PUT', '/api/extras/status-page', async (req, res) => { const b = await body(req); setSetting('status_page', b.on ? '1' : '0'); json(res, 200, { on: !!b.on }); });
     // Public (no login): names and up/down only, no addresses. Turn off in Settings → Watchdog.
     route('GET', '/status', (req, res) => {
-        if (getSetting('status_page') !== '1') {
+        if (getSetting('status_page') !== '1' || !featureOn('infra')) {
             res.writeHead(404, { 'content-type': 'text/plain' });
             return res.end('Not found');
         }

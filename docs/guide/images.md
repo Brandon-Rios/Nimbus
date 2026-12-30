@@ -17,9 +17,9 @@ Click an image in a chat to open it full size. Then:
 
 ## The gallery
 
-**Images** in the sidebar shows every picture your bots made, grouped by day.
+**Images** in the sidebar shows the pictures from your chats: the ones you sent and the ones bots sent back. They are grouped by day, with a **You** or **Bot** badge on each. Textures, renders and other files that were never in a chat are in **Assets** and **Files** instead.
 
 - **Search** matches what an image shows, the prompt, the chat it came from, and its tags.
 - **Tags** are added automatically: a short caption and 6–12 tags for subjects, style, colours and setting. The most common tags sit above the grid as quick filters.
-- **Filter by bot**, or switch to **All images** to include every picture in your chats and files.
+- Switch between **All**, **You sent** and **From bots**, or **filter by bot**.
 - Click an image to see its description, tags and source chat, and to download it.

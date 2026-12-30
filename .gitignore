@@ -3,6 +3,13 @@ data/
 node_modules/
 deploy/computer/agent.env
 public/nimbus.apk
+desktop/bin/
+desktop/obj/
+desktop/out/
+desktop/bridge-test/bin/
+desktop/bridge-test/obj/
+desktop/update-test/bin/
+desktop/update-test/obj/
 public/NimbusSetup.exe
 public/NimbusSetup-*.exe
 public/NimbusSetup.json

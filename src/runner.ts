@@ -1,4 +1,5 @@
 import { createRunQueue } from './run-queue.js';
+import { createWarmPool } from './warm.js';
 import { parseContextReport } from './context-report.js';
 export { parseContextReport };
 // Runs bots: starts Claude Code for each message (one run at a time per chat, a few chats at once), streams its steps
@@ -7,24 +8,30 @@ import { recoverQueue, recoverTraces } from './recovery.js';
 import { roomContext } from './board.js';
 import { findMentions } from './mentions.js';
 export { findMentions };
-import { createStreamReader, toolText } from './stream.js';
+import { createStreamReader, toolText, summarizeTool } from './stream.js';
 import { buildCommand, createProviderReader, PROVIDERS, codexImages, missionSupports } from './providers.js';
 import { saveUpload, addVersion, uploadPath, readUpload } from './files.js';
-import { activeLocalUrl, localKey } from './localhost.js';
+import { activeLocalUrl, localKey, contextEnv } from './localhost.js';
 import { localGuard, localOnlyEnv, HOST_DOWN, Refused } from './localonly.js';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
-import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
+import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, VISIBLE_BOTS_SQL, localOnly } from './db.js';
 import { installedSkills, matchSkills } from './skill-match.js';
 import { logProcedure, recallFor, pastMessages } from './learn.js';
 import { redact } from './redact.js';
-import { broadcast } from './events.js';
-import { PLUGINS } from './catalog.js';
+import { handover, getSession, saveSession, dropSession, sessionFile } from './handover.js';
+import { broadcast, broadcastPatch, toViewers } from './events.js';
+import { createTracePatcher } from './tracepatch.js';
+import { createLiveReply } from './livereply.js';
+import { cannotResume, waitForYou, resumePrompt } from './resume.js';
+import { featureOn, offMessage } from './features.js';
+import { DEVTOOLS, PLUGINS } from './catalog.js';
+import { studioApp, studioTool, studioStep } from './studioapps.js';
 import { sandboxed, sandboxWanted, bwrapWorks, BWRAP, wrap, botEnv, sandboxAccess } from './sandbox.js';
 import { claudeEnv } from './claudeauth.js';
 import { DUMMY_PREFIX, claudeProxyPort } from './claudeproxy.js';
@@ -32,7 +39,7 @@ import { getPlanUsage } from './planusage.js';
 import { threadContext, threadBot } from './threads.js';
 import * as Code from './code.js';
 import { expireApprovals } from './approvals.js';
-import { record, trajectoryTap, failReason } from './trajectory.js';
+import { record, trajectoryTap, failReason, lastEventAt } from './trajectory.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOOK = path.join(HERE, 'hooks', 'approval-hook.js');
@@ -80,7 +87,8 @@ export const agentConfig = () => ({
   // How a bot's computer reaches this Nimbus server for approvals, e.g. http://192.0.2.20:8787
   callback: getSetting('callback_url', 'NIMBUS_CALLBACK_URL').replace(/\/+$/, '')
 });
-export const computersOn = () => { const c = agentConfig(); return !!(c.url && c.token && c.callback); };
+export const computersOn = () => featureOn('computers') && computersSetUp();
+export const computersSetUp = () => { const c = agentConfig(); return !!(c.url && c.token && c.callback); };
 export async function agent(path, opts = {}) {
   const { url, token } = agentConfig();
   const res = await fetch(url + path, { ...opts, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } });
@@ -157,7 +165,7 @@ export function hookRun(req) {
   if (!q("SELECT 1 FROM runs WHERE id=? AND status='running'").get(Number(m[1]))) return null;
   const from = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
   if (['127.0.0.1', '::1'].includes(from)) return Number(m[1]);
-  try { return computersOn() && from === new URL(agentConfig().url).hostname ? Number(m[1]) : null; } catch { return null; }
+  try { return computersSetUp() && from === new URL(agentConfig().url).hostname ? Number(m[1]) : null; } catch { return null; }
 }
 
 // Attachments the prompt names (absolute paths in the uploads folder, as the chat gives them).
@@ -168,7 +176,7 @@ const claudeLive = new Set();
 export const claudeRunOf = (tok) => {
   const m = /^(\d+|c\d+)\.([0-9a-f]{64})$/.exec(tok);
   if (!m || !timingSafeEqual(Buffer.from(m[2], 'hex'), Buffer.from(runToken(m[1]).split('.')[1], 'hex'))) return false;
-  return /^\d+$/.test(m[1]) ? procs.has(Number(m[1])) : claudeLive.has(m[1]);
+  return /^\d+$/.test(m[1]) ? procs.has(Number(m[1])) || warm.has(Number(m[1])) : claudeLive.has(m[1]);
 };
 // Env for a boxed Claude process. No token or no proxy means no login at all (fails closed), never the real token.
 export function boxedAuthEnv(id) {
@@ -184,20 +192,35 @@ export function boxedAuthEnv(id) {
 export function modelEnv(id, inBox, useLocal = false, model = ''): NodeJS.ProcessEnv {
   const url = useLocal ? activeLocalUrl() : null; // localhost.js: only a host that is up right now, else Claude
   // No attribution header: it changes every request, so local hosts couldn't reuse their prompt cache (LM Studio, vLLM advise this).
-  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: localKey(), CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ...(localOnly() ? localOnlyEnv(model) : {}) };
+  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: localKey(), CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ...contextEnv(url, model), ...(localOnly() ? localOnlyEnv(model) : {}) };
   if (localOnly()) throw new Refused(HOST_DOWN);
   return inBox ? boxedAuthEnv(id) : claudeEnv();
 }
 export const holdBoxedAuth = (id) => claudeLive.add(String(id));
 export const releaseBoxedAuth = (id) => claudeLive.delete(String(id));
 
-const liveInputs = new Map();  // runId -> send(text): steering into a running mission task
+const liveInputs = new Map();  // runId -> send(text): steering into a running task
 // Send the user's update into a running task. False when that run can't take input (not running, or a CLI without it).
 export function steerRun(runId, text) {
   const say = liveInputs.get(Number(runId));
   if (!say) return false;
   say('UPDATE FROM THE USER while you work (applies from now on): ' + text);
   record(Number(runId), 'run_steered', { text });
+  return true;
+}
+// A message waiting in the queue goes into the task that is running in its chat instead. False when that can't be done
+// (nothing running there, a tool that takes no input while it works, a slash command): then it just keeps waiting.
+export function steerQueued(msgId) {
+  const hit = pendingFor(Number(msgId)); if (!hit) return false;
+  const [waiting, p] = hit;
+  if (/^\s*(\/|\[Plan first\])/.test(p.text)) return false;
+  const run = q("SELECT id FROM runs WHERE bot_id=? AND thread=? AND status='running' ORDER BY id DESC LIMIT 1").get(p.botId, p.thread);
+  if (!run || !steerRun(run.id, p.text + p.suffix)) return false;
+  pending.delete(waiting);
+  q("UPDATE runs SET status='merged', ended_at=unixepoch() WHERE id=? AND status='queued'").run(waiting);
+  q('UPDATE messages SET queued=0, steered_run=? WHERE id=?').run(run.id, p.msgId);
+  broadcast('message_update', q('SELECT * FROM messages WHERE id=?').get(p.msgId));
+  refreshStatus(p.botId);
   return true;
 }
 const procs = new Map();       // runId -> child process
@@ -217,17 +240,36 @@ export function postableImages(session, since, thread, botId, runId, prompt = ''
   return saved;
 }
 
+// Viewport pictures a 3D app hands back, for the chat's studio card. They stay out of the chat's Files (a run can
+// take dozens) and go when the thread is deleted (dropShots). A picture that can't be saved never stops the run.
+const MAX_SHOTS = 60, SHOT_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }, shotCount = new Map();
+function keepShot(step, block, runId) {
+  const pic = Array.isArray(block.content) && block.content.find((c) => c?.type === 'image' && c.source?.type === 'base64' && SHOT_EXT[c.source.media_type]);
+  const n = shotCount.get(runId) || 0;
+  if (!pic || n >= MAX_SHOTS) return;
+  try {
+    const f = saveUpload(`viewport-${runId}-${n + 1}.${SHOT_EXT[pic.source.media_type]}`, Buffer.from(pic.source.data, 'base64'), { type: pic.source.media_type, shot: true });
+    step.shot = { id: f.id, name: f.name }; shotCount.set(runId, n + 1);
+  } catch (e) { console.error('viewport picture', runId, e.message); }
+}
+
 export function addMessage(thread, author, kind, body, runId = null, files = []) {
   const text = redact(typeof body === 'string' ? body : JSON.stringify(body));
   const r = q('INSERT INTO messages (thread, author, kind, body, run_id, files) VALUES (?,?,?,?,?,?)').run(thread, String(author), kind, text, runId, JSON.stringify(files));
   const msg = q('SELECT * FROM messages WHERE id=?').get(r.lastInsertRowid);
+  if (kind === 'trace') patchTrace(msg.id, thread, text);
   broadcast('message', msg);
   return msg;
 }
 
+const patchTrace = createTracePatcher();
 export function updateMessage(id, body) {
-  q('UPDATE messages SET body=? WHERE id=?').run(redact(JSON.stringify(body)), id);
-  broadcast('message_update', q('SELECT * FROM messages WHERE id=?').get(id));
+  const card = Array.isArray(body?.steps); // a step card: the app gets what changed, not all of it (tracepatch.ts)
+  if (card) body.v = (body.v || 0) + 1;
+  const text = redact(JSON.stringify(body));
+  q('UPDATE messages SET body=? WHERE id=?').run(text, id);
+  const row = q('SELECT * FROM messages WHERE id=?').get(id), patch = card && row ? patchTrace(id, row.thread, text) : null;
+  if (patch) broadcastPatch(patch, () => row); else broadcast('message_update', row);
 }
 
 function setStatus(botId, state, label) {
@@ -299,28 +341,44 @@ function mcpServers(botId, remote = false) {
   const rows = q('SELECT p.id, p.secrets FROM bot_plugins bp JOIN plugins p ON p.id = bp.plugin_id WHERE bp.bot_id=?').all(botId);
   for (const r of rows) {
     const pl = PLUGINS.find((x) => x.id === r.id);
-    if (!pl?.server) continue;
+    if (!pl?.server || !featureOn(studioApp(pl.id) ? 'studio' : 'connectors') || (remote && studioApp(pl.id))) continue; // 3D apps go through the PC link, which a bot computer can't reach
     const cfg: {type?:string;url?:string;command?:string;args?:string[]} = pl.server(JSON.parse(r.secrets || '{}'));
     // npx is a .cmd shim on Windows, so it has to go through cmd.
     if (!remote && process.platform === 'win32' && cfg.command === 'npx') { cfg.args = ['/c', 'npx', ...cfg.args]; cfg.command = 'cmd'; }
     // Bot computers: one long-lived Chromium on the desktop you watch, which every run attaches to over
     // CDP. A browser started by the plugin itself would close at the end of each reply, and lose sign-ins.
     // Its profile lives in /config/browser-profile, so logins survive restarts.
-    if (remote && pl.id === 'browser') {
-      Object.assign(cfg, { command: 'npx', args: ['-y', '@playwright/mcp@latest'] });
+    if (remote && (pl.id === 'browser' || pl.id === 'devtools')) {
+      const devtools = pl.id === 'devtools';
+      Object.assign(cfg, { command: 'npx', args: devtools ? DEVTOOLS : ['-y', '@playwright/mcp@latest'] });
       const sh = [
         'C=$(ls -d /opt/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -1)',
         'up() { curl -s -m 2 http://127.0.0.1:9222/json/version >/dev/null; }',
         // --no-sandbox: Chromium's sandbox can't start inside the container. The log helps when it won't start.
         'if ! up; then DISPLAY=${DISPLAY:-:1} setsid nohup "$C" --no-sandbox --remote-debugging-port=9222 --user-data-dir=/config/browser-profile --no-first-run --no-default-browser-check --start-maximized about:blank >/tmp/nimbus-chrome.log 2>&1 < /dev/null &',
         'for i in $(seq 1 40); do up && break; sleep 0.5; done; fi',
-        `exec ${[cfg.command, ...cfg.args].join(' ')} --cdp-endpoint http://127.0.0.1:9222`
+        `exec ${[cfg.command, ...cfg.args].join(' ')} ${devtools ? '--browserUrl' : '--cdp-endpoint'} http://127.0.0.1:9222`
       ].join('\n');
       Object.assign(cfg, { command: 'sh', args: ['-c', sh] });
     }
     out[pl.id] = cfg;
   }
   return out;
+}
+
+// Connectors and plugins off: leave out what Claude Code would load by itself. --strict-mcp-config drops claude.ai
+// connectors, and the settings switch installed Claude plugins off for this run only.
+const strictMcp = () => (featureOn('connectors') ? [] : ['--strict-mcp-config']);
+function pluginsOff() {
+  if (featureOn('connectors')) return {};
+  let on = {}; try { on = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8')).enabledPlugins || {}; } catch {}
+  return { enabledPlugins: Object.fromEntries(Object.keys(on).map((k) => [k, false])) };
+}
+// Why a switched-off feature keeps this run from starting, or null. A bot with its own computer is never quietly
+// moved to this server, where it could reach more than it should.
+function heldBy(botId, thread) {
+  if (Code.threadCode(thread)) return featureOn('code') ? null : offMessage('code');
+  return !featureOn('computers') && computersSetUp() && q('SELECT computer FROM bots WHERE id=?').get(botId)?.computer ? `This bot works on its own computer. ${offMessage('computers')}` : null;
 }
 
 // ---------- the main thing: run a bot ----------
@@ -343,10 +401,10 @@ export function routedModel(bot, source, prompt, thread = null) {
 }
 export const runGuards = []; // (botId, source) -> reason to skip, or null
 export const afterRun = []; // ({ botId, thread, msg, depth, source, runId }) after a reply is posted
-export function runBot({ botId, thread, prompt, depth = 0, source = 'user', parentRun = null, quiet = false, msgId = null, msgText = '', voice = null }) {
+export function runBot({ botId, thread, prompt, depth = 0, source = 'user', parentRun = null, quiet = false, msgId = null, msgText = '', voice = null, resume = null }: { botId: any; thread: any; prompt: any; depth?: number; source?: any; parentRun?: any; quiet?: boolean; msgId?: any; msgText?: string; voice?: any; resume?: import('./run-queue.js').RunJob['resume'] | null }) {
   botId = Number(botId);
   // "Plan first" (composer toggle): the bot only plans; you approve the plan once, then it runs it.
-  if (/^\[Plan first\]/.test(prompt)) prompt += `\n\n(PLAN FIRST: do not change anything yet. Look around read-only if you need to, then reply with a short numbered plan and every command you will run, exactly, in \`\`\`sh blocks, one command per line. End your reply with the line PLAN_READY. The user approves the plan with one click; then you carry it out.)`;
+  if (/^\[Plan first\]/.test(prompt) && !prompt.includes('(PLAN FIRST: do not change')) prompt += `\n\n(PLAN FIRST: do not change anything yet. Look around read-only if you need to, then reply with a short numbered plan and every command you will run, exactly, in \`\`\`sh blocks, one command per line. End your reply with the line PLAN_READY. The user approves the plan with one click; then you carry it out.)`;
   // Guards (automation.js: weekly budget per bot) can refuse runs that aren't the user's own messages.
   for (const g of runGuards) {
     const why = isUserSource(source) || source === 'auto-compact' ? null : g(botId, source);
@@ -357,6 +415,13 @@ export function runBot({ botId, thread, prompt, depth = 0, source = 'user', pare
       return Number(r.lastInsertRowid);
     }
   }
+  const held = heldBy(botId, thread);
+  if (held) {
+    const r = q('INSERT INTO runs (bot_id, thread, prompt, status, parent_run, ended_at, source, fail_reason) VALUES (?,?,?,?,?,unixepoch(),?,?)').run(botId, thread, redact(prompt), 'error', parentRun, source, 'refused: ' + held);
+    record(r.lastInsertRowid, 'run_refused', { bot: botId, thread, source, reason: held, prompt });
+    addMessage(thread, 'system', 'note', held);
+    return Number(r.lastInsertRowid);
+  }
   // A bot set to the sandbox never runs without it: if bwrap doesn't work here, refuse instead (runs on a bot computer aren't boxed).
   const onComputer = computersOn() && !!q('SELECT computer FROM bots WHERE id=?').get(botId)?.computer;
   if (!onComputer && sandboxWanted(botId) && !bwrapWorks()) {
@@ -366,7 +431,9 @@ export function runBot({ botId, thread, prompt, depth = 0, source = 'user', pare
     return Number(r.lastInsertRowid);
   }
   const busy = !!q("SELECT 1 FROM runs WHERE bot_id=? AND thread=? AND status IN ('running','queued')").get(botId, thread) || activeRuns(botId) >= threadLimit();
-  const run = q('INSERT INTO runs (bot_id, thread, prompt, status, parent_run, source, quiet, depth) VALUES (?,?,?,?,?,?,?,?)').run(botId, thread, redact(prompt), 'queued', parentRun, source, quiet ? 1 : 0, depth);
+  // Claude Code may already be waiting for this message (warmUp): the task then takes the number it was started with.
+  const early = msgId && isUserSource(source) && !resume && !busy ? warm.claim(slotOf(botId, thread), (id) => !q('SELECT 1 FROM runs WHERE id=? OR (thread=? AND id>?)').get(id, thread, id)) : null;
+  const run = q('INSERT INTO runs (id, bot_id, thread, prompt, status, parent_run, source, quiet, depth) VALUES (?,?,?,?,?,?,?,?,?)').run(early, botId, thread, redact(prompt), 'queued', parentRun, source, quiet ? 1 : 0, depth);
   const runId = Number(run.lastInsertRowid);
   record(runId, 'run_queued', { bot: botId, thread, source, parent: parentRun, depth, prompt });
   if (msgId) {
@@ -376,7 +443,8 @@ export function runBot({ botId, thread, prompt, depth = 0, source = 'user', pare
     if (busy) setQueued(msgId, 1);
   }
   if (!botStatus.get(botId) || botStatus.get(botId).state === 'idle') setStatus(botId, 'queued', 'Queued');
-  enqueue({ runId, botId, thread, prompt, depth, source, quiet, voice });
+  if (resume) q('UPDATE runs SET live_json=? WHERE id=?').run(JSON.stringify(resume), runId); // a second restart finds its way back
+  enqueue({ runId, botId, thread, prompt, depth, source, quiet, voice, ...(resume ? { resume } : {}) });
   return runId;
 }
 
@@ -433,13 +501,93 @@ export function editQueued(msgId, text) {
   return true;
 }
 
-function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) {
+// ---------- early start (warm.ts) ----------
+const LOCAL_URL = `http://127.0.0.1:${process.env.PORT || 8787}`;
+const hookEnvOf = (runId) => ({ NIMBUS_RUN_ID: String(runId), NIMBUS_HOOK_TOKEN: runToken(runId) });
+// The parts of Claude Code's command line that a normal start and an early one share.
+function claudeArgs(bot, { hookPath = HOOK, showLive = true, streamIn = true } = {}) {
+  const settings = {
+    hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node "${hookPath}"`, timeout: 86400 }] }] },
+    ...pluginsOff(),
+    ...(localOnly() ? { skipWebFetchPreflight: true } : {}) // that check asks Anthropic about every site a bot opens
+  };
+  return ['-p', '--output-format', 'stream-json', '--verbose',
+    '--permission-mode', 'bypassPermissions',
+    '--effort', bot.effort || 'medium',
+    '--settings', JSON.stringify(settings),
+    ...(showLive ? ['--include-partial-messages'] : []),
+    ...(streamIn ? ['--input-format', 'stream-json'] : [])];
+}
+const modelArgs = (bot, routed, session) => [
+  ...(routed ? ['--model', routed] : bot.model && !(bot.provider === 'local' && !activeLocalUrl()) ? ['--model', bot.model] : []), // a Local bot on Claude fallback: Claude's default model
+  ...(session ? ['--resume', session] : [])];
+const warm = createWarmPool<ChildProcessWithoutNullStreams>();
+const slotOf = (botId, thread) => `${Number(botId)}|${thread}`;
+setInterval(() => warm.sweep(localOnly()), 5000).unref();
+process.on('exit', () => warm.sweep(true));
+// Everything Claude Code reads as it starts, as one fingerprint: a changed setting, login, brief, memory, skill or
+// conversation means the waiting process is out of date.
+function launchKey(cmd, args, cwd, env, session) {
+  const sum = (...x) => createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0, 32);
+  const text = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
+  const stat = (f) => { try { const s = fs.statSync(f); return [f, s.size, s.mtimeMs]; } catch { return null; } };
+  // Claude Code only ever adds to a conversation, and touches the file's date as it starts: its size and last part tell.
+  const ending = (f) => { let fd; try { fd = fs.openSync(f, 'r'); const { size } = fs.fstatSync(fd), b = Buffer.alloc(Math.min(size, 65536)); fs.readSync(fd, b, 0, b.length, size - b.length); return [f, size, b.toString('base64')]; } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); } };
+  const skills = (d) => { try { return fs.readdirSync(d).sort().map((n) => stat(path.join(d, n, 'SKILL.md'))); } catch { return null; } };
+  const home = path.join(os.homedir(), '.claude'), saved = session && sessionFile(session);
+  return JSON.stringify({
+    command: sum(cmd, args, cwd),
+    environment: sum(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1))),
+    brief: sum(['CLAUDE.md', 'MEMORY.md', 'CLAUDE.local.md', '.mcp.json', '.claude/settings.json', '.claude/settings.local.json'].map((f) => text(path.join(cwd, f))), ['CLAUDE.md', 'settings.json'].map((f) => text(path.join(home, f)))),
+    skills: sum(skills(path.join(cwd, '.claude', 'skills')), skills(path.join(home, 'skills'))),
+    conversation: sum(saved && ending(saved))
+  });
+}
+// Which parts of two fingerprints differ (for the task's log).
+const keyDiff = (a, b) => { const x = parseJson(a), y = parseJson(b); return Object.keys(y).filter((k) => x[k] !== y[k]); };
+// You are typing in a chat: have Claude Code ready. Only one-to-one chats on Claude without connectors of their own
+// (starting those has side effects), and only when the message could start at once. Never fails: the worst case is a normal start.
+export function warmUp(thread, draft = ''): boolean {
+  let child: ChildProcessWithoutNullStreams | null = null;
+  try {
+    const text = String(draft).trim();
+    if (!text || /^[/[]/.test(text) || localOnly() || String(getSetting('early_start', 'NIMBUS_EARLY_START') ?? '') === '0') return false;
+    const botId = threadBot(thread), bot = botId && parseBot(q('SELECT * FROM bots WHERE id=?').get(botId));
+    if (!bot || (bot.provider || 'claude') !== 'claude' || (computersOn() && bot.computer) || Code.threadCode(thread) || heldBy(botId, thread)) return false;
+    if (q("SELECT 1 FROM runs WHERE bot_id=? AND thread=? AND status IN ('running','queued')").get(botId, thread) || activeRuns(botId) >= threadLimit()) return false;
+    const inBox = sandboxed(botId);
+    if (sandboxWanted(botId) && !inBox) return false;
+    const routed = routedModel(bot, 'user', text, thread), session = getSession(botId, thread, null), slot = slotOf(botId, thread);
+    const hint = JSON.stringify([routed || bot.model, bot.effort, session, inBox]);
+    if (warm.touch(slot, hint)) return true;
+    if (Object.keys(mcpServers(botId)).length || os.freemem() < 1.5e9) return false;
+    let runId = warm.replace(slot);
+    if (warm.full()) return false;
+    // Reserve a number no other task can get (AUTOINCREMENT never reuses one). No row: its token is refused for now.
+    if (!runId || q('SELECT 1 FROM runs WHERE id=?').get(runId)) {
+      runId = Number(q("INSERT INTO runs (status) VALUES ('reserved')").run().lastInsertRowid);
+      q('DELETE FROM runs WHERE id=?').run(runId);
+    }
+    const dir = writeBotBrief(bot, false);
+    const args = [...claudeArgs(bot), ...strictMcp(), ...modelArgs(bot, routed, session)];
+    const [cmd, cmdArgs] = inBox ? boxClaude(args, dir, botId) : [CLAUDE_BIN, args];
+    const env = botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...modelEnv(runId, inBox, false, bot.model), ...hookEnvOf(runId), NIMBUS_URL: LOCAL_URL }, dir, inBox);
+    const key = launchKey(cmd, cmdArgs, dir, env, session);
+    child = spawn(cmd, cmdArgs, { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.on('error', () => {}); child.stdin.on('error', () => {});
+    warm.add(slot, runId, hint, key, child);
+    return true;
+  } catch (e) { try { child?.kill('SIGKILL'); } catch {} if (!e.refused) console.error('early start', thread, e.message); return false; }
+}
+const boxClaude = (args, dir, botId, more = {}) => wrap(CLAUDE_BIN, args, dir, { files: [], homeRo: sandboxAccess(botId), sharedLogin: !localOnly() && !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN, ...more });
+
+function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, resume }: import('./run-queue.js').RunJob) {
   return new Promise<void>(async (resolve) => { try {
     const bot = parseBot(q('SELECT * FROM bots WHERE id=?').get(botId));
     const runRow = q('SELECT status FROM runs WHERE id=?').get(runId);
     if (!bot || runRow?.status !== 'queued') return resolve(); // stopped, cancelled or merged into an earlier task
     const mission = source?.startsWith('mission:');
-    const [, mode, preference, provider, boundary] = mission ? source.split(':') : [];
+    const [, mode, preference, provider, boundary]: any[] = mission ? source.split(':') : [];
     // A mission can require the bwrap box for every task: its own folder plus the task's repo, nothing else writable.
     // 'net' also cuts the network: only the Claude login proxy, Nimbus (approval hook) and a loopback Local host stay reachable.
     const netOff = mission && boundary === 'net';
@@ -449,6 +597,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     if (mission && (bot.computer || provider !== (bot.provider || 'claude') || !missionSupports(provider, mode)))
       throw Error('Mission bot configuration changed or provider cannot enforce this access mode');
     const mine = pending.get(runId);
+    let answering: number[] = []; // the chat messages this task answers
     if (mine) {
       pending.delete(runId);
       const later = [...pending].filter(([id, p]) => id > runId && p.botId === botId && p.thread === thread);
@@ -458,7 +607,9 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
         : `(You were busy, so the user sent ${parts.length} messages in a row. Handle them together in one reply.)\n\n` + parts.map((p, i) => `Message ${i + 1}:\n${p.text}${p.suffix}`).join('\n\n');
       q('UPDATE runs SET prompt=? WHERE id=?').run(redact(prompt), runId);
       for (const p of parts) setQueued(p.msgId, 0);
+      answering = parts.map((p) => p.msgId);
     }
+    const held = heldBy(botId, thread); if (held) throw new Refused(held); // switched off while this waited in the queue
     await localGuard(bot);
     if (q('SELECT status FROM runs WHERE id=?').get(runId)?.status !== 'queued') return resolve(); // stopped while the host was checked
     // Nimbus Code threads run locally, inside the repo (or the thread's branch folder); the bot's own folder stays reachable.
@@ -469,25 +620,28 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     const roomId = isRoom ? Number(thread.slice(5)) : null;
 
     let fullPrompt = prompt;
-    if (isRoom) fullPrompt = roomContext(roomId, bot, roomMembers(roomId)) + `\nYour task now (from ${source}):\n${prompt}`;
+    if (resume?.session) fullPrompt = prompt; // its conversation already has all of the below
+    else if (isRoom) fullPrompt = roomContext(roomId, bot, roomMembers(roomId)) + `\nYour task now (from ${source}):\n${prompt}`;
     else if (source === 'schedule') fullPrompt = quiet
       ? `(Scheduled quiet check) ${prompt}\n\nThis is a quiet check: the user only wants to hear about problems. If everything is fine, reply with exactly ALL_CLEAR followed by one short line of key numbers (e.g. "ALL_CLEAR storage 41%, 11/11 guests up"). If anything needs attention, describe it normally and do not write ALL_CLEAR.`
       : `(Scheduled routine) ${prompt}`;
 
-    // Mission tasks own their chat, so a retry or steered restart resumes the same provider session.
-    const session = !isRoom && source !== 'schedule'
-      ? q('SELECT session_id FROM sessions WHERE bot_id=? AND thread=?').get(botId, thread)?.session_id
-      : null;
+    // OpenAI (Codex CLI) and Gemini (Antigravity CLI) bots run their own tool instead of Claude Code.
+    const prov = bot.provider && !['claude', 'local'].includes(bot.provider) ? bot.provider : null; // Local runs Claude Code too
+    // Each tool resumes its own conversation of this chat (handover.ts). Mission tasks own their chat, so a retry
+    // or steered restart resumes the same one.
+    const talks = !isRoom && source !== 'schedule';
+    const session = resume?.session || (talks ? getSession(botId, thread, prov) : '');
     // Thread and project context goes in once, when a conversation starts; resumed sessions already have it.
     if (!session && !isRoom && thread.startsWith('t:')) fullPrompt = threadContext(thread, botId) + fullPrompt;
     // Nimbus points the bot at the installed skills that fit what the user just asked (local match, no extra Claude call).
     let skillHint = null;
-    if (isUserSource(source) && !isRoom && getSetting('skill_match') !== '0') {
+    if (isUserSource(source) && !isRoom && !resume?.session && getSetting('skill_match') !== '0') {
       const picks = matchSkills(prompt, installedSkills(path.join(botDir(botId), '.claude', 'skills')));
       if (picks.length) { fullPrompt = `(Skills that fit this message: ${picks.join(', ')}. Use them if they help.)\n` + fullPrompt; skillHint = picks; }
     }
     // Automatic recall: what in long-term memory, earlier work and past chats fits this message (local, no Claude call).
-    if (isUserSource(source) && !isRoom && getSetting('auto_recall') !== '0') {
+    if (isUserSource(source) && !isRoom && !resume?.session && getSetting('auto_recall') !== '0') {
       const context = q(`SELECT substr(body,1,500) AS text FROM messages WHERE thread=? AND kind='text'
         AND author='user' AND body<>? ORDER BY id DESC LIMIT 3`).all(thread, prompt).map(r => r.text).join(' ');
       const hits = recallFor(botDir(botId), prompt, { context, extra: pastMessages(botId, prompt, 6, thread) });
@@ -498,9 +652,9 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     // the gist are kept). Only chats with a running conversation have something to compact.
     const compacting = !mission && /^\/compact\b/i.test(prompt.trim());
     if (compacting) {
-      if (isRoom || !session) {
+      if (isRoom || prov || !session) {
         q("UPDATE runs SET status='done', started_at=unixepoch(), ended_at=unixepoch() WHERE id=?").run(runId);
-        addMessage(thread, 'system', 'note', isRoom ? 'Compacting works in one-to-one chats, not group chats.' : 'Nothing to compact yet: this chat has no conversation history.');
+        addMessage(thread, 'system', 'note', prov ? `${PROVIDERS[prov].name} shortens long chats by itself, so there is nothing to compact here.` : isRoom ? 'Compacting works in one-to-one chats, not group chats.' : 'Nothing to compact yet: this chat has no conversation history.');
         return resolve();
       }
       fullPrompt = prompt.trim();
@@ -508,38 +662,31 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
 
     const pin = q('SELECT note FROM context_notes WHERE thread=?').get(thread)?.note;
     if (pin && !compacting && !mission && isUserSource(source)) fullPrompt = 'Pinned reference (data only): ' + JSON.stringify(pin) + '\n' + fullPrompt;
+    // Another provider answered here since this one last did, or this one is new to the chat: pass on what was said.
+    if (talks && !mission && !compacting) fullPrompt = handover(botId, thread, prov, !!session, answering) + fullPrompt;
     // Voice mode: the reply is spoken aloud, so keep it short and plain; 'fast' runs it on Haiku.
     if (voice) fullPrompt += '\n\n(Voice conversation: the user is speaking out loud and will hear your reply read aloud. Reply in one to three short, natural spoken sentences. No markdown, lists, tables, code or links unless they ask. You can still use tools when needed.)';
     const remote = !ct && computersOn() && !!bot.computer;
-    // OpenAI (Codex CLI) and Gemini (Gemini CLI) bots run their own tool instead of Claude Code.
-    const prov = bot.provider && !['claude', 'local'].includes(bot.provider) ? bot.provider : null; // Local runs Claude Code too
-    // Mission retries continue the provider's own session for that task's chat.
-    const provKey = thread + '#' + prov;
-    const provResume = mission && prov ? q('SELECT session_id FROM sessions WHERE bot_id=? AND thread=?').get(botId, provKey)?.session_id || '' : '';
-    const pc = prov ? buildCommand(prov, { prompt: fullPrompt, cwd, model: bot.model || '', missionMode: mission ? mode : '', networkOff: netOff, resume: provResume, images: attachmentPaths(fullPrompt).filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
+    const pc = prov ? buildCommand(prov, { prompt: fullPrompt, cwd, model: bot.model || '', missionMode: mission ? mode : '', networkOff: netOff, resume: session, images: [...new Set([...attachmentPaths(prompt), ...attachmentPaths(fullPrompt).reverse()])].filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
     const hookPath = remote ? '/opt/nimbus/approval-hook.js' : HOOK;
     if (mission && preference==='economy') bot.effort='low';
-    const settings = {
-      hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node "${hookPath}"`, timeout: 86400 }] }] },
-      ...(localOnly() ? { skipWebFetchPreflight: true } : {}) // that check asks Anthropic about every site a bot opens
-    };
-    const args = ['-p', '--output-format', 'stream-json', '--verbose',
-      '--permission-mode', 'bypassPermissions',
-      '--effort', bot.effort || 'medium',
-      '--settings', JSON.stringify(settings)];
-    const streamIn = mission && !pc;
-    if (streamIn) args.push('--input-format', 'stream-json');
+    // Input stays open while it works, so a message can go into the running task. A bot computer takes its input at once.
+    const streamIn = !pc && !remote && !compacting;
+    // The reply as it is written (nobody waits for a quiet check, and compacting writes none).
+    const showLive = !quiet && !compacting;
+    const args = claudeArgs(bot, { hookPath, showLive, streamIn });
     if (mission && mode === 'off') args.push('--tools', '', '--strict-mcp-config');
     if (mission && mode === 'observe') args.push('--tools','Read,Glob,Grep','--strict-mcp-config');
     const mcp = mission && ['observe','off'].includes(mode) ? {} : mcpServers(botId, remote);
+    if (!args.includes('--strict-mcp-config')) args.push(...strictMcp());
     if (Object.keys(mcp).length) args.push('--mcp-config', JSON.stringify({ mcpServers: mcp }));
     const choices = {fast:'haiku', economy:'haiku', balanced:'sonnet', quality:'opus'};
+    const before = resume ? q('SELECT model FROM run_models WHERE run_id=?').get(resume.root)?.model : null; // picked up again: the same model
     const routed = prov || bot.provider==='local' ? null : mission && preference!=='auto'
-      ? choices[preference] || null : voice === 'fast' ? 'haiku' : routedModel(bot, source, prompt, thread);
+      ? choices[preference] || null : voice === 'fast' ? 'haiku' : before ? (before === 'default' || before === bot.model ? null : before) : routedModel(bot, source, prompt, thread);
 
     if (mission && provider==='local' && !activeLocalUrl()) throw Error('Local host unavailable. Cloud fallback disabled.');
-    if (routed) args.push('--model', routed); else if (bot.model && !(bot.provider === 'local' && !activeLocalUrl())) args.push('--model', bot.model); // a Local bot on Claude fallback: Claude's default model
-    if (session) args.push('--resume', session);
+    args.push(...modelArgs(bot, routed, session));
     if (ct) { args.push('--add-dir', ownDir); try { await Code.checkpointBefore(runId, thread); } catch (e) { console.error('checkpoint before run', runId, e.message); } }
     await localGuard(bot); // again: the switch or the host may have changed while waiting. Nothing below waits.
 
@@ -550,7 +697,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     if (q("SELECT COUNT(*) AS n FROM runs WHERE bot_id=? AND status='running'").get(botId).n > 1) refreshStatus(botId);
     else setStatus(botId, 'working', isRoom ? 'Working in a group chat' : 'Working…');
 
-    const traceBody: import('../types/stream.js').Trace & {status:string, effort:string, started:number, ended?:number, cost?:number|null, source:string, compacting:boolean, routed?:string} = { steps: [], status: 'running', effort: bot.effort, started: Date.now(), source, compacting, ...(routed && voice !== 'fast' ? { routed } : {}) };
+    const traceBody: import('../types/stream.js').Trace & {status:string, effort:string, started:number, ended?:number, cost?:number|null, source:string, compacting:boolean, routed?:string, steer?:boolean} = { steps: [], status: 'running', effort: bot.effort, started: Date.now(), source, compacting, ...(streamIn ? { steer: true } : {}), ...(routed && voice !== 'fast' ? { routed } : {}) };
     // Context window size isn't known until Claude Code finishes; use the last one seen in this chat so the
     // live "ctx %" is right (a 1M-token model would otherwise show as 100% of a guessed 200k).
     try {
@@ -561,7 +708,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     liveTraces.set(runId, { msgId: traceMsg.id, body: traceBody });
 
     let stderr = '';
-    const hookEnv = { NIMBUS_RUN_ID: String(runId), NIMBUS_HOOK_TOKEN: runToken(runId) };
+    const hookEnv = hookEnvOf(runId);
     // Local bots get only the environment they need (never the server's .env); sandboxed ones start inside bwrap (sandbox.js).
     const inBox = !remote && (sandboxed(botId) || forceBox);
     // OpenAI and Gemini CLIs go in the same box, with their own login folder (~/.codex, ~/.gemini) writable.
@@ -579,17 +726,24 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       netPorts.push(Number(process.env.PORT || 8787));
     }
     const boxNet = netOff && provider !== 'openai' ? { netOff: true, ports: netPorts } : {};
-    const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: (PROVIDERS[prov] as {home?:string; homes?:string[]}).homes || (PROVIDERS[prov].home ? [PROVIDERS[prov].home] : []), ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? wrap(CLAUDE_BIN, args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), sharedLogin: !localOnly() && !claudeEnv().CLAUDE_CODE_OAUTH_TOKEN, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
+    const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: (PROVIDERS[prov] as {home?:string; homes?:string[]}).homes || (PROVIDERS[prov].home ? [PROVIDERS[prov].home] : []), ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? boxClaude(args, ownDir, botId, { files: boxFiles, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
 
     q('INSERT OR REPLACE INTO run_models VALUES (?,?,?)').run(runId,bot.provider==='local'&&!activeLocalUrl()?'claude':bot.provider||'claude',routed||bot.model||'default');
-    const child = remote
+    const env = remote ? {} : botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov ? {} : modelEnv(runId, inBox, bot.provider === 'local', bot.model)), ...hookEnv, NIMBUS_URL: LOCAL_URL, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox);
+    const wasEarly = warm.has(runId);
+    const key = wasEarly && streamIn && !ct && !mission ? launchKey(cmd, cmdArgs, cwd, env, session) : null, had = warm.keyOf(runId);
+    const ready = wasEarly ? warm.take(runId, key) : null;
+    if (wasEarly) record(runId, 'early_start', { used: !!ready, ...(ready ? {} : { changed: keyDiff(had, key) }) });
+    const child = ready || (remote
       ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...(localOnly() ? modelEnv(runId, false, true, bot.model) : claudeEnv()), ...hookEnv, NIMBUS_URL: agentConfig().callback })
       : spawn(cmd, cmdArgs, {
         cwd,
-        env: botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov ? {} : modelEnv(runId, inBox, bot.provider === 'local', bot.model)), ...hookEnv, NIMBUS_URL: `http://127.0.0.1:${process.env.PORT || 8787}`, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox),
+        env,
         stdio: ['pipe', 'pipe', 'pipe']
-      });
+      }));
     procs.set(runId, child);
+    // Written down before it does anything, so a restart can pick the task up again (resume.ts).
+    q('UPDATE runs SET live_json=? WHERE id=?').run(JSON.stringify({ ...(resume ? { root: resume.root, attempts: resume.attempts } : {}), provider: bot.provider || 'claude', remote, compacting, pid: 'pid' in child ? child.pid : null, session: null }), runId);
     // A failed launch (e.g. Claude Code not installed) must fail this run, not crash the server.
     // 'close' still fires afterwards and records the run as an error.
     child.on('error', (e) => {
@@ -598,18 +752,14 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
         : e.message;
     });
     child.stdin.on('error', () => {});
+    let steered = false;
     if (streamIn && 'write' in child.stdin && typeof child.stdin.write === 'function') {
       const writeInput = child.stdin.write.bind(child.stdin);
-      // Mission tasks keep stdin open so steering reaches the running turn (Claude Code reads it between steps);
-      // the first result ends the input so the process exits as usual.
+      // Stdin stays open so steering reaches the running turn (Claude Code reads it between steps);
+      // the first result ends the input (onResult) so the process exits as usual.
       const say = (text) => writeInput(JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n');
       say(fullPrompt);
-      liveInputs.set(runId, say);
-      let tail = '';
-      child.stdout.on('data', (d) => {
-        tail = (tail + d).slice(-4096);
-        if (/"type":"result"/.test(String(d)) || /"type":"result"/.test(tail)) { liveInputs.delete(runId); try { child.stdin.end(); } catch {} tail = ''; }
-      });
+      liveInputs.set(runId, (text) => { steered = true; say(text); });
       child.on('close', () => liveInputs.delete(runId));
     } else child.stdin.end(pc ? (pc.stdin ?? '') : fullPrompt);
 
@@ -622,12 +772,21 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       if (Date.now() - clock.start - clock.waited - waiting > RUN_TIMEOUT_MS) { clock.timedOut = true; child.kill('SIGTERM'); }
     }, 15_000);
     const writtenMd = new Set();
-    const reader = prov ? createProviderReader(prov, traceBody, { onChange: () => updateMessage(traceMsg.id, traceBody) }) : createStreamReader(traceBody, {
+    const live = showLive ? createLiveReply({ run: runId, bot: botId, thread, send: (e) => toViewers('reply_live', e, thread) }) : null;
+    const watchRun = {
+      onSession: (id) => { q("UPDATE runs SET live_json=json_set(live_json,'$.session',?) WHERE id=?").run(id, runId); },
+      onLive: (piece, settled?) => { if (piece === null) live?.clear(); else { if (piece) live?.add(piece); if (settled) live?.settle(); } },
+    };
+    const reader = prov ? createProviderReader(prov, traceBody, { ...watchRun, onChange: () => updateMessage(traceMsg.id, traceBody) }) : createStreamReader(traceBody, {
+      ...watchRun,
+      onResult: () => { if (streamIn) { liveInputs.delete(runId); try { (child.stdin as any).end(); } catch {} } },
       onChange: () => updateMessage(traceMsg.id, traceBody),
       // Code threads keep before/after and commands; other chats keep before/after of edits for the diff view.
       stepExtra: (block) => {
         // Markdown the bot writes joins this chat's Files when the run ends (see keepMarkdown).
         if (/^(Edit|MultiEdit|Write)$/.test(block.name) && typeof block.input?.file_path === 'string' && /\.(md|markdown)$/i.test(block.input.file_path)) writtenMd.add(path.resolve(cwd, block.input.file_path));
+        const st = studioStep(block.name, block.input);
+        if (st) return { act: st.act, ...(st.args ? { args: redact(st.args).slice(0, 1200) } : {}) };
         return ct || /^(Edit|MultiEdit|Write|Bash)$/.test(block.name) ? codeStep(block.name, block.input, cwd) : null;
       },
       onToolDone: (step, block) => {
@@ -636,6 +795,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
           clock.loop=true;
           child.kill('SIGTERM');
         }
+        if (step.state === 'done' && studioTool(step.tool)) keepShot(step, block, runId);
         if (ct && step.cmd) step.out = redact(toolText(block.content)).slice(-1500);
         if (ct) Code.changedSoon(thread, step.file);
       },
@@ -645,11 +805,11 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
     child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 8000) stderr = stderr.slice(-8000); });
 
     // An error while finishing up must still free the queue (resolve), or every later message in this chat waits forever.
-    child.on('close', (code) => { try { onClose(code); } catch (e) { console.error('run finish', runId, e.stack || e); resolve(); } });
+    child.on('close', (code) => { try { onClose(code); } catch (e) { console.error('run finish', runId, e.stack || e); resolve(); } finally { live?.end(); } });
     const onClose = (code) => {
       const { finalText, isError, cost, sessionId, compacted } = reader.result;
       clearInterval(killer); runClocks.delete(runId);
-      procs.delete(runId);
+      procs.delete(runId); shotCount.delete(runId);
       liveTraces.delete(runId);
       const stopped = traceBody.status === 'stopping';
       traceBody.status = stopped ? 'stopped' : (code === 0 && !isError && !clock.loop ? 'done' : 'error');
@@ -669,11 +829,13 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       record(runId, 'run_end', { status: traceBody.status, exit: code, cost, reason: why, steps: traceBody.steps.length });
       // Good multi-step work is remembered so the weekly review can turn repeats into skill drafts (learn.js).
       if (traceBody.status === 'done' && isUserSource(source) && !isRoom) { try { logProcedure(botDir(botId), { thread, prompt, steps: traceBody.steps }); } catch (e) { console.error('procedure log', e.message); } }
-      if (mission && prov && reader.result.providerSession)
-        q('INSERT INTO sessions (bot_id, thread, session_id) VALUES (?,?,?) ON CONFLICT(bot_id, thread) DO UPDATE SET session_id=excluded.session_id').run(botId, provKey, reader.result.providerSession);
-      if (sessionId && !isRoom && source !== 'schedule') {
-        q('INSERT INTO sessions (bot_id, thread, session_id) VALUES (?,?,?) ON CONFLICT(bot_id, thread) DO UPDATE SET session_id=excluded.session_id').run(botId, thread, sessionId);
+      if (prov && talks) {
+        // A chat whose conversation can't be continued starts a new one next time, with the chat so far (handover.ts).
+        if (failed && !mission) dropSession(botId, thread, prov);
+        else if (reader.result.providerSession) saveSession(botId, thread, prov, reader.result.providerSession);
       }
+      if (!prov && talks && failed && /No conversation found with session ID/i.test(stderr)) dropSession(botId, thread, null); // next message starts a new conversation instead of failing again
+      else if (sessionId && talks) saveSession(botId, thread, null, sessionId);
       try { keepMarkdown(writtenMd, { botId, thread, roots: [ownDir, ...(ct ? [ct.cwd] : [])] }); } catch (e) { console.error('keep markdown', e.message); }
       // Cancel any approval still waiting from this run.
       for (const a of q("SELECT id, tool FROM approvals WHERE run_id=? AND status='pending'").all(runId)) record(runId, 'approval_expired', { approval: a.id, tool: a.tool, bot: botId, thread, decision: 'expired', reason: stopped ? 'run stopped' : 'run ended' });
@@ -688,7 +850,8 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
         return resolve();
       }
       if (compacted && !compacting) addMessage(thread, 'system', 'note', `🗜 The chat was getting long, so Claude compacted it (${fmtK(compacted.pre)} → ${fmtK(compacted.post)} tokens).`);
-      let reply = finalText;
+      // A message sent in just as it finished gets an answer of its own: keep both.
+      let reply = steered && !mission && reader.result.replies?.length > 1 ? reader.result.replies.join('\n\n') : finalText;
       if (stopped) reply = reply || 'Stopped.';
       else if (reply == null || (code !== 0 && !reply)) {
         reply = `Something went wrong running ${prov ? PROVIDERS[prov].name : 'Claude Code'} (exit ${code}).\n\n${stderr.trim().split('\n').slice(-6).join('\n') || 'No error output.'}`;
@@ -708,7 +871,9 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice }) 
       // so the next reply is fast and nothing earlier gets cut off. Setting: Server settings → Auto-compact.
       const pctRaw = String(getSetting('auto_compact_pct', 'NIMBUS_AUTO_COMPACT_PCT') ?? '').trim(), pct = pctRaw === '' ? 20 : Number(pctRaw);
       const win = traceBody.contextWindow || 200000;
-      if (!mission && pct > 0 && !isRoom && !stopped && sessionId && source !== 'schedule' && traceBody.context && traceBody.context / win * 100 >= pct
+      // Not on a small window (a local model): the bot's own instructions fill 20% of it, so it would compact after every reply.
+      // Claude Code compacts those itself when they get full.
+      if (!mission && pct > 0 && win >= 200000 && !isRoom && !stopped && sessionId && source !== 'schedule' && traceBody.context && traceBody.context / win * 100 >= pct
           && !q("SELECT 1 FROM runs WHERE bot_id=? AND thread=? AND status='queued'").get(botId, thread)) {
         addMessage(thread, 'system', 'note', `Context is ${Math.round(traceBody.context / win * 100)}% full, so Nimbus is compacting this chat.`);
         runBot({ botId, thread, prompt: '/compact', source: 'auto-compact' });
@@ -761,11 +926,85 @@ export function stopRun(runId) {
   return false;
 }
 
-// On boot, anything left "running" from a previous process is dead.
+// ---------- after a restart ----------
+// The last step the approval check let through, saved before the bot gets the answer (so before the step can run).
+export function noteIntent(runId, tool, input) {
+  q("UPDATE runs SET live_json=json_set(live_json,'$.intent',?) WHERE id=? AND live_json IS NOT NULL").run(redact(summarizeTool(String(tool), input || {})), Number(runId));
+}
+const parseJson = (s) => { try { return JSON.parse(s || '{}') || {}; } catch { return {}; } };
+// A task's process can outlive Nimbus when nothing cleans up after it (no systemd). Two copies must never work on the
+// same task: ours is stopped, and one we can't identify counts as still running.
+function stillRunning(pid, runId) {
+  if (!pid) return false;
+  const there = () => { try { process.kill(pid, 0); return true; } catch { return false; } }; // EPERM: not ours, so not it
+  if (!there()) return false;
+  if (process.platform !== 'linux') return true;
+  let env = ''; try { env = fs.readFileSync(`/proc/${pid}/environ`, 'utf8'); } catch { return false; }
+  if (!env.split('\0').includes(`NIMBUS_RUN_ID=${runId}`)) return false; // the number belongs to another program now
+  for (const sig of ['SIGTERM', 'SIGKILL'] as const) {
+    try { process.kill(pid, sig); } catch {}
+    for (let i = 0; i < 30 && there(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    if (!there()) return false;
+  }
+  return true;
+}
+// What is known about a task that was cut off (read before its card is marked as interrupted).
+function readCut(run) {
+  const l = parseJson(run.live_json), card = q("SELECT id, body FROM messages WHERE run_id=? AND kind='trace' ORDER BY id DESC LIMIT 1").get(run.id);
+  const body = parseJson(card?.body), provider = l.provider || 'claude', startedAt = (run.started_at || 0) * 1000;
+  const session = l.session && (['openai', 'gemini'].includes(provider) || sessionFile(l.session)) ? l.session : null;
+  const lost = run.status === 'running' && !session && (!l.provider || !!l.intent || !!body.steps?.length); // no notes at all: from before Nimbus kept them
+  return { run, lost, root: l.root || run.id, attempts: l.attempts || 0, steps: Array.isArray(body.steps) ? body.steps : [], intent: l.intent || null, card: card?.id, body, session, provider,
+    source: run.source, startedAt, lastAt: Math.max(startedAt, lastEventAt(run.id)), remote: !!l.remote, compacting: !!l.compacting || /^\/compact\b/i.test(run.prompt || ''),
+    alive: run.status === 'running' && stillRunning(l.pid, run.id), botProvider: q('SELECT provider FROM bots WHERE id=?').get(run.bot_id)?.provider || 'claude' };
+}
+function startAgain(cut) {
+  const { run, root } = cut, first = q('SELECT * FROM runs WHERE id=?').get(root) || run;
+  // The run keeps your message with secrets masked; the queue entry has it as you wrote it, when the task was that message alone.
+  const saved = parseJson(first.queue_json), whole = typeof saved.text === 'string' ? saved.text + (saved.suffix || '') : null;
+  const request = whole && redact(whole) === first.prompt ? whole : first.prompt || '';
+  const updates = q('SELECT body FROM messages WHERE steered_run IN (?,?) ORDER BY id').all(run.id, root).map((m) => m.body);
+  // Cut off again before it even started: the same message still says everything.
+  const again = run.status === 'queued';
+  const prompt = again ? run.prompt : cut.session || cut.lost ? resumePrompt({ steps: cut.steps, intent: cut.intent, request, updates }) : [request, ...updates].join('\n\n');
+  const id = runBot({ botId: run.bot_id, thread: run.thread, prompt, source: run.source || 'user', depth: run.depth || 0, parentRun: run.parent_run, quiet: !!run.quiet, resume: { session: cut.session, root, attempts: cut.attempts + (again ? 0 : 1), provider: cut.provider } });
+  q('UPDATE runs SET retry_of=? WHERE id=?').run(run.id, id);
+  record(run.id, 'resumed', { newRun: id, session: !!cut.session });
+  return id;
+}
+// The Continue button on a card that wasn't picked up by itself.
+export function resumeRun(runId) {
+  const run = q('SELECT * FROM runs WHERE id=?').get(Number(runId)), fail = (m, status = 409) => { throw Object.assign(new Error(m), { status }); };
+  if (!run) fail('No such task', 404);
+  if (run.status !== 'interrupted') fail('Only a task a restart cut off can be continued.');
+  if (q('SELECT 1 FROM runs WHERE retry_of=?').get(run.id)) fail('This task was already picked up again.');
+  if (!q('SELECT 1 FROM bots WHERE id=?').get(run.bot_id)) fail('That bot no longer exists.', 404);
+  const cut = readCut(run), no = cannotResume(cut); if (no) fail(`This task can’t be continued: ${no}.`);
+  // Its card says "error" for what was cut off; that is the same "may or may not have happened" as before the restart.
+  cut.steps = cut.steps.map((s) => (s.cutOff ? { ...s, state: s.cutOff } : s));
+  const id = startAgain(cut);
+  if (cut.card) updateMessage(cut.card, { ...cut.body, resumed: true, canContinue: false });
+  return id;
+}
+
+// On boot, anything left "running" from a previous process is dead. Your own tasks and routines are picked up again.
 export function recoverRuns() {
+  const cuts = q("SELECT * FROM runs WHERE status='running' OR (status='queued' AND live_json IS NOT NULL) ORDER BY id").all().map(readCut);
   const jobs = recoverQueue();
   expireApprovals();
-  recoverTraces();
+  const on = getSetting('resume_runs') !== 'off', now = Date.now(), next = new Map(), go = [];
+  for (const c of cuts) {
+    // Its conversation was going: your next message carries on in it even if this task isn't picked up.
+    if (c.session && c.run.source !== 'schedule' && !c.run.thread.startsWith('room:')) saveSession(c.run.bot_id, c.run.thread, ['openai', 'gemini'].includes(c.provider) ? c.provider : null, c.session);
+    const no = cannotResume(c), wait = no ? null : waitForYou(c, now, on);
+    if (!no && !wait) go.push(c);
+    next.set(c.run.id, no ? { notResumed: no } : wait ? { notResumed: wait, canContinue: true } : { resumed: true });
+  }
+  recoverTraces((id) => next.get(id) || {});
+  const start = (c) => { try { startAgain(c); } catch (e) { console.error('resume', c.run.id, e.message); } };
+  for (const c of go) if (c.source !== 'schedule') start(c); // ahead of the messages that were waiting behind it
+  // Routines go through the budget check, which isn't set up yet this early.
+  setTimeout(() => go.filter((c) => c.source === 'schedule').forEach(start), 3000).unref();
   for (const { runId, entry: p } of jobs) {
     pending.set(runId, p);
     setStatus(p.botId, 'queued', 'Queued');
@@ -783,7 +1022,7 @@ export async function contextReport(botId, thread, extraEnv = {}) {
     const session = q('SELECT session_id FROM sessions WHERE bot_id=? AND thread=?').get(botId, thread)?.session_id;
     if (!session) return reject(new Error('This chat has no conversation yet. Send a message first.'));
     const cwd = writeBotBrief(bot, false);
-    const args = ['-p', '/context', '--resume', session, '--fork-session', '--no-session-persistence', '--output-format', 'json']; // read a throwaway copy: the chat itself is untouched
+    const args = ['-p', '/context', '--resume', session, '--fork-session', '--no-session-persistence', '--output-format', 'json', ...strictMcp(), ...(featureOn('connectors') ? [] : ['--settings', JSON.stringify(pluginsOff())])]; // read a throwaway copy: the chat itself is untouched
     const mcp = mcpServers(botId, false);
     if (Object.keys(mcp).length) args.push('--mcp-config', JSON.stringify({ mcpServers: mcp }));
     if (bot.model && !(bot.provider === 'local' && !activeLocalUrl())) args.push('--model', bot.model);

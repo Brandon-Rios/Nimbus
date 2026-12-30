@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { summarizeTool } from './stream.js';
+import { summarizeTool, clipSay, clipErr } from './stream.js';
 const HOME_OPT = path.join(os.homedir(), 'opt');
 // home: the folder under ~ each CLI keeps its login in; sandboxed bots get it writable (sandbox.js wrap homeRw).
 export const PROVIDERS = {
@@ -151,17 +151,21 @@ function parseGemini(j) {
 // Reads one provider's stdout into a run's trace, with the same shape createStreamReader gives Claude runs:
 //   const r = createProviderReader('openai', trace, { onChange }); r.feed(chunk: string | Uint8Array) ...; r.result -> { finalText, isError, ... }
 // Steps appear as the tools run, and their results land on them. Codex sends whole messages; Gemini streams pieces.
-export function createProviderReader(id, trace, { onChange = () => { } } = {}) {
+export function createProviderReader(id, trace, { onChange = () => { }, onSession, onLive } = {}) {
     const steps = new Map();
     const texts = [], errors = [];
     // providerSession: the CLI's own session id (Codex's thread), kept apart from sessionId, which Claude resumes from.
     const result = { sessionId: null, providerSession: null, finalText: null, isError: false, cost: null, compacted: null };
-    let buf = '';
+    let buf = '', said = '';
     const joiner = id === 'gemini' ? '' : '\n\n';
     function apply(ev) {
         if (ev.kind === 'text') {
             texts.push(ev.text);
             trace.lastThought = ev.text.trim().slice(0, 300);
+            if (id !== 'gemini' && said)
+                onLive?.('\n\n');
+            onLive?.(ev.text, id !== 'gemini');
+            said = id === 'gemini' ? said + ev.text : ev.text;
             onChange();
         }
         else if (ev.kind === 'tool') {
@@ -170,6 +174,10 @@ export function createProviderReader(id, trace, { onChange = () => { } } = {}) {
             const step = { id: ev.id, tool: ev.name, text: summarizeTool(ev.name, ev.input), state: 'running' };
             if (ev.name === 'Bash' && typeof ev.input.command === 'string')
                 step.cmd = ev.input.command;
+            if (said.trim())
+                step.say = clipSay(said);
+            said = '';
+            onLive?.(null);
             steps.set(ev.id, step);
             trace.steps.push(step);
             onChange();
@@ -178,6 +186,8 @@ export function createProviderReader(id, trace, { onChange = () => { } } = {}) {
             const step = steps.get(ev.id);
             if (step) {
                 step.state = ev.ok ? 'done' : 'error';
+                if (!ev.ok && ev.text)
+                    step.err = clipErr(ev.text);
                 if (step.cmd)
                     step.out = ev.text.slice(-1500);
                 onChange();
@@ -185,6 +195,7 @@ export function createProviderReader(id, trace, { onChange = () => { } } = {}) {
         }
         else if (ev.kind === 'session') {
             result.providerSession = ev.id;
+            onSession?.(ev.id);
         }
         else if (ev.kind === 'error') {
             result.isError = true;

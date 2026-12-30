@@ -40,6 +40,8 @@ Run Nimbus as its own user. Bots can do anything that user can do.
 
 Anyone on `NIMBUS_ALLOWED_EMAILS` can create an account with an email and password, once per email. Nimbus can't send email, so it doesn't verify addresses.
 
+**The Windows app updates itself.** It looks for a new version every hour, downloads it in the background, and installs it when you close the window or step away for 2 minutes. To do it now, open **Settings → Your PC** and press **Check for updates**, then **Restart to update**. This needs Nimbus installed for **Just me**. If it's installed for everyone on the PC, Windows asks for administrator approval at every update; the next update offers to move Nimbus to your account.
+
 Everyone who signs in shares the same bots. Sign-ins last 90 days on each device.
 
 ## 4. Reach it safely

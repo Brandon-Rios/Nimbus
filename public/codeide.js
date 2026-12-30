@@ -4,14 +4,18 @@ import { closestHtml } from './dom.js';
 // blame, merge-conflict helper, Try another way + compare, Ctrl+P and Ctrl+Shift+F, @file in the message box,
 // comment on a diff line, preview console errors and element picking, test results after each turn.
 import { CODE_EXT, openInEditor, editorFile, codeKey, codeInfo, showTile, reloadCode, diffModal } from './codeui.js';
+import { initGitPages, prHtml, prAct, gitAccountsModal, addNote, notes, sendNotes } from './gitpages.js';
 let X;
-export function initCodeIde(ctx) { X = ctx; }
+export function initCodeIde(ctx) { X = ctx; initGitPages({ ...ctx, codeKey, gitChanged: () => { C.pr = {}; C.issues = {}; if (codeKey())
+        reloadCode(); } }); }
 const enc = encodeURIComponent;
 const api = (k, p, o) => X.api(`/api/code2/${enc(k)}${p}`, o);
 const fail = (e) => X.toast(e.message || String(e), { type: 'error' });
 const ago = (t) => { const s = Math.max(0, Date.now() / 1000 - (typeof t === 'string' ? Date.parse(t) / 1000 : t)); return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 129600 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
 const send = async (k, text) => { await X.api(`/api/threads/${enc(k)}/messages`, { method: 'POST', body: { text } }); X.toast('Sent to the bot', { type: 'success' }); };
 const C = { pr: {}, issues: {}, status: {}, search: {}, problems: {}, files: {} }; // caches per thread
+// Errors that a login would fix come with the way there.
+const said = (e) => `<p class="muted">${X.esc(e.message)}</p>${/Git accounts/.test(e.message) ? '<button class="btn small" data-c2a="git-accounts">Git accounts</button>' : ''}`;
 const fresh = (o, ms) => o && Date.now() - o.at < ms;
 // ---------- tiles ----------
 CODE_EXT.body = (tab) => ({ pr: '<div class="c2" data-c2="pr"><p class="muted">Loading…</p></div>', issues: '<div class="c2" data-c2="issues"><p class="muted">Loading…</p></div>',
@@ -55,27 +59,19 @@ const draw = {
                 d = C.pr[k] = { at: Date.now(), ...(await api(k, '/pr')) };
             }
             catch (e) {
-                box.innerHTML = `<p class="muted">${X.esc(e.message)}</p>`;
+                box.innerHTML = said(e);
                 return;
             }
         }
         if (!d.pr) {
-            const t = X.S.data.threads.find((x) => 't:' + x.id === k), m = /^#(\d+)\b/.exec(t?.title || '');
-            box.innerHTML = `<form class="c2-form" data-c2f="pr"><p class="muted small">No pull request for <code>${X.esc(d.branch)}</code> yet. Creating one commits nothing: commit first, then this pushes the branch and opens the PR into <b>${X.esc(d.base)}</b>.</p>
+            const t = X.S.data.threads.find((x) => 't:' + x.id === k), m = /^(#\d+|[A-Z][A-Z0-9_]*-\d+)\b/.exec(t?.title || ''), word = d.word || 'pull request';
+            box.innerHTML = `<form class="c2-form" data-c2f="pr"><p class="muted small">No ${word} for <code>${X.esc(d.branch)}</code> yet. Creating one commits nothing: commit first, then this pushes the branch and opens it into <b>${X.esc(d.base)}</b>${d.site ? ' on ' + X.esc(d.site) : ''}.</p>
         <input name="title" value="${X.esc((t?.title || '').replace(/ \(try \d\)$/, ''))}" placeholder="Title" required>
-        <textarea name="body" rows="4" placeholder="What changed and why">${m ? `Fixes #${m[1]}` : ''}</textarea>
-        <label class="c2-ck"><input type="checkbox" name="draft"> Draft</label><button class="btn primary small">Push and open pull request</button></form>`;
+        <textarea name="body" rows="4" placeholder="What changed and why">${m ? `Fixes ${m[1]}` : ''}</textarea>
+        <label class="c2-ck"><input type="checkbox" name="draft"> Draft</label><button class="btn primary small">Push and open ${word}</button></form>`;
             return;
         }
-        const p = d.pr, icon = (s) => (s === 'success' || s === 'neutral' || s === 'skipped' ? '<i class="c2-ok">✓</i>' : s === 'pending' || !s ? '<i class="c2-wait">●</i>' : '<i class="c2-bad">✗</i>');
-        const bad = d.checks.filter((c) => !['success', 'neutral', 'skipped', 'pending', null].includes(c.state)).length, pend = d.checks.filter((c) => c.state === 'pending').length;
-        box.innerHTML = `<div class="c2-prh"><a href="${X.esc(p.url)}" target="_blank" rel="noopener"><b>#${p.number} ${X.esc(p.title)}</b> ↗</a><span class="c2-state ${p.state}">${p.draft ? 'draft' : p.state}</span><button class="icon-btn" data-c2a="pr-refresh" title="Refresh">↻</button></div>
-      <h4 class="c2-h">Checks ${d.checks.length ? `<span class="muted">${bad ? `${bad} failing` : pend ? `${pend} running` : 'all passing'}</span>` : ''}</h4>
-      <div class="c2-list">${d.checks.map((c) => `<a class="c2-row" href="${X.esc(c.url || p.url)}" target="_blank" rel="noopener">${icon(c.state)}<span>${X.esc(c.name)}</span></a>`).join('') || '<p class="muted small">No checks on this repo.</p>'}</div>
-      ${bad ? '<button class="btn small" data-c2a="fix-checks">Ask the bot to fix the failing checks</button>' : ''}
-      <h4 class="c2-h">Comments <span class="muted">${d.comments.length}</span></h4>
-      <div class="c2-list">${d.comments.map((c) => `<div class="c2-cm"><b>${X.esc(c.who || '')}</b>${c.file ? ` <code class="mono">${X.esc(c.file)}${c.line ? ':' + c.line : ''}</code>` : ''}${c.state ? ` <span class="muted">${X.esc(c.state.toLowerCase())}</span>` : ''} <span class="muted">· ${ago(c.at)}</span><div>${X.esc(c.body.slice(0, 1200))}</div></div>`).join('') || '<p class="muted small">No comments yet.</p>'}</div>
-      ${d.comments.length ? '<button class="btn small" data-c2a="fix-comments">Ask the bot to address the comments</button>' : ''}<p class="hint">Push new commits with Push above; checks update here.</p>`;
+        box.innerHTML = prHtml(d, k);
     },
     async issues(box, k) {
         let d = C.issues[k];
@@ -84,18 +80,18 @@ const draw = {
                 d = C.issues[k] = { at: Date.now(), ...(await api(k, '/issues')) };
             }
             catch (e) {
-                box.innerHTML = `<p class="muted">${X.esc(e.message)}</p>`;
+                box.innerHTML = said(e);
                 return;
             }
         }
-        box.innerHTML = `<div class="c2-prh"><b>Open issues</b><span class="muted small">${X.esc(d.slug)}</span><button class="icon-btn" data-c2a="issues-refresh" title="Refresh">↻</button></div>
-      <div class="c2-list">${d.issues.map((i) => `<div class="c2-row c2-issue"><span><a href="${X.esc(i.url)}" target="_blank" rel="noopener">#${i.number}</a> ${X.esc(i.title)}${i.labels.map((l) => ` <span class="c2-label">${X.esc(l)}</span>`).join('')}<small class="muted"> · ${X.esc(i.who || '')} · ${ago(i.at)}</small></span>
-        <button class="btn small" data-c2-issue="${i.number}" title="New chat on its own branch, with the issue as the task (uses Claude)">Start task</button></div>`).join('') || '<p class="muted">No open issues.</p>'}</div>`;
+        box.innerHTML = `<div class="c2-prh"><b>Open issues</b><span class="muted small">${d.from ? X.esc(d.from) + ' · ' : ''}${X.esc(d.slug)}</span><button class="icon-btn" data-c2a="issues-refresh" title="Refresh">↻</button></div>
+      <div class="c2-list">${d.issues.map((i) => `<div class="c2-row c2-issue"><span><a href="${X.esc(i.url)}" target="_blank" rel="noopener">${/^\d+$/.test(i.id ?? i.number) ? '#' : ''}${X.esc(String(i.id ?? i.number))}</a> ${X.esc(i.title)}${i.labels.map((l) => ` <span class="c2-label">${X.esc(l)}</span>`).join('')}<small class="muted"> · ${X.esc(i.who || '')} · ${ago(i.at)}</small></span>
+        <button class="btn small" data-c2-issue="${X.esc(String(i.id ?? i.number))}" title="New chat on its own branch, with the issue as the task (uses Claude)">Start task</button></div>`).join('') || '<p class="muted">No open issues.</p>'}</div>`;
     },
     search(box, k) {
         const s = C.search[k] ||= { q: '', regex: false, cased: false, hits: null };
         box.innerHTML = `<form class="c2-sf" data-c2f="search"><input name="q" value="${X.esc(s.q)}" placeholder="Search in files" autocomplete="off"><label class="c2-ck" title="Regular expression"><input type="checkbox" name="regex" ${s.regex ? 'checked' : ''}>.*</label><label class="c2-ck" title="Match case"><input type="checkbox" name="cased" ${s.cased ? 'checked' : ''}>Aa</label></form>
-      <div class="c2-res">${s.hits ? resultsHtml(s) : '<p class="muted small">Ctrl+Shift+F jumps here. Ctrl+P opens a file by name.</p>'}</div>`;
+      <div class="c2-res">${s.hits ? resultsHtml(s) : '<p class="muted small wide-only">Ctrl+Shift+F jumps here. Ctrl+P opens a file by name.</p>'}</div>`;
     },
     problems(box, k) {
         const d = C.problems[k];
@@ -119,6 +115,11 @@ function resultsHtml(s) {
 const redraw = (name) => { const b = document.querySelector(`[data-c2="${name}"]`); const k = codeKey(); if (b && k)
     draw[name](b, k); };
 document.addEventListener('submit', async (e) => {
+    const reply = closestHtml(e.target, '[data-gp="reply"]'), on = codeKey();
+    if (reply && on) {
+        e.preventDefault();
+        return void prAct(on, 'comment', C.pr[on], reply.querySelector('button'), () => { delete C.pr[on]; redraw('pr'); }).catch(fail);
+    }
     const f = closestHtml(e.target, '[data-c2f]');
     if (!(f instanceof HTMLFormElement))
         return;
@@ -145,19 +146,19 @@ document.addEventListener('submit', async (e) => {
         btn.textContent = 'Pushing…';
         try {
             const r = await api(k, '/pr', { method: 'POST', body: { title: fd.get('title'), body: fd.get('body'), draft: !!fd.get('draft') } });
-            X.toast(`Opened pull request #${r.number}`, { type: 'success' });
+            X.toast(`Opened ${C.pr[k]?.word || 'pull request'} #${r.number}`, { type: 'success' });
             delete C.pr[k];
             reloadCode();
         }
         catch (err) {
             fail(err);
             btn.disabled = false;
-            btn.textContent = 'Push and open pull request';
+            btn.textContent = `Push and open ${C.pr[k]?.word || 'pull request'}`;
         }
     }
 });
 document.addEventListener('click', async (e) => {
-    const t = closestHtml(e.target, '[data-c2a], [data-c2-open], [data-c2-issue], [data-cp2], [data-fv-blame], [data-fv-hist]');
+    const t = closestHtml(e.target, '[data-c2a], [data-gpa], [data-c2-open], [data-c2-issue], [data-cp2], [data-fv-blame], [data-fv-hist]');
     if (!t)
         return;
     const k = codeKey() || X.threadKey();
@@ -168,7 +169,7 @@ document.addEventListener('click', async (e) => {
             return openInEditor(t.dataset.c2Open, Number(t.dataset.line) || 0);
         if (t.dataset.c2Issue) {
             t.toggleAttribute('disabled', true);
-            const r = await api(k, '/issue-task', { method: 'POST', body: { number: Number(t.dataset.c2Issue) } });
+            const r = await api(k, '/issue-task', { method: 'POST', body: { id: t.dataset.c2Issue, number: Number(t.dataset.c2Issue) } });
             await X.refreshState();
             X.openThread(r.key);
             return;
@@ -177,7 +178,11 @@ document.addEventListener('click', async (e) => {
             return blameModal(k, editorFile());
         if (t.dataset.fvHist !== undefined)
             return historyModal(k, editorFile());
+        if (t.dataset.gpa)
+            return await prAct(k, t.dataset.gpa, C.pr[k], t, () => { delete C.pr[k]; redraw('pr'); });
         const a = t.dataset.c2a || t.dataset.cp2;
+        if (a === 'git-accounts')
+            return gitAccountsModal(C.pr[k]?.host);
         if (a === 'setup') {
             await api(k, '/setup', { method: 'POST' });
             delete C.status[k];
@@ -513,24 +518,38 @@ document.addEventListener('click', (e) => {
         return tr.nextElementSibling.querySelector('textarea').focus();
     const file = tr.closest('section')?.querySelector('h4')?.childNodes[0]?.textContent.trim(), [o, n] = [...tr.querySelectorAll('td.ln')].map((x) => x.textContent);
     const line = n || o, code = td.textContent.slice(1);
-    tr.insertAdjacentHTML('afterend', `<tr class="c2-lc"><td colspan="3"><textarea rows="2" placeholder="Comment for the bot about ${X.esc(file)}:${line}… (Enter to send)"></textarea><div class="ex-btns"><button class="btn primary small" data-lc-send>Send to bot</button><button class="btn small ghost" data-lc-x>Cancel</button></div></td></tr>`);
+    tr.insertAdjacentHTML('afterend', `<tr class="c2-lc"><td colspan="3"><textarea rows="2" placeholder="Comment for the bot about ${X.esc(file)}:${line}… (Enter to add)"></textarea><div class="ex-btns"><button class="btn primary small" data-lc-add title="Collects your comments; send them together when you’re done">Add comment</button><button class="btn small" data-lc-send title="Ctrl+Enter">Send now</button><button class="btn small ghost" data-lc-x>Cancel</button></div></td></tr>`);
     const row = tr.nextElementSibling, ta = row.querySelector('textarea');
     ta.focus();
-    const go = async () => { const t = ta.value.trim(); if (!t)
-        return; try {
-        await send(k, `In \`${file}\` at line ${line}${n ? '' : ' (old version, removed line)'}:\n\`\`\`\n${code}\n\`\`\`\n${t}`);
-        row.innerHTML = '<td colspan="3" class="muted small">✓ Sent to the bot</td>';
-    }
-    catch (err) {
-        fail(err);
-    } };
-    row.querySelector('[data-lc-send]').addEventListener('click', go);
+    const go = async (now) => {
+        const t = ta.value.trim();
+        if (!t)
+            return;
+        addNote(k, { file, line, old: !n, code, text: t });
+        let label = '💬 Added. Send your comments together when you’re done.';
+        if (now)
+            try {
+                await sendNotes(k);
+                label = '✓ Sent to the bot';
+            }
+            catch (err) {
+                fail(err);
+            }
+        row.className = 'c2-said';
+        row.innerHTML = `<td colspan="3" class="small"><b>${X.esc(t)}</b> <span class="muted">${label}</span></td>`;
+    };
+    if (notes(k).length)
+        row.querySelector('[data-lc-send]').textContent = `Send all ${notes(k).length + 1} now`;
+    row.querySelector('[data-lc-send]').addEventListener('click', () => go(true));
+    row.querySelector('[data-lc-add]').addEventListener('click', () => go(false));
     row.querySelector('[data-lc-x]').onclick = () => row.remove();
     ta.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) {
         ev.preventDefault();
-        go();
-    } if (ev.key === 'Escape')
-        row.remove(); });
+        go(ev.ctrlKey || ev.metaKey);
+    } if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        row.remove();
+    } });
 });
 // ---------- preview: console errors, failed requests, pick an element ----------
 const PV = { key: null, items: [] };

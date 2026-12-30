@@ -19,32 +19,44 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import { redact } from './redact.js';
-import { addClient, broadcast } from './events.js';
+import { addClient, broadcast, watch, appId } from './events.js';
+import { createSync } from './statesync.js';
+import { liveReplies } from './livereply.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import * as Docs from './docs.js';
-import { UPLOADS, MAX_UPLOAD, safeName, uploadPath, readUpload, saveUpload, saveUploadStream, addVersion, registerFiles, deleteUploads } from './files.js';
+import { UPLOADS, MAX_UPLOAD, safeName, uploadPath, readUpload, saveUpload, saveUploadStream, saveUploadFile, typeFor, botFileLimit, addVersion, fileSize, pipeFile, registerFiles, deleteUploads } from './files.js';
+import { isModel } from './models3d.js';
 import { registerDrive } from './drive.js';
 import { claudeEnv, claudeStatus, setClaudeToken, TOKEN_RE } from './claudeauth.js';
 import { startClaudeProxy } from './claudeproxy.js';
-import { CLAUDE_BIN, claudeRunOf, hookRun, computersOn, agentConfig, agent, runBot, stopRun, steerRun, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns, HOOK_TOKEN, contextReport, cancelQueued, editQueued, threadLimit, allBots } from './runner.js';
+import { registerLive, takeLiveNotes } from './live.js';
+import { afterRun, CLAUDE_BIN, claudeRunOf, hookRun, computersOn, agentConfig, agent, runBot, warmUp, computersSetUp, stopRun, steerRun, steerQueued, noteIntent, resumeRun, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns, HOOK_TOKEN, contextReport, cancelQueued, editQueued, threadLimit, allBots } from './runner.js';
 import { TEMPLATES, PLUGINS, publicPlugin } from './catalog.js';
 import { providerIds, PROVIDERS, signedIn, providerModels } from './providers.js';
+import { FRESH, dropOtherSessions } from './handover.js';
 import { makeImage } from './imagegen.js';
 import { queueTags } from './imagetags.js';
 import { startSignIn, submitSignInCode, cancelSignIn, signInState } from './signin.js';
 import { sandboxStatus, sandboxWanted, toggleSandboxList, accessPath } from './sandbox.js';
 import { startScheduler, nextRun, isValidCron } from './scheduler.js';
-import { getPlanUsage, getModels } from './planusage.js';
+import { getPlanUsage, getModels, forgetLiveUsage } from './planusage.js';
+import { getAiUsage } from './aiusage.js';
+import { usageLoginState, startUsageLogin, sendUsageLoginCode, cancelUsageLogin, removeUsageLogin } from './usagelogin.js';
 import { localOnlyStatus, setLocalOnly, startLocalOnly } from './localonly.js';
-import { activeLocalUrl, startLocalHosts, testHost, metrics as localMetrics, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
+import { activeLocalUrl, startLocalHosts, testHost, hostModels, switchModel, metrics as localMetrics, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
 import { registerPages } from './pages.js';
 import { registerUpdates, startUpdates } from './updates.js';
 import { registerAutomation, startAutomation, moods } from './automation.js';
 import { registerJournal, startJournal, journalBefore, planAllows } from './journal.js';
 import { registerWidgets } from './widgets.js';
+import * as Features from './features.js';
+import { featureOn } from './features.js';
 import { registerAiTools, startAiTools, autoApprove } from './aitools.js';
 import { registerAutoLearn, startAutoLearn } from './autolearn.js';
 import { registerCodeIde, PROBE } from './codeide.js';
+import * as PC from './pc.js';
+import * as Apps from './pcapps.js';
+import { registerStudio } from './studio.js';
 import * as TH from './threads.js';
 import { registerThreads } from './threads.js';
 import { registerCode } from './code.js';
@@ -125,7 +137,7 @@ function state(req) {
     const bots = botViews(q(VISIBLE_BOTS_SQL).all().map(parseBot));
     const rooms = q('SELECT * FROM rooms ORDER BY id').all().map((r) => ({ ...r, members: roomMembers(r.id).map((m) => m.id) }));
     const approvals = listPending();
-    const routines = q('SELECT * FROM routines ORDER BY id').all();
+    const routines = featureOn('routines') ? q('SELECT * FROM routines ORDER BY id').all() : [];
     const upNext = routines.filter((r) => r.enabled).map((r) => ({ ...r, next: nextRun(r.cron)?.getTime() }))
         .filter((r) => r.next).sort((a, b) => a.next - b.next).slice(0, 6);
     const learned = bots.flatMap((b) => tailMemory(b.id, 2).map((text) => ({ botId: b.id, text }))).slice(-5);
@@ -153,14 +165,27 @@ function state(req) {
     const installed = q('SELECT id FROM plugins').all().map((r) => r.id);
     const sideOrder = JSON.parse(getSetting('side_order') || 'null'); // custom sidebar order, or null = most recent first
     const sideGroups = JSON.parse(getSetting('side_groups') || '[]'); // sidebar groups: [{ id, name, collapsed, keys }]
-    const { threads, projects } = TH.listAll();
+    const { threads, projects } = shownThreads();
     const busyThreads = q("SELECT DISTINCT thread FROM runs WHERE status='running'").all().map((r) => r.thread);
     const codeAgent = botViews([parseBot(q('SELECT * FROM bots WHERE id=?').get(codeAgentId()))])[0];
     // How each thread's last run ended (Nimbus Code shows Failed on a session whose last run errored).
     const lastRun = Object.fromEntries(q("SELECT thread, status FROM runs WHERE id IN (SELECT MAX(id) FROM runs WHERE thread LIKE 't:%' GROUP BY thread)").all().map((r) => [r.thread, r.status]));
-    return { codeAgent, lastRun, moods: moods(), busyThreads, sideOrder, sideGroups, threads, projects, threadLimit: threadLimit(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: computersOn(), localOnly: localOnly(), claude: claudeStatus(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
+    return { codeAgent, lastRun, moods: moods(), busyThreads, sideOrder, sideGroups, threads, projects, threadLimit: threadLimit(), bots, rooms, approvals, routines, upNext, learned, last, installed, user: req?.user || null, computers: computersOn(), localOnly: localOnly(), features: Features.onMap(), claude: claudeStatus(), usage: { windowCost, budget: WINDOW_BUDGET, running, byBot } };
 }
+// With Code off its chats are hidden; with Projects off, the other projects' chats show as normal chats.
+function shownThreads() {
+    const all = TH.listAll(), code = new Set(all.projects.filter((p) => p.kind === 'code').map((p) => p.id));
+    const threads = featureOn('code') ? all.threads : all.threads.filter((t) => !code.has(t.project_id));
+    if (!featureOn('projects'))
+        return { threads: threads.map((t) => ({ ...t, project_id: null })), projects: [] };
+    return { threads, projects: featureOn('code') ? all.projects : all.projects.filter((p) => p.kind !== 'code') };
+}
+const hiddenThread = (key) => !featureOn('code') && !!Code.threadCode(key);
 function postToThread(thread, text, files = [], voice = null) {
+    if (hiddenThread(thread))
+        throw Features.offError('code');
+    if (!featureOn('voice'))
+        voice = null;
     if (thread.startsWith('t:')) {
         const t = TH.threadRow(thread);
         if (!t)
@@ -183,6 +208,8 @@ function postToThread(thread, text, files = [], voice = null) {
             toolNotes.delete(thread);
             text = `(Before this message, the user ran your API tools in Nimbus. What they saw:\n${notes.join('\n\n').slice(-6000)}\n)\n\n` + text;
         }
+        if (!/^\s*(\/|\[Plan first\])/.test(text))
+            text = takeLiveNotes(thread) + text; // a live call since the bot last worked here (live.ts)
         // Nimbus Code: "@Name do this" sends it to that bot in the project (each bot keeps its own conversation here).
         const code = Code.threadCode(thread);
         const targets = code ? findMentions(text, allBots()) : [];
@@ -212,28 +239,55 @@ function postToThread(thread, text, files = [], voice = null) {
 // ---------- routes ----------
 const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
-route('GET', '/api/state', (req, res) => json(res, 200, state(req)));
-route('GET', '/api/events', (req, res) => {
+// The app asks with ?since=<tag of its copy> and gets only what changed (statesync.ts). Without it: everything.
+const syncState = createSync(), syncChat = createSync(200);
+route('GET', '/api/state', (req, res, p, url) => json(res, 200, url.searchParams.has('since') ? syncState(url.searchParams.get('since') || '', state(req)) : state(req)));
+route('GET', '/api/events', (req, res, p, url) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     res.write('retry: 3000\n\n');
-    addClient(res);
+    // ?c=: the Nimbus app itself, showing chat ?t= (events.ts). Text a bot is writing there right now comes along.
+    const id = appId(url.searchParams.get('c')), thread = url.searchParams.get('t') || '';
+    const app = addClient(res, { id, thread, last: String(req.headers['last-event-id'] || '') });
+    if (app)
+        for (const e of liveReplies(app.thread))
+            app.send('reply_live', e);
 });
 route('GET', '/api/threads/:thread/messages', (req, res, p, url) => {
+    if (hiddenThread(decodeURIComponent(p.thread)))
+        return json(res, 403, { error: Features.offMessage('code'), feature: 'code' });
     const before = Number(url.searchParams.get('before') || 1e15);
-    const rows = q('SELECT * FROM messages WHERE thread=? AND id<? ORDER BY id DESC LIMIT 80').all(decodeURIComponent(p.thread), before).reverse();
-    json(res, 200, rows);
+    const thread = decodeURIComponent(p.thread), app = appId(url.searchParams.get('c'));
+    if (app)
+        watch(app, thread); // before reading, so no change falls between this answer and the live updates
+    const rows = q('SELECT * FROM messages WHERE thread=? AND id<? ORDER BY id DESC LIMIT 80').all(thread, before).reverse();
+    if (!app)
+        return json(res, 200, rows);
+    json(res, 200, { ...syncChat(url.searchParams.get('since') || '', { rows }), live: liveReplies(thread) });
+});
+// One message, for an app that missed a change to it.
+route('GET', '/api/messages/:id', (req, res, p) => {
+    const m = q('SELECT * FROM messages WHERE id=?').get(Number(p.id));
+    if (!m || hiddenThread(m.thread))
+        return json(res, 404, { error: 'not found' });
+    json(res, 200, m);
 });
 route('POST', '/api/threads/:thread/messages', async (req, res, p) => {
-    const { text = '', files: ids = [], voice } = await body(req);
+    const { text = '', files: ids = [], voice, steer } = await body(req);
     const files = (Array.isArray(ids) ? ids : []).slice(0, 10).map(readUpload).filter(Boolean);
     if (!String(text).trim() && !files.length)
         return json(res, 400, { error: 'empty' });
     try {
-        json(res, 200, postToThread(decodeURIComponent(p.thread), String(text).trim(), files, ['fast', 'bot'].includes(voice) ? voice : null));
+        const msg = postToThread(decodeURIComponent(p.thread), String(text).trim(), files, ['fast', 'bot'].includes(voice) ? voice : null);
+        json(res, 200, steer ? { ...msg, steered: steerQueued(msg.id) } : msg); // steer: into the task running now, or else the queue
     }
     catch (e) {
         json(res, e.status || 500, { error: e.message });
     }
+});
+// You started typing here: get Claude Code ready (runner.ts warmUp). The draft only picks the model; it isn't kept.
+route('POST', '/api/threads/:thread/warm', async (req, res, p) => {
+    const { draft = '' } = await body(req);
+    json(res, 200, { ready: warmUp(decodeURIComponent(p.thread), String(draft).slice(0, 200)) });
 });
 // A message waiting in the bot's queue: change it or take it back before the bot starts.
 route('POST', '/api/messages/:id/queued', async (req, res, p) => {
@@ -241,6 +295,11 @@ route('POST', '/api/messages/:id/queued', async (req, res, p) => {
     const row = q('SELECT * FROM messages WHERE id=?').get(id);
     if (!row || !row.queued)
         return json(res, 409, { error: 'The bot already started on this message' });
+    if (action === 'steer') {
+        if (!steerQueued(id))
+            return json(res, 409, { error: 'That can’t go into the running task. It stays in the queue.' });
+        return json(res, 200, { ok: true });
+    }
     if (action === 'cancel') {
         if (!cancelQueued(id))
             return json(res, 409, { error: 'The bot already started on this message' });
@@ -284,17 +343,22 @@ route('POST', '/api/uploads/raw', async (req, res, p, url) => {
 });
 const SAFE_DL = /^application\/(vnd\.android\.package-archive|zip)$/; // downloads that keep their type (so Android opens the installer)
 const INLINE = /^image\/(png|jpe?g|gif|webp|avif)$|^application\/pdf$|^(video\/(mp4|webm|quicktime)|audio\/(mpeg|wav|ogg|mp4|flac))$/;
-route('GET', '/api/files/:id/:name', (req, res, p, url) => {
+route('GET', '/api/files/:id/:name', async (req, res, p, url) => {
     const f = readUpload(p.id);
     if (!f)
         return json(res, 404, { error: 'not found' });
+    if (f.at) {
+        f.size = await fileSize(f);
+        if (f.size == null)
+            return json(res, 404, { error: 'That file isn’t on the asset disk right now' });
+    }
     // Only safe types open in the browser; anything else (HTML, SVG…) downloads, so it can't run script here.
     // A web page a bot made, shown in Nimbus: its own sandboxed origin (it can run scripts but never reach Nimbus or your
     // session), so the app's script rules don't have to allow inline scripts.
     if (url.searchParams.has('sandbox') && (/\.html?$/i.test(f.name) || f.type === 'text/html')) {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': f.size, 'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=31536000, immutable',
             'content-security-policy': "sandbox allow-scripts allow-forms allow-modals allow-popups; frame-ancestors 'self'" });
-        return fs.createReadStream(uploadPath(f)).pipe(res);
+        return pipeFile(f, res);
     }
     const inline = INLINE.test(f.type) && !url.searchParams.has('download');
     const head = { 'content-type': inline || SAFE_DL.test(f.type) ? f.type : 'application/octet-stream', 'content-length': f.size, 'x-content-type-options': 'nosniff',
@@ -309,10 +373,164 @@ route('GET', '/api/files/:id/:name', (req, res, p, url) => {
             return res.end();
         }
         res.writeHead(206, { ...head, 'content-length': end - start + 1, 'content-range': `bytes ${start}-${end}/${f.size}` });
-        return fs.createReadStream(uploadPath(f), { start, end }).pipe(res);
+        return pipeFile(f, res, { start, end });
     }
     res.writeHead(200, head);
-    fs.createReadStream(uploadPath(f)).pipe(res);
+    pipeFile(f, res);
+});
+// ---------- your PC (pc.js, deploy/pc/nimbus-pc.ps1, bin/pc.mjs) ----------
+const pcAuth = (req) => PC.pcFromToken(String(req.headers['x-nimbus-pc'] || ''));
+let pairMisses = 0;
+route('GET', '/api/pc', (req, res) => json(res, 200, { pcs: PC.pcList(), bots: PC.pcBots() }));
+route('POST', '/api/pc/code', (req, res) => { pairMisses = 0; json(res, 200, { code: PC.newCode() }); });
+route('DELETE', '/api/pc/:id', (req, res, p) => { PC.removePc(p.id); broadcast('state_changed', {}); json(res, 200, { ok: true }); });
+route('POST', '/api/pc/pair', async (req, res) => {
+    if (pairMisses >= 10)
+        return json(res, 429, { error: 'Too many wrong codes. Make a new code in Nimbus.' });
+    const { code, name } = await body(req);
+    const token = PC.pair(code, name);
+    if (!token) {
+        pairMisses++;
+        await new Promise((r) => setTimeout(r, 800));
+        return json(res, 400, { error: 'Wrong or expired code' });
+    }
+    broadcast('state_changed', {});
+    json(res, 200, { token });
+});
+route('POST', '/api/pc/request', async (req, res) => {
+    const r = PC.requestLink((await body(req)).name);
+    if (!r)
+        return json(res, 429, { error: 'Too many PCs waiting. Approve or deny them in Nimbus first.' });
+    broadcast('state_changed', {});
+    json(res, 200, r);
+});
+route('POST', '/api/pc/request/claim', async (req, res) => { const { id, secret } = await body(req); json(res, 200, PC.claimRequest(id, secret)); });
+route('GET', '/api/pc/requests', (req, res) => json(res, 200, { requests: PC.linkRequests() }));
+// Approving needs a signed-in person, not a bot's admin token.
+route('POST', '/api/pc/requests/:id', async (req, res, p) => {
+    if (!loggedIn(req))
+        return json(res, 403, { error: 'Approve PCs from the Nimbus app or browser.' });
+    const ok = PC.answerRequest(p.id, !!(await body(req)).approve);
+    broadcast('state_changed', {});
+    json(res, ok ? 200 : 404, ok ? { ok } : { error: 'That request expired. Ask again from the PC.' });
+});
+route('GET', '/api/pc/poll', async (req, res) => {
+    const pc = pcAuth(req);
+    if (!pc)
+        return json(res, 401, { error: 'This PC isn’t linked (or was removed). Link it again.' });
+    const job = await PC.poll(pc, req.headers['x-nimbus-polystrata'], req.headers['x-nimbus-apps']);
+    json(res, 200, { job });
+});
+route('POST', '/api/pc/result', async (req, res) => {
+    const pc = pcAuth(req);
+    if (!pc)
+        return json(res, 401, { error: 'not linked' });
+    json(res, 200, { ok: PC.result(pc, await body(req, 60e6)) });
+});
+route('POST', '/api/pc/progress', async (req, res) => {
+    const pc = pcAuth(req);
+    if (!pc)
+        return json(res, 401, { error: 'not linked' });
+    const b = await body(req);
+    Apps.progress(pc, b.id, b.message);
+    json(res, 200, { ok: true });
+});
+// Big files between here and a linked PC (pcapps.js hands out one-time tickets).
+for (const m of ['GET', 'POST'])
+    route(m, '/api/pc/blob/:id', (req, res, p) => { const pc = pcAuth(req); return pc ? Apps.blobRoute(req, res, pc, p.id) : json(res, 401, { error: 'not linked' }); });
+// Windows app updates: version check is open (no secrets); the download needs a linked PC's key or a login.
+function appDirectory(req) {
+    return downloadsFor(req.headers.host, isHttps(req), PUBLIC);
+}
+route('GET', '/api/desktop/version', (req, res) => {
+    try {
+        json(res, 200, JSON.parse(fs.readFileSync(path.join(appDirectory(req), 'NimbusSetup.json'), 'utf8')));
+    }
+    catch {
+        json(res, 404, { error: 'No Windows app built yet' });
+    }
+});
+route('GET', '/api/desktop/download', (req, res) => {
+    if (!pcAuth(req) && !loggedIn(req))
+        return json(res, 401, { error: 'login required' });
+    const f = path.join(appDirectory(req), 'NimbusSetup.exe');
+    if (!fs.existsSync(f))
+        return json(res, 404, { error: 'No Windows app built yet' });
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': fs.statSync(f).size, 'cache-control': 'no-store' });
+    fs.createReadStream(f).pipe(res);
+});
+route('GET', '/pc/nimbus-pc.ps1', (req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'attachment; filename="nimbus-pc.ps1"' });
+    fs.createReadStream(path.join(HERE, 'deploy', 'pc', 'nimbus-pc.ps1')).pipe(res);
+});
+route('POST', '/api/hook/pc', async (req, res) => {
+    const fromRun = hookRun(req);
+    if (fromRun == null)
+        return json(res, 403, { error: 'forbidden' });
+    const { cmd, args = {}, pc: want } = await body(req, 60e6);
+    // The run comes from the caller's own token, never the body: a bot can't borrow a PC-allowed bot's run.
+    const run = q("SELECT * FROM runs WHERE id=? AND status='running'").get(fromRun);
+    if (!run)
+        return json(res, 400, { error: 'That run isn’t active' });
+    if (!PC.pcBots().includes(String(run.bot_id)))
+        return json(res, 403, { error: 'This bot isn’t allowed to use the PC. The user can add it in Server settings → Your PC.' });
+    if (cmd === 'list')
+        return json(res, 200, { pcs: PC.pcList() });
+    if (!PC.CMDS.has(cmd))
+        return json(res, 400, { error: 'Unknown command' });
+    const pcs = PC.pcList();
+    const pc = want ? pcs.find((p) => String(p.id) === String(want) || p.name.toLowerCase() === String(want).toLowerCase()) : pcs.find((p) => p.online) || pcs[0];
+    if (!pc)
+        return json(res, 404, { error: 'No PC is linked. The user links one in Server settings → Your PC.' });
+    if (!pc.online)
+        return json(res, 503, { error: `${pc.name} is offline (Nimbus PC isn’t running there).` });
+    const a = { ...args }, botName = q('SELECT name FROM bots WHERE id=?').get(run.bot_id)?.name || `Bot #${run.bot_id}`;
+    delete a.up;
+    delete a.down;
+    if (cmd === 'write') {
+        const real = (() => { try {
+            return fs.realpathSync(String(a.from));
+        }
+        catch {
+            return null;
+        } })();
+        const allowed = [botDir(run.bot_id), os.tmpdir()].map((d) => fs.realpathSync(d) + path.sep);
+        if (!real || !allowed.some((d) => real.startsWith(d)) || !fs.statSync(real).isFile())
+            return json(res, 400, { error: 'Put the file in your workspace folder (or /tmp) first' });
+        // The newer Windows app streams big files; older ones and the script helper take them inside the message.
+        if (fs.statSync(real).size > 40e6) {
+            if (!pc.studio || fs.statSync(real).size > Apps.MAX_BLOB)
+                return json(res, 413, { error: pc.studio ? 'Files can be up to 4 GB' : 'Files can be up to 40 MB. Updating Nimbus on the PC raises this to 4 GB.' });
+            delete a.from;
+            try {
+                await Apps.pcWriteBig(pc, real, a, botName);
+                return json(res, 200, { ok: true, message: 'Saved' });
+            }
+            catch (e) {
+                return json(res, 400, { error: e.message });
+            }
+        }
+        a.data = fs.readFileSync(real).toString('base64');
+        delete a.from;
+    }
+    if (cmd === 'read' && pc.studio) {
+        try {
+            const got = await Apps.pcReadBig(pc, String(args.path || ''), botName), to = PC.botPcFile(run.bot_id, path.win32.basename(String(args.path || 'file')));
+            fs.copyFileSync(got.file, to);
+            fs.chmodSync(to, 0o660);
+            fs.rmSync(got.file, { force: true });
+            return json(res, 200, { ok: true, saved: to });
+        }
+        catch (e) {
+            return json(res, 400, { error: e.message });
+        }
+    }
+    const r = await PC.sendJob(pc.id, { bot: botName, cmd, args: a });
+    if (r.ok && r.data && (cmd === 'read' || cmd === 'screenshot')) {
+        r.saved = PC.saveForBot(run.bot_id, cmd === 'screenshot' ? `screen-${Date.now()}.${r.ext || 'jpg'}` : path.win32.basename(String(args.path || 'file')), r.data);
+        delete r.data;
+    }
+    json(res, r.ok ? 200 : 400, r);
 });
 // Files a bot sends into its chat (bin/send-file.mjs). Office files and PDFs get a first-page preview
 // image rendered with LibreOffice + pdftoppm, when they're installed.
@@ -361,11 +579,12 @@ route('POST', '/api/hook/send-file', async (req, res) => {
     const st = fs.statSync(real);
     if (!st.isFile())
         return json(res, 400, { error: 'Not a file' });
-    if (st.size > 50 * 1024 * 1024)
-        return json(res, 413, { error: 'Files can be up to 50 MB' });
+    const limit = isModel(real) ? botFileLimit(real) : 50 * 1024 * 1024;
+    if (st.size > limit)
+        return json(res, 413, { error: `Files can be up to ${Math.round(limit / 1048576)} MB` });
     const ext = path.extname(real).slice(1).toLowerCase();
     // Each file joins the chat's Files (same name = next version).
-    const f = addVersion(run.thread, saveUpload(path.basename(real), fs.readFileSync(real), { type: FILE_MIME[ext] || 'application/octet-stream' }), `bot:${run.bot_id}`);
+    const f = addVersion(run.thread, saveUploadFile(path.basename(real), real, { type: FILE_MIME[ext] || typeFor(real) }), `bot:${run.bot_id}`);
     if (OFFICE_RE.test(real) || ext === 'pdf') {
         const png = await renderPreview(real).catch(() => null);
         if (png) {
@@ -473,7 +692,7 @@ route('POST', '/api/docs', async (req, res) => {
 });
 // Help: the user guide in docs/guide/*.md, shown by public/help.js. Only plain page names, so no other file can be read.
 route('GET', '/api/help/:page', (req, res, p) => {
-    if (!/^[a-z-]{1,40}$/.test(p.page))
+    if (!/^[a-z0-9-]{1,40}$/.test(p.page))
         return json(res, 404, { error: 'No such page' });
     try {
         json(res, 200, { page: p.page, text: fs.readFileSync(path.join(HERE, 'docs', 'guide', p.page + '.md'), 'utf8') });
@@ -730,7 +949,16 @@ route('POST', '/api/hook/docs/:id/export', async (req, res, p) => {
 route('GET', '/api/models', async (req, res, p, url) => {
     if (url.searchParams.get('local')) {
         const u = activeLocalUrl();
-        return json(res, 200, u ? await getModels(null, u) : { ok: false, error: 'no local model host is up', models: [] });
+        if (!u)
+            return json(res, 200, { ok: false, error: 'no local model host is up', models: [] });
+        // PolyStrata only lists the model in memory there. Its other installed ones are added with load: true: they must be loaded before a bot can use them.
+        const [r, h] = await Promise.all([getModels(null, u), hostModels()]);
+        if (r.ok && h.ok) {
+            const listed = new Set(r.models.map((m) => m.id));
+            r.models = [...r.models.map((m) => ({ ...m, name: h.models.find((x) => x.id === m.id)?.name || m.name })),
+                ...h.models.filter((m) => !listed.has(m.id)).map((m) => ({ id: m.id, name: m.name, load: true, problem: m.problem }))];
+        }
+        return json(res, 200, r);
     }
     json(res, 200, await getModels(claudeEnv().CLAUDE_CODE_OAUTH_TOKEN || null, ''));
 });
@@ -751,10 +979,38 @@ route('PUT', '/api/local-models/only', async (req, res) => {
     }
     json(res, 200, { ...localStatus(), only: localOnlyStatus() });
 });
-// Installers and app updates come from the build matching the address the request used (app-downloads.js).
-function appDirectory(req) {
-    return downloadsFor(req.headers.host, isHttps(req), PUBLIC);
-}
+route('POST', '/api/local-models/control', async (req, res) => {
+    if (!loggedIn(req))
+        return json(res, 403, { error: 'Sign in to control the model host.' });
+    const { pc, action, url } = await body(req);
+    const current = localStatus();
+    if (!current.configured || current.configured !== url)
+        return json(res, 409, { error: 'The saved host changed. Reopen Local model host.' });
+    const result = await PC.controlModel(Number(pc), action, current.configured, current.configuredUp || current.keyRejected);
+    if (!result.ok)
+        return json(res, 409, { error: result.error || 'The model command failed.' });
+    json(res, 200, { state: result.state });
+    checkLocal().catch(() => { });
+});
+// Which of the host's installed models is loaded (PolyStrata), and switching to another: { url, model, bot? } (bot: set to that model once it is loaded). The switch goes on in the background.
+route('GET', '/api/local-models/switch', async (req, res) => json(res, 200, await hostModels()));
+route('POST', '/api/local-models/switch', async (req, res) => {
+    if (!loggedIn(req))
+        return json(res, 403, { error: 'Sign in to control the model host.' });
+    const { url = '', model = '', bot = 0 } = await body(req);
+    try {
+        const { done } = await switchModel(String(url), String(model));
+        done.then((ok) => { if (ok && q('SELECT 1 FROM bots WHERE id=?').get(Number(bot)))
+            saveBot(Number(bot), cleanBot({ provider: 'local', model: String(model) }));
+        else
+            broadcast('state_changed', {}); })
+            .catch((e) => console.error('model switch', e.message));
+        json(res, 202, { ok: true });
+    }
+    catch (e) {
+        json(res, 409, { error: e.message });
+    }
+});
 route('POST', '/api/local-models/test', async (req, res) => { const { url = '', key = '' } = await body(req); json(res, 200, await testHost(url, key)); });
 route('GET', '/api/local-models/metrics', async (req, res) => json(res, 200, await localMetrics()));
 route('POST', '/api/local-models/check', async (req, res) => json(res, 200, { ...(await checkLocal()), only: localOnlyStatus() }));
@@ -779,9 +1035,11 @@ route('DELETE', '/api/providers/:id/signin', providerRun((req, res, p) => { canc
 registerFiles(route, { json, body, broadcast, addNote: (thread, text, files) => addMessage(thread, 'system', 'note', text, null, files) });
 // The Files page: folders, recent, starred, trash, big uploads, zip downloads (drive.js).
 registerDrive(route, { json, body, broadcast });
+registerStudio(route, { json, body, hookRun });
+afterRun.push(({ runId }) => Apps.endRun(runId));
 // Feature modules all get the same context and add their own routes.
-const featureCtx = { json, body, q, DATA_DIR, broadcast, postToThread };
-for (const register of [registerSpeech, registerPages, registerAutomation, registerJournal, registerAiTools, registerAutoLearn, registerCodeIde, registerUpdates])
+const featureCtx = { json, body, hiddenThread, q, DATA_DIR, broadcast, postToThread };
+for (const register of [registerSpeech, registerLive, registerPages, registerAutomation, registerJournal, registerAiTools, registerAutoLearn, registerCodeIde, registerUpdates])
     register(route, featureCtx);
 registerApprovals(route, { json, body, broadcast, parseBot, saveBot, rememberRule, updateMessage, markTraceWaiting });
 registerWidgets(route, { json, body, hookAuth, hookRun });
@@ -890,10 +1148,17 @@ route('POST', '/api/bots/:id/api-tools/:name/run', async (req, res, p) => {
     }
 });
 route('GET', '/api/bots/:id/commands', async (req, res, p) => json(res, 200, { commands: await botCommands(p.id) }));
-route('PATCH', '/api/bots/:id', async (req, res, p) => { const b = await body(req); setBotSandbox(Number(p.id), b); json(res, 200, saveBot(Number(p.id), cleanBot(b))); });
+route('PATCH', '/api/bots/:id', async (req, res, p) => {
+    const b = await body(req);
+    setBotSandbox(Number(p.id), b);
+    const was = q('SELECT provider FROM bots WHERE id=?').get(p.id)?.provider || 'claude';
+    if (b.provider !== undefined && b.model === undefined && String(b.provider) !== was)
+        b.model = ''; // a model belongs to the provider it was picked for
+    json(res, 200, saveBot(Number(p.id), cleanBot(b)));
+});
 route('DELETE', '/api/bots/:id', (req, res, p) => {
     const had = q('SELECT computer FROM bots WHERE id=?').get(p.id)?.computer;
-    if (had && computersOn())
+    if (had && computersSetUp())
         agent(`/computers/${Number(p.id)}`, { method: 'DELETE' }).catch(() => { }); // its computer goes too
     q('DELETE FROM bots WHERE id=?').run(p.id);
     q('UPDATE room_tasks SET owner=NULL WHERE owner=?').run(p.id);
@@ -976,8 +1241,8 @@ route('GET', '/api/computers/update', (req, res) => computerRoute(res, () => age
 const SLEEP_AFTER_MIN = Number(process.env.NIMBUS_COMPUTER_SLEEP_MIN ?? 120);
 const deskSeen = new Map(); // botId -> last time someone was watching its screen
 setInterval(async () => {
-    if (!SLEEP_AFTER_MIN || !computersOn())
-        return;
+    if (!SLEEP_AFTER_MIN || !computersSetUp())
+        return; // also with the feature off, so computers left running go to sleep
     try {
         const { computers } = await agent('/computers');
         for (const c of computers.filter((x) => x.running)) {
@@ -1033,7 +1298,8 @@ route('POST', '/api/bots/:id/reset', async (req, res, p) => {
     if (TH.threadBot(thread) !== Number(p.id))
         return json(res, 400, { error: 'Not this bot’s thread' });
     q('DELETE FROM sessions WHERE bot_id=? AND thread=?').run(p.id, thread);
-    addMessage(thread, 'system', 'note', 'Started a fresh conversation in this thread. Memory is kept.');
+    dropOtherSessions(thread);
+    addMessage(thread, 'system', 'note', FRESH);
     json(res, 200, { ok: true });
 });
 // ---------- threads and projects (threads.js) ----------
@@ -1140,8 +1406,10 @@ route('POST', '/api/hook/threads', thTry(async (req, res) => {
             throw new Error(`No project "${name}" of yours. Yours: ${ps.map((x) => `${x.name} (#${x.id})`).join(', ') || 'none'}`);
         return p;
     };
+    if (!featureOn('projects') && (b.action === 'project' || b.action === 'move' || b.project))
+        throw Features.offError('projects');
     if (b.action === 'list') {
-        const ps = q('SELECT * FROM projects WHERE archived=0').all().filter(mine);
+        const ps = !featureOn('projects') ? [] : q('SELECT * FROM projects WHERE archived=0').all().filter(mine);
         const ts = q("SELECT * FROM threads WHERE bot_id=? AND archived=0 ORDER BY id").all(me);
         return json(res, 200, { projects: ps.map((p) => ({ id: p.id, name: p.name, shared: p.owner_bot_id == null, folder: TH.projectFolder(p.id) })),
             threads: [{ key: 'bot:' + me, title: 'General' }, ...ts.map((t) => ({ key: 't:' + t.id, title: t.title || 'New thread', kind: t.kind, project: t.project_id }))], current: run.thread });
@@ -1414,7 +1682,7 @@ route('DELETE', '/api/rooms/:id', (req, res, p) => {
 // Runs
 registerMissions(route, { json, body, runBot, stopRun, steerRun, addMessage });
 registerInsights(route, { json, body, addMessage });
-registerRunHistory(route, { json, runBot, stopRun, botStatus });
+registerRunHistory(route, { json, runBot, stopRun, resumeRun, botStatus });
 registerBoard(route, { json, body });
 // Audit log: approvals (request, decision + note, what the bot was told, expired), routine skips, refused runs,
 // guard denials and bot-to-bot hand-offs. Filters: bot, type (exact or prefix, e.g. "approval"), q (text), since (unix s).
@@ -1557,13 +1825,32 @@ route('DELETE', '/api/claude-account', (req, res) => {
     broadcast('state_changed', {});
     json(res, 200, { ok: true });
 });
+// The separate sign-in for live plan usage (usagelogin.js). The login itself is never sent to the app.
+route('GET', '/api/usage-login', (req, res) => json(res, 200, usageLoginState()));
+route('POST', '/api/usage-login', (req, res) => {
+    if (localOnly())
+        return json(res, 400, { error: 'Local models only is on' });
+    forgetLiveUsage();
+    json(res, 200, startUsageLogin());
+});
+route('POST', '/api/usage-login/code', async (req, res) => {
+    const { code } = await body(req);
+    try {
+        json(res, 200, sendUsageLoginCode(code));
+    }
+    catch (e) {
+        json(res, 400, { error: e.message });
+    }
+});
+route('POST', '/api/usage-login/cancel', (req, res) => json(res, 200, cancelUsageLogin()));
+route('DELETE', '/api/usage-login', async (req, res) => { const s = await removeUsageLogin(); forgetLiveUsage(); json(res, 200, s); });
 // ---------- server settings (bot computers) ----------
 // Secrets are write-only: the app sees whether one is saved, never its value.
 const SETTINGS = [
     { key: 'agent_url', env: 'NIMBUS_AGENT_URL' }, { key: 'agent_token', env: 'NIMBUS_AGENT_TOKEN', secret: true }, { key: 'callback_url', env: 'NIMBUS_CALLBACK_URL' },
     { key: 'auto_compact_pct', env: 'NIMBUS_AUTO_COMPACT_PCT' },
-    { key: 'update_check', env: 'NIMBUS_UPDATE_CHECK' }, { key: 'thread_limit' }, { key: 'usage_guard_pct' }, { key: 'memory_cap' }, { key: 'memory_min_days' },
-    { key: 'trusted_proxies', env: 'NIMBUS_TRUSTED_PROXIES' }, { key: 'trusted_bots', env: 'NIMBUS_TRUSTED_BOTS' }, { key: 'sandbox', env: 'NIMBUS_SANDBOX' }, { key: 'sandbox_access' }, { key: 'local_model_url', env: 'NIMBUS_LOCAL_MODEL_URL' }, { key: 'local_model_auto' }, { key: 'local_model_key', env: 'NIMBUS_LOCAL_MODEL_KEY', secret: true }
+    { key: 'update_check', env: 'NIMBUS_UPDATE_CHECK' }, { key: 'thread_limit' }, { key: 'resume_runs' }, { key: 'usage_guard_pct' }, { key: 'memory_cap' }, { key: 'memory_min_days' },
+    { key: 'trusted_proxies', env: 'NIMBUS_TRUSTED_PROXIES' }, { key: 'trusted_bots', env: 'NIMBUS_TRUSTED_BOTS' }, { key: 'pc_bots', env: 'NIMBUS_PC_BOTS' }, { key: 'sandbox', env: 'NIMBUS_SANDBOX' }, { key: 'sandbox_access' }, { key: 'local_model_url', env: 'NIMBUS_LOCAL_MODEL_URL' }, { key: 'local_model_key', env: 'NIMBUS_LOCAL_MODEL_KEY', secret: true }, { key: 'local_model_auto' }
 ];
 route('GET', '/api/settings', (req, res) => {
     const out = {};
@@ -1583,6 +1870,8 @@ route('PUT', '/api/settings', async (req, res) => {
             return json(res, 400, { error: 'Auto-compact must be 0 (off) to 95' });
         if (s.key === 'update_check' && v && !/^(on|off)$/.test(v))
             return json(res, 400, { error: 'Update check: on or off' });
+        if (s.key === 'resume_runs' && v && !/^(on|off)$/.test(v))
+            return json(res, 400, { error: 'Pick tasks up after a restart: on or off' });
         if (s.key === 'thread_limit' && v && !/^[123]$/.test(v))
             return json(res, 400, { error: 'Threads at once per bot: 1, 2 or 3' });
         if (s.key === 'usage_guard_pct' && v && !(Number(v) >= 0 && Number(v) <= 90))
@@ -1591,6 +1880,8 @@ route('PUT', '/api/settings', async (req, res) => {
             return json(res, 400, { error: 'Short-term memory: 5 to 200 lines' });
         if (s.key === 'memory_min_days' && v && !(Number(v) >= 0 && Number(v) <= 365))
             return json(res, 400, { error: 'Memory minimum age: 0 to 365 days' });
+        if (s.key === 'pc_bots' && v && !/^\d+([\s,]+\d+)*$/.test(v))
+            return json(res, 400, { error: 'PC bots: bot numbers separated by commas, e.g. 3,9' });
         if (s.key === 'trusted_proxies' && v && !/^[\d.:a-f]+([\s,]+[\d.:a-f]+)*$/i.test(v))
             return json(res, 400, { error: 'Trusted proxies: IP addresses separated by commas, e.g. 192.0.2.40' });
         if (s.key === 'trusted_bots' && v && !/^\d+([\s,]+\d+)*$/.test(v))
@@ -1631,6 +1922,8 @@ route('PUT', '/api/settings', async (req, res) => {
 route('POST', '/api/settings/test-agent', (req, res) => computerRoute(res, () => agent('/health')));
 // ---------- Claude plan usage (planusage.js) ----------
 route('GET', '/api/plan-usage', async (req, res) => json(res, 200, await getPlanUsage()));
+// ChatGPT and Google plan usage (aiusage.js).
+route('GET', '/api/ai-usage', async (req, res) => json(res, 200, await getAiUsage()));
 // ---------- read aloud, dictation, translation: speech.js ----------
 // ---------- search, activity log, usage by bot ----------
 // Full-text index of readable messages (not run traces), kept current by triggers; built once from what's there.
@@ -1668,12 +1961,14 @@ route('GET', '/api/search', (req, res, _p, url) => {
         rows = q(`SELECT id, thread, author, body, created_at FROM messages WHERE kind IN ${FTS_KINDS} AND body LIKE ? ESCAPE '\\'
     ORDER BY id DESC LIMIT 40`).all(like);
     const words = term.toLowerCase().split(/\s+/).filter(Boolean);
-    const extra = url.searchParams.has('workspace') ? [
+    rows = rows.filter((m) => !hiddenThread(m.thread));
+    const kinds = { File: 'files', Document: 'docs', Task: 'tasks', Memory: 'memory' };
+    const extra = (url.searchParams.has('workspace') ? [
         ...q("SELECT 'File' kind, name label, latest target, id FROM file_docs WHERE trashed_at IS NULL AND instr(lower(name),lower(?)) ORDER BY updated_at DESC LIMIT 3").all(term),
         ...q("SELECT 'Document' kind, title label, id target FROM docs WHERE instr(lower(title),lower(?)) ORDER BY updated_at DESC LIMIT 3").all(term),
         ...q("SELECT 'Task' kind, title label, room_id target FROM room_tasks WHERE instr(lower(title),lower(?)) ORDER BY id DESC LIMIT 3").all(term),
         ...q("SELECT 'Memory' kind, substr(text,1,150) label, id target FROM team_facts WHERE instr(lower(text),lower(?)) ORDER BY updated_at DESC LIMIT 3").all(term)
-    ] : [];
+    ] : []).filter((x) => featureOn(kinds[x.kind]));
     json(res, 200, { extra, results: rows.map((m) => {
             const lowBody = m.body.toLowerCase(), hit = [term.toLowerCase(), ...words].map((w) => lowBody.indexOf(w)).find((i) => i >= 0) ?? 0;
             const start = Math.max(0, hit - 50);
@@ -1718,6 +2013,9 @@ route('POST', '/api/hook/pretool', async (req, res) => {
     if (!run)
         return json(res, 200, { decision: 'deny', reason: 'Nimbus: this task is no longer running.' });
     const d = await gate.decide(parseBot(q('SELECT * FROM bots WHERE id=?').get(run.bot_id)), run, tool, input);
+    Apps.noteGate(run.id, tool, input, d); // the relay lets a risky call through only when this did
+    if (d.decision === 'allow')
+        noteIntent(run.id, tool, input); // before the answer, so before the step runs (resume.ts)
     if (d.decision === 'deny')
         record(run.id, 'guard_deny', { bot: run.bot_id, thread: run.thread, tool, input, reason: d.reason });
     json(res, 200, d);
@@ -1841,7 +2139,7 @@ route('GET', '/api/hook/approval/:id', (req, res, p) => {
         reply(); });
 });
 // ---------- server ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.mjs': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.exe': 'application/vnd.microsoft.portable-executable', '.apk': 'application/vnd.android.package-archive', '.woff2': 'font/woff2' };
+const MIME = { '.wasm': 'application/wasm', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.mjs': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp', '.exe': 'application/vnd.microsoft.portable-executable', '.apk': 'application/vnd.android.package-archive', '.woff2': 'font/woff2' };
 // ---------- login ----------
 // The app is meant to be reachable from the internet, so some login method is required:
 // Email + password accounts (limited to NIMBUS_ALLOWED_EMAILS), or a single shared NIMBUS_PASSWORD.
@@ -1912,8 +2210,11 @@ function newSessionCookie(req, email = '') {
 }
 // The app's pages may run only Nimbus's own script files: injected <script> tags, onclick="…" and eval are refused,
 // so a slip in escaping can't become code. Bot web pages load from ?sandbox URLs with their own rules (see /api/files).
-const APP_CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "font-src 'self' data:",
-    "img-src 'self' data: blob: https:", "media-src 'self' data: blob:", "connect-src 'self' ws: wss:", "frame-src 'self' blob: data: http: https:", "worker-src 'self' blob:",
+// 'wasm-unsafe-eval' lets the 3D viewer's mesh and texture decoders (public/vendor/three) compile; it doesn't allow eval.
+// The 3D texture decoder builds functions from text (eval). It runs in a worker of its own, which gets eval but no network.
+const WORKER_CSP = "default-src 'none'; script-src 'unsafe-eval'", KTX2_WORKER = '/vendor/three/basis/ktx2-worker.js';
+const APP_CSP = ["default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "style-src 'self' 'unsafe-inline'", "font-src 'self' data:",
+    "img-src 'self' data: blob: https:", "media-src 'self' data: blob:", "connect-src 'self' blob: data: ws: wss:", "frame-src 'self' blob: data: http: https:", "worker-src 'self' blob:",
     "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'self'"].join('; ');
 const LOGIN_PAGE = fs.readFileSync(path.join(PUBLIC, 'login.html'));
 // The login page's one inline script is allowed by its hash only; everything else on it is locked down.
@@ -2141,12 +2442,13 @@ function adminAuth(req) {
     return t.length === ADMIN_TOKEN.length && crypto.timingSafeEqual(Buffer.from(t), Buffer.from(ADMIN_TOKEN))
         && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && !req.headers['x-forwarded-for'];
 }
-const OPEN_PATHS = new Set(['/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/signup', '/api/auth-methods', '/icon.svg', '/status', '/icon-32.png', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest', '/styles.css', '/design.css', '/fonts/InterVariable.woff2', '/fonts/JetBrainsMono-Regular.woff2', '/fonts/JetBrainsMono-Medium.woff2']);
+const OPEN_PATHS = new Set(['/api/desktop/version', '/api/desktop/download', '/api/pc/pair', '/api/pc/request', '/api/pc/request/claim', '/api/pc/poll', '/api/pc/result', '/nimbus.webp', '/login', '/api/login', '/api/login/mfa', '/api/signup', '/api/auth-methods', '/icon.svg', '/status', '/icon-32.png', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest', '/styles.css', '/design.css', '/fonts/InterVariable.woff2', '/fonts/JetBrainsMono-Regular.woff2', '/fonts/JetBrainsMono-Medium.woff2']);
+const PC_BLOB = /^\/api\/pc\/blob\/[a-f0-9]{48}$/, PC_ONLY = /^\/api\/pc\/(progress|blob\/[a-f0-9]{48})$/; // a linked PC's own key opens these
 function checkAuth(req, res, url) {
-    if ((url.pathname.startsWith('/api/hook/') && hookAuth(req)) || OPEN_PATHS.has(url.pathname) || adminAuth(req) || loggedIn(req)) {
+    if ((url.pathname.startsWith('/api/hook/') && hookAuth(req)) || OPEN_PATHS.has(url.pathname) || (PC_ONLY.test(url.pathname) && pcAuth(req)) || adminAuth(req) || loggedIn(req)) {
         // Mutating API calls must be JSON: blocks form-based cross-site requests.
         // Raw file uploads to Files carry a custom header instead, which a cross-site form can't send.
-        const rawUpload = ['/api/drive/upload', '/api/uploads/raw'].includes(url.pathname) && req.headers['x-nimbus-upload'] === '1';
+        const rawUpload = (['/api/drive/upload', '/api/uploads/raw', '/api/studio/store/file'].includes(url.pathname) || PC_BLOB.test(url.pathname)) && req.headers['x-nimbus-upload'] === '1';
         if (req.method !== 'GET' && url.pathname.startsWith('/api/') && !rawUpload && String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
             json(res, 415, { error: 'JSON required' });
             return false;
@@ -2182,6 +2484,10 @@ async function deskInfo(id) {
 const DESK_RE = /^\/computer\/(\d+)(\/.*)?$/;
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'host', 'cookie', 'authorization']);
 async function proxyDesktop(req, res, m, url) {
+    if (!featureOn('computers')) {
+        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+        return res.end(Features.offMessage('computers'));
+    }
     deskSeen.set(Number(m[1]), Date.now());
     if (!m[2]) {
         res.writeHead(302, { location: `/computer/${m[1]}/` });
@@ -2216,6 +2522,10 @@ async function proxyDesktop(req, res, m, url) {
 async function proxyDesktopUpgrade(req, socket, head) {
     const url = new URL(req.url, 'http://x');
     const m = url.pathname.match(DESK_RE);
+    if (!featureOn('computers')) {
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+        return;
+    }
     if (!m || !loggedIn(req)) {
         socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
         return;
@@ -2249,6 +2559,45 @@ async function proxyDesktopUpgrade(req, socket, head) {
     socket.on('error', close);
     socket.on('close', close);
 }
+// Which switched-off feature refuses this request, if any (features.ts). Plain chats use Code's file and terminal
+// routes for the bot's own folder, so those stay open for them.
+function featureOff(req, pathname) {
+    const plain = /^\/api\/code\/([^/]+)\/(term|files|file)$/.exec(pathname);
+    if (plain) {
+        let key = '';
+        try {
+            key = decodeURIComponent(plain[1]);
+        }
+        catch { }
+        if (key && !Code.threadCode(key))
+            return null;
+    }
+    return Features.blockedBy(pathname, () => { const id = hookRun(req); return id == null ? null : q('SELECT started_at FROM runs WHERE id=?').get(id)?.started_at || null; });
+}
+// Settings → Features. Only a signed-in person may switch them, not a bot.
+const n1 = (sql, ...a) => Number(q(sql).get(...a)?.n || 0);
+const waitingNow = () => ({
+    missions: n1("SELECT COUNT(*) AS n FROM missions WHERE state='running'"),
+    studio: n1("SELECT COUNT(*) AS n FROM studio_jobs WHERE status IN ('queued','running')"),
+    routines: n1('SELECT COUNT(*) AS n FROM scheduled WHERE done=0'),
+});
+route('GET', '/api/features', (req, res) => json(res, 200, { features: Features.list(), core: Features.CORE, waiting: waitingNow(),
+    held: featureOn('routines') ? q('SELECT id, thread, text, at FROM scheduled WHERE done=0 AND held=1 ORDER BY at').all() : [] }));
+route('PUT', '/api/features/:id', async (req, res, p) => {
+    if (!loggedIn(req))
+        return json(res, 403, { error: 'Change features from the Nimbus app or browser.' });
+    const b = await body(req);
+    if (typeof b.on !== 'boolean')
+        return json(res, 400, { error: 'on: true or false' });
+    const need = Features.change(p.id, b.on, b.yes === true);
+    if (need)
+        return json(res, 409, { error: `${b.on ? 'This also turns on' : 'This also turns off'} ${need.ask.map(Features.nameOf).join(', ')}.`, ask: need.ask });
+    record(null, 'feature', { feature: p.id, on: b.on });
+    broadcast('state_changed', {});
+    json(res, 200, { features: Features.list(), waiting: waitingNow() });
+});
+Features.onFeature((id, on) => { if (id === 'code' && !on)
+    Code.stopCode(); });
 const zipped = new Map(); // static file -> { etag, buf }
 async function handle(req, res) {
     try {
@@ -2264,6 +2613,13 @@ async function handle(req, res) {
         if (url.pathname === '/login') {
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': LOGIN_CSP, 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' });
             return res.end(LOGIN_PAGE);
+        }
+        const off = featureOff(req, url.pathname);
+        if (off) {
+            if (url.pathname.startsWith('/api/'))
+                return json(res, 403, { error: Features.offMessage(off), feature: off });
+            res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+            return res.end(Features.offMessage(off));
         }
         for (const r of routes) {
             const m = r.method === req.method && url.pathname.match(r.re);
@@ -2298,7 +2654,7 @@ async function handle(req, res) {
             file = path.join(PUBLIC, 'index.html');
         // The browser still checks every time (no-cache) but gets a tiny "not changed" answer, and text goes out compressed.
         const st = fs.statSync(file), etag = `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`;
-        const head = { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'x-frame-options': 'SAMEORIGIN', 'content-security-policy': APP_CSP, 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'cache-control': 'no-cache', etag, vary: 'accept-encoding' };
+        const head = { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'x-frame-options': 'SAMEORIGIN', 'content-security-policy': url.pathname === KTX2_WORKER ? WORKER_CSP : APP_CSP, 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'cache-control': 'no-cache', etag, vary: 'accept-encoding' };
         if (req.headers['if-none-match'] === etag) {
             res.writeHead(304, head);
             return res.end();

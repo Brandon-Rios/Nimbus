@@ -19,6 +19,7 @@ import net from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getSetting, DATA_DIR } from './db.js';
+import { store } from './assetdir.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOME = os.homedir();
 // The system's bwrap, or one unpacked into ~/opt/bubblewrap without root.
@@ -212,7 +213,7 @@ export function wrap(cmd, args, botDir, { sharedLogin = false, work = [], chdir 
     // Chat attachments this prompt names, read-only (the rest of the uploads folder stays hidden from the box).
     for (const f of files) {
         const a = path.resolve(f);
-        if (a.startsWith(path.join(DATA_DIR, 'uploads') + path.sep) && fs.existsSync(a))
+        if ((a.startsWith(path.join(DATA_DIR, 'uploads') + path.sep) || (store.online && a.startsWith(path.resolve(store.dir) + path.sep))) && fs.existsSync(a))
             ro(a);
     }
     for (const h of homeRw) {

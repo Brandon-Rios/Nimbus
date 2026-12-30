@@ -5,12 +5,42 @@
 - **Per-turn undo**: roll back any single bot turn.
 - **Diffs** of every change, plus history, blame and revert.
 - **Tests**, run on request or after every turn.
-- **App preview** with console errors and an element picker. Click a part of your app to tell the bot what to change.
+- **App preview**: see the website or app you are building, running. See below.
 - **Terminal**, **file editor** and **search** (Ctrl+Shift+F for text, Ctrl+P for files).
 - **Lint problems** and a **merge-conflict helper**.
-- **Pull requests**, and **GitHub issues** as tasks.
+- **Pull requests** and **issues** on GitHub, GitLab, Forgejo, Gitea, Bitbucket and Azure DevOps, and issues from Linear and Jira. See below.
+- **Comments on lines**: click a line in a diff and write. Your comments collect until you press **Send**, so the bot gets them as one message. **Ctrl+Enter** sends right away.
+
+## Previewing your app
+
+Press **Preview** at the top of a Code chat, or **Preview it here** under the newest list of changed files to run it inside the chat. Nimbus works out how to start websites and most web apps, and the page reloads when files change.
+
+- In the chat, switch between **Desktop** and **Phone** size, then click the page to use it. **Open larger** moves it to the side panel, and **New tab** opens it on its own.
+- The side panel also shows errors from the page, and **Pick element** lets you click a part of your app to tell the bot what to change.
+- If there is nothing to preview, set a **Preview command** in the project's settings or press **Ask the bot to set up a preview**.
+- Each running preview uses a port of its own, from 8900 up, and needs your Nimbus login. If you reach Nimbus through a tunnel or another server, those ports must be reachable too.
+
+## On a phone
+
+Tap **<>** in a Code chat. One tool fills the screen at a time: switch between **Changes**, **Files** and **Preview** at the bottom, find the rest under **More**, and tap **Chat** to go back.
 
 To point an ordinary bot at a repo, put the path in its instructions, for example "Work in /home/me/myapp".
+
+## Git sites, pull requests and issues
+
+Add a login under **Settings → Git, Linear and Jira**: the site, and an access token made there. Your own server works too (GitLab, Forgejo, Gitea or GitHub Enterprise); Nimbus works out which kind it is. The login is used to push, for pull requests and for issues, and is only sent to that site.
+
+Then clone a repo when you make the project, or link one in the project's settings.
+
+The **Pull request** tile opens one for the chat's branch and shows its description, reviews, checks and comments. From there you can:
+
+- ask the bot to fix failing checks or address the open comments
+- reply, take it out of draft, close or reopen it
+- merge it. Nimbus asks first, and refuses if new commits arrived after you looked
+
+**Issues** lists what's open. **Start task** gives an issue to the bot in a new chat with its own branch. If a project's issues are in **Linear** or **Jira** (Cloud), choose that under **Issues come from** in the project's settings, with the team or project key, such as `ENG`.
+
+Some sites leave things out: Bitbucket can't reopen a pull request, and Nimbus doesn't read its issues.
 
 ## Review
 

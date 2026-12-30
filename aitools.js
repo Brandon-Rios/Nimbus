@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { featureOn, onFeature } from './features.js';
 import { db, q, getSetting, setSetting, DATA_DIR, botDir, ASK_BOT, localOnly } from './db.js';
 import { localCall } from './localonly.js';
 import { draftCandidate, markDrafted } from './learn.js';
@@ -18,6 +19,7 @@ import { broadcast } from './events.js';
 import { builtIn } from './threads.js';
 import { PLUGINS } from './catalog.js';
 import { undoJournal } from './journal.js';
+import { dropOtherSessions, sessionFile } from './handover.js';
 db.exec(`
 CREATE TABLE IF NOT EXISTS auto_approvals (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER, thread TEXT, tool TEXT, input TEXT,
   verdict TEXT, why TEXT, by TEXT, at INTEGER DEFAULT (unixepoch()));
@@ -146,18 +148,6 @@ export async function autoApprove(bot, run, tool, input) {
 // Rewind a 1:1 chat to just before one of your messages: undo the bot's file edits since then (change journal),
 // move the later messages out of the chat (kept, not deleted), and continue the bot's conversation from a copy
 // of its Claude Code transcript cut at that point.
-function sessionFile(sid) {
-    const root = path.join(os.homedir(), '.claude', 'projects');
-    try {
-        for (const d of fs.readdirSync(root)) {
-            const f = path.join(root, d, sid + '.jsonl');
-            if (fs.existsSync(f))
-                return f;
-        }
-    }
-    catch { }
-    return null;
-}
 const promptText = (c) => typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x?.type === 'text').map((x) => x.text).join('\n') : '';
 function forkSessionBefore(sid, text) {
     const f = sessionFile(sid);
@@ -240,6 +230,9 @@ function rewind(msgId) {
             convo = 'continues from just before this message';
         }
     }
+    // Codex and Antigravity can't go back to a point: their next answer starts from the messages that are left (handover.ts).
+    if (dropOtherSessions(thread) && convo === 'not changed')
+        convo = 'continues from just before this message';
     // messages: moved aside, not deleted
     const aside = `rewound:${thread}:${now()}`;
     const n = q('UPDATE messages SET thread=? WHERE thread=? AND id>=?').run(aside, thread, m.id).changes;
@@ -348,6 +341,8 @@ Keep the name. Do not run the steps. If the change makes it not reusable, say so
 }
 function dreamSweep() {
     const d = new Date();
+    if (!featureOn('memory'))
+        return;
     if (d.getDay() !== 0 || d.getHours() < 3)
         return;
     for (const b of q('SELECT id FROM bots').all()) {
@@ -440,7 +435,8 @@ export function proposeRevision(name, { description, body, by, thread, run, reas
     broadcast('extras', { what: 'skills' });
 }
 function syncSkills() {
-    const all = listSkills();
+    // Memory and learning off: bots lose their copies. The skills themselves stay in data/shared/skills.
+    const all = featureOn('memory') ? listSkills() : [];
     for (const b of q('SELECT id FROM bots').all()) {
         const lib = all.filter((s) => !s.pending || (s.by === b.id && !s.auto)).map((s) => s.name);
         const dir = path.join(DATA_DIR, 'bots', String(b.id), '.claude', 'skills');
@@ -463,6 +459,8 @@ function syncSkills() {
         }
     }
 }
+onFeature((id) => { if (id === 'memory')
+    syncSkills(); });
 function seedSkills() {
     if (getSetting('skills_seeded'))
         return;

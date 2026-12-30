@@ -15,7 +15,7 @@ const mode = () => localStorage.voiceMode === 'bot' ? 'bot' : 'fast';
 export function voiceActive() { return !!V; }
 
 // The bot's own pixel character, big, with an animated mouth (follows the spoken audio) and eyelids.
-function character(c) {
+export function character(c) {
   if (!c) return '<div class="voice-orb"><span></span></div>';
   const svg = critter(c.color, c, (ink, skin, muzzle, eyes) => {
     const rect = (x, y, w, h, f, cls = '') => `<rect class="${cls}" x="${x}" y="${y}" width="${w}" height="${h}" fill="${f}"/>`;
@@ -26,6 +26,12 @@ function character(c) {
   });
   return `<div class="voice-char"><div class="vc-body"><svg viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true">${svg}</svg></div>
     <div class="vc-dots"><i></i><i></i><i></i></div><div class="vc-shadow"></div></div>`;
+}
+
+// open: 0 to 1.
+export function moveMouth(el, open) {
+  const m = el.querySelector('.vc-m'), t = el.querySelector('.vc-t'); if (!m) return;
+  const h = 0.4 + open * 1.3; m.setAttribute('height', h.toFixed(2)); t.setAttribute('y', (Number(m.getAttribute('y')) + h - 0.3).toFixed(2)); (t as HTMLElement).style.opacity = open > 0.25 ? '1' : '0';
 }
 
 // opts: { api, thread, botName, avatarHtml, character: { color, body, face, glasses, hat, extra }, toast }
@@ -67,7 +73,7 @@ export async function startVoice(opts) {
   document.addEventListener('keydown', V.keydown);
   setState('listening');
   // Mouth: opens with the loudness of the reply while it plays.
-  const m = el.querySelector('.vc-m'), t = el.querySelector('.vc-t'), buf = new Uint8Array(512);
+  const buf = new Uint8Array(512);
   const tick = () => {
     if (!V || V.el !== el) return;
     let open = 0;
@@ -78,7 +84,7 @@ export async function startVoice(opts) {
     }
     V.mouth = (V.mouth || 0) * 0.5 + open * 0.5;
     el.style.setProperty('--talk', V.mouth.toFixed(3));
-    if (m) { const h = 0.4 + V.mouth * 1.3; m.setAttribute('height', h.toFixed(2)); t.setAttribute('y', (Number(m.getAttribute('y')) + h - 0.3).toFixed(2)); (t as HTMLElement).style.opacity = V.mouth > 0.25 ? '1' : '0'; }
+    moveMouth(el, V.mouth);
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);

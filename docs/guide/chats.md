@@ -2,15 +2,70 @@
 
 ## Chatting with a bot
 
-Open a bot from **Conversations** or the sidebar and type. While it works, the **live trace** shows each step: files it reads, commands it runs, pages it opens. The label at the top says what it's doing right now.
+Open a bot from **Conversations** or the sidebar and type. While it works, the **live trace** shows each step: files it reads, commands it runs, pages it opens. The label at the top says what it's doing right now, and the reply appears as it is written. (ChatGPT, Gemini and local model bots still show theirs once it's finished.)
 
+- **3D work** ends with a **Result** under the reply: the last picture the bot took in the app, with other angles if it took them. Click one to look through every picture from that job.
 - **New chat** starts fresh. The bot keeps its memory.
 - **Threads** keep separate topics apart in one bot.
 - **Attach files** with the paperclip, by pasting, or by dropping them on the chat. You can attach up to 10 files of up to 20 MB each.
 - **Rewind** takes a chat back to an earlier point.
-- The **mic** button dictates, and **voice mode** lets you talk with a bot. Both need HTTPS.
+- The **mic** button lets you dictate (see below), and **live mode** (the wave button) lets you talk with a bot like on a call (see below). Both need HTTPS.
+
+### Dictating a message
+
+Press the **mic** and talk. The sound wave moves with your voice, and your words appear in the message box as you speak. They may change a little as Nimbus hears more of the sentence. Anything you had already typed stays, and the new words go in where your cursor was.
+
+- **✓** (or **Enter**) stops and keeps the text, so you can check it before sending.
+- **✕** (or **Esc**) cancels and puts the box back as it was.
+- Opening another chat or page also turns the microphone off. The words so far stay in the first chat's message box.
+
+One dictation can last up to 5 minutes. Your voice is turned into text on your own Nimbus server. Only if speech recognition isn't running there does Nimbus use your browser's own, which may send the sound to the browser's maker; it tells you when that happens.
+
+Choose the **speech engine** and the language it listens for under **Settings → Dictation**. **Whisper** is the standard one. **Parakeet**, if it's installed on your server, is faster and more accurate on clear speech; Whisper steps in when it misses something, such as with other people talking nearby.
+
+More options in the same place:
+
+- **Live words** shows your words as you say them, using a streaming model that only listens to the new sound. The speech engine you chose still writes the final text after each pause. English only, and it has to be installed on the server first.
+- **Your words** is a list of names and terms that get misheard, one on each line. Near misses are corrected too: with *Proxmox* in the list, "proxmux" becomes Proxmox. If something is heard as quite different words, list those after a colon, such as `Kubernetes: cooper netties`.
+- **Leave out "um" and "uh"** drops the sounds between words. It's on to begin with.
+- **Clean up with AI** lets a model fix punctuation and self-corrections ("at two, no, at three") when you finish. It takes a few seconds; press **✓** again to skip it. The text goes to Claude, or to your own model host if only local models are allowed. The sound is never sent.
+
+If nothing happens, check that your browser or phone allows Nimbus to use the microphone.
+
+### While a bot is working
 
 Each bot works on one task at a time. Further messages wait in a queue.
+
+To change what it's doing **now**, press **Send now** under the waiting message, or send with **Ctrl+Enter** (**⌘ Enter** on a Mac). The bot reads it after the step it's on, and one reply covers both. This works for Claude bots; others take the message when the task is done, as do commands like `/compact`.
+
+### If Nimbus restarts in the middle of a task
+
+The bot picks the task up in the same conversation. It's told which steps finished, and to check first whether the step that was running took effect, so nothing is sent, paid or deleted twice. Work still waiting for your approval asks again.
+
+Some tasks wait for you instead, with a **Continue** button on the card: ones stopped more than 6 hours ago, ones cut off twice already, and ones where the conversation wasn't saved. To always decide yourself, change **Tasks cut off by a restart** under **Settings → Chats and limits**.
+
+
+## Live mode
+
+Press the **wave** button in a bot's chat and just talk. Nimbus keeps listening the whole time, so there is nothing to press between turns.
+
+- **Interrupt whenever you like.** The voice goes quiet as soon as you speak and stops when you say something. An "mm-hmm" doesn't stop it.
+- **Take your time.** If you pause in the middle of a sentence, the bot waits for the rest. It also stays out of it when you're talking to someone else.
+- **Ask for real work.** "Check last night's backups" goes to the bot, which works in the chat with its usual tools while you keep talking. Add to it, stop it, or ask how it's going. You hear the result when it's done.
+- **Show it something.** 📷 turns on the camera and 🖥 shares your screen (computers only). A picture goes along with what you say. Turn on 👁 to let the bot speak up when the picture changes, for example while you fix something.
+- **–** makes the call small, so you can use Nimbus while you talk.
+
+Risky steps still wait for you to press **Approve**. Saying "yes" isn't enough. What you both say is saved in the chat.
+
+A small, fast model does the talking (Claude Haiku, or your own model for Local bots), and the bot's own model does the work. Your voice is turned into text on your Nimbus server. The text and any pictures go to the model. Live mode uses some of your Claude plan, more with 👁 on. Headphones help if the bot keeps hearing itself.
+
+## Usage strip
+
+The strip along the bottom of every screen shows how much of your Claude plan you've used and how much is left: the 5-hour limit, the weekly limit, and any separate weekly limit for a model. In a bot's chat it also names the bot's model. It turns amber at 70% used and red at 90%. Click it for details. **Settings → Usage** shows each limit with its exact reset time.
+
+ChatGPT and Google plans show here too once you've signed in to them in Settings. In a ChatGPT or Gemini bot's chat, the strip leads with that plan's limits; the others shrink to one entry each, showing whichever limit is closest to running out.
+
+With a Claude token pasted in Settings, the numbers come from your bots' own replies, so they update whenever a bot answers and show their age when none has for a while. Bots that run outside the sandbox don't update them. To keep the strip current all the time, use **Settings → Usage → Sign in for live usage**: Nimbus then checks about once a minute while it's open. That sign-in is kept apart from your bots and only reads your usage. With the server's own Claude login they refresh about once a minute.
 
 ## Group chats
 

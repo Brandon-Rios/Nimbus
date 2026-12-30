@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { db, q, getSetting, setSetting, DATA_DIR, Capped } from './db.js';
 import { addMessage } from './runner.js';
 import { broadcast } from './events.js';
+import { featureOn } from './features.js';
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER, run_id INTEGER, thread TEXT, tool TEXT, path TEXT NOT NULL,
@@ -21,7 +22,7 @@ const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const MAX_SNAP = 2 * 1024 * 1024;
 export function journalBefore(run, tool, input) {
   try {
-    if (!EDIT_TOOLS.has(tool)) return;
+    if (!EDIT_TOOLS.has(tool) || !featureOn('infra')) return;
     const file = input?.file_path || input?.notebook_path; if (!file || !path.isAbsolute(file)) return;
     let existed = 0, size = 0, buf = null;
     // Never through a symlink (the file or a folder above it): a bot could point one at a server file, so the snapshot

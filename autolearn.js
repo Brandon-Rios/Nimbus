@@ -16,6 +16,7 @@ import { afterRun, addMessage, CLAUDE_BIN, isUserSource } from './runner.js';
 import { readTrajectory, record } from './trajectory.js';
 import { claudeEnv } from './claudeauth.js';
 import { broadcast } from './events.js';
+import { featureOn } from './features.js';
 import { redact } from './redact.js';
 import { readSkill, listSkills, saveDraftSkill, proposeRevision } from './aitools.js';
 import { candidateReason, isCorrection, skillsUsed, compressSteps, parseSkill, similarSkill, factPrefilter, parseFacts, looksSecret, sameFact, conflictingFacts, preferenceKeys, CATEGORIES } from './learnrules.js';
@@ -40,7 +41,7 @@ function enqueue(kind, botId, thread, runId, payload) {
 }
 // ---------- after each run: cheap local checks only ----------
 export function afterRunLearn({ botId, thread, msg, source, runId, stopped }) {
-    if (stopped || !isUserSource(source) || String(thread).startsWith('room:'))
+    if (stopped || !featureOn('memory') || !isUserSource(source) || String(thread).startsWith('room:'))
         return;
     const run = q('SELECT prompt, status FROM runs WHERE id=?').get(runId);
     if (!run)
@@ -149,7 +150,7 @@ export async function kick() {
     try {
         for (;;) {
             const job = q("SELECT * FROM learn_jobs WHERE status='queued' ORDER BY id LIMIT 1").get();
-            if (!job || (localOnly() && !activeLocalUrl()))
+            if (!job || !featureOn('memory') || (localOnly() && !activeLocalUrl()))
                 break; // host down: the job waits for the next sweep
             const kind = job.kind, switchOn = on(kind === 'user' ? 'user_learn' : 'skill_learn');
             if (!switchOn || usedToday(GROUP[kind]) >= (kind === 'user' ? userCap() : skillCap())) {

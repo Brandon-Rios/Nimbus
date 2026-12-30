@@ -8,6 +8,7 @@ import path from 'node:path';
 import { botDir } from './db.js';
 import { pluginCatalog } from './ccplugins.js';
 import { loadTools } from './apitools.js';
+import { featureOn, onFeature } from './features.js';
 
 const HOME_CLAUDE = path.join(os.homedir(), '.claude');
 const ls = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } };
@@ -28,6 +29,7 @@ function scan(dir, prefix, source, out) {
   }
 }
 let cached = { at: 0, list: [] };
+onFeature((id) => { if (id === 'connectors') cached = { at: 0, list: [] }; });
 async function shared() {
   if (Date.now() - cached.at < 60_000) return cached.list;
   const out = [];
@@ -37,7 +39,7 @@ async function shared() {
     if (s.isDirectory() && fs.existsSync(md)) out.push({ cmd: '/anthropic-skills:' + s.name, desc: describe(md), source: 'claude.ai' });
   }
   try {
-    const { installed } = await pluginCatalog();
+    const { installed } = featureOn('connectors') ? await pluginCatalog() : { installed: [] };
     for (const p of installed.filter((x) => x.enabled)) {
       const [name, mkt] = p.id.split('@');
       const dirs = [path.join(HOME_CLAUDE, 'plugins', 'marketplaces', mkt || '', 'plugins', name), ...ls(path.join(HOME_CLAUDE, 'plugins', 'cache', mkt || '', name)).map((v) => path.join(HOME_CLAUDE, 'plugins', 'cache', mkt, name, v.name))];

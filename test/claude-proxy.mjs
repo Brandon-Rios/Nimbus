@@ -8,7 +8,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-cproxy-'));
 process.env.NIMBUS_DATA = path.join(tmp, 'data'); // an empty database, never the real one
 const { setClaudeToken } = await import('../claudeauth.js');
 const { startClaudeProxy, DUMMY_PREFIX, scrubBody } = await import('../claudeproxy.js');
-const { getModels } = await import('../planusage.js');
+const { getModels, getPlanUsage, notePlanHeaders } = await import('../planusage.js');
 const http = await import('node:http');
 const { claudeRunOf, runToken, boxedAuthEnv, holdBoxedAuth, releaseBoxedAuth, modelEnv, routedModel } = await import('../runner.js');
 const { setSetting } = await import('../db.js');
@@ -71,6 +71,19 @@ await t('the proxy only forwards Claude API paths', async () => {
     holdBoxedAuth('c901');
     eq((await call('Bearer ' + DUMMY_PREFIX + runToken('c901'), '/admin/keys')).status, 404, 'other path');
     releaseBoxedAuth('c901');
+});
+await t('with a pasted token, plan usage comes from the headers of Claude replies', async () => {
+    eq((await getPlanUsage()).ok, false, 'nothing seen yet');
+    const soon = Math.floor(Date.now() / 1000) + 3600;
+    notePlanHeaders({ 'content-type': 'application/json' });
+    eq((await getPlanUsage()).ok, false, 'other headers are ignored');
+    notePlanHeaders({ 'anthropic-ratelimit-unified-5h-utilization': '0.42', 'anthropic-ratelimit-unified-5h-reset': String(soon), 'anthropic-ratelimit-unified-7d-utilization': '0.9', 'anthropic-ratelimit-unified-7d-reset': String(soon - 7200) });
+    const u = await getPlanUsage();
+    eq(u.windows.map((w) => `${w.label}=${Math.round(w.used)}`).join(), '5-hour limit=42,Weekly limit=0', 'windows (a passed reset counts as empty)');
+    eq(u.windows[0].resets, new Date(soon * 1000).toISOString(), 'reset time');
+    setSetting('claude_token_at', String(soon));
+    eq((await getPlanUsage()).ok, false, 'numbers from before a new token are dropped');
+    setClaudeToken(REAL);
 });
 await t('request bodies: secrets are masked, ordinary text and JSON structure are kept', () => {
     const body = { model: 'claude-opus-5-5', messages: [{ role: 'user', content: [{ type: 'tool_result', content: 'password=hunter2hunter2 and key sk-ant-api03-abcdefghijklmnop' }] }] };

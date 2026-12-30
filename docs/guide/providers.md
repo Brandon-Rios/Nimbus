@@ -27,4 +27,10 @@ With **model routing** on, short questions go to a smaller, faster Claude model 
 
 ## Switching a bot
 
-Change **Provider** in the bot's settings at any time. Its memory and files stay. The next message uses the new account.
+You can switch in the middle of a chat. Click the model name next to the message box, pick **Claude**, **ChatGPT**, **Gemini** or **Local** at the top, then pick a model. You can also type `/model` and a name, like `/model chatgpt`. **Provider** in the bot's settings does the same.
+
+- The next message uses the new account. A reply already on its way finishes on the old one.
+- The new model gets the recent part of the chat, so you can carry on where you were. Switch back, and Claude gets what was said while it was away.
+- The switch covers all of that bot's chats and routines. Its memory and files stay.
+- ChatGPT and Gemini work in the bot's own folder. They can't use its connected apps, such as Unreal Engine, and they don't ask for approvals.
+- A bot with its own computer can only use Claude or a local model.

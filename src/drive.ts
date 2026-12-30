@@ -9,8 +9,10 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFile } from 'node:child_process';
 import { db, q } from './db.js';
+import { featureOn } from './features.js';
 import { queueTags, tagQueueSize } from './imagetags.js';
 import { UPLOADS, safeName, uploadPath, readUpload, addVersion, deleteUploads, typeFor, docView, authorName } from './files.js';
+import { renamed } from './assetdir.js';
 import { threadBot, threadRow } from './threads.js';
 
 export const MAX_DRIVE_FILE = 4 * 1024 ** 3; // 4 GB, the zip limit without zip64
@@ -78,7 +80,7 @@ const cleanFolderName = (n) => String(n || '').replace(/[\/\\\0]/g, '_').trim().
 function renameFile(d, name) {
   for (const v of q('SELECT upload_id FROM file_versions WHERE doc_id=?').all(d.id)) {
     const f = readUpload(v.upload_id); if (!f || f.name === name) continue;
-    try { fs.renameSync(uploadPath(f), path.join(UPLOADS, f.id, name)); f.name = name; f.type = typeFor(name); fs.writeFileSync(path.join(UPLOADS, f.id, 'meta.json'), JSON.stringify(f)); } catch (e) { console.error('rename file', f.id, e.message); }
+    try { if (f.at) f.at = renamed(f.at, name); else fs.renameSync(uploadPath(f), path.join(UPLOADS, f.id, name)); f.name = name; f.type = typeFor(name); fs.writeFileSync(path.join(UPLOADS, f.id, 'meta.json'), JSON.stringify(f)); } catch (e) { console.error('rename file', f.id, e.message); }
   }
   q('UPDATE file_docs SET name=?, mime=?, updated_at=unixepoch() WHERE id=?').run(name, typeFor(name), d.id);
 }
@@ -129,6 +131,7 @@ function destroy(files, folders) {
   for (const id of dirs) q('DELETE FROM drive_folders WHERE id=?').run(id);
 }
 function emptyOldTrash() {
+  if (!featureOn('files')) return; // nothing is deleted while you can't see it
   const cut = Math.floor(Date.now() / 1000) - TRASH_DAYS * 86400;
   const files = q('SELECT id FROM file_docs WHERE trashed_at < ?').all(cut).map((r) => r.id);
   const folders = q('SELECT id FROM drive_folders WHERE trashed_at < ?').all(cut).map((r) => r.id);
@@ -166,7 +169,7 @@ async function streamZip(res, entries) {
 function zipEntries(files, folders) {
   const out = [], used = new Set();
   const add = (p, file, at) => { let n = p, i = 2; while (used.has(n)) { const ext = path.extname(p); n = `${p.slice(0, p.length - ext.length)} (${i++})${ext}`; } used.add(n); out.push({ path: n, file, at }); };
-  const addFile = (d, dir) => { const f = readUpload(d.latest); if (f) add(dir + d.name, uploadPath(f), d.updated_at); };
+  const addFile = (d, dir) => { const f = readUpload(d.latest); if (f && !f.missing && (!f.at || fs.existsSync(uploadPath(f)))) add(dir + d.name, uploadPath(f), d.updated_at); };
   const walk = (id, dir) => {
     const fo = getFolder(id); if (!fo || out.length > 20000) return;
     const here = `${dir}${fo.name}/`; add(here, null, fo.updated_at);
@@ -361,23 +364,30 @@ export function registerDrive(route, { json, body, broadcast }) {
     try { await streamZip(res, entries); } catch (e) { console.error('zip', e.message); res.destroy(); }
   });
 
-  // Images (the gallery page): every image in Nimbus, newest first. view=made: only images bots generated
-  // (tagged generated in their meta by runner.js postableImages and /api/hook/make-image); view=all: every image
-  // in chats and My files. Filters: bot (id), q (name, description or chat). Pages of 60.
+  // Images (the gallery page): the pictures in your chats, newest first: the ones you sent and the ones bots sent back.
+  // The messages say which are which. Pictures that were never in a chat (assets, textures, My files) stay out, and every
+  // picture counts, also when many have the same name. view: sent, made (from bots) or all. Filters: bot (id), q. Pages of 60.
   route('GET', '/api/drive/images', (req, res, p, url) => {
-    const sp = url.searchParams, view = sp.get('view') === 'all' ? 'all' : 'made';
+    const sp = url.searchParams, view = ['sent', 'made'].includes(sp.get('view') || '') ? sp.get('view') : 'all';
     const want = sp.get('bot') ? Number(sp.get('bot')) : null, s = (sp.get('q') || '').trim().toLowerCase();
-    const offset = Math.max(0, Number(sp.get('offset')) || 0), limit = 60;
-    const rows = q(`${FILE_SQL} WHERE d.trashed_at IS NULL AND (d.mime LIKE 'image/%' OR lower(d.name) GLOB '*.png' OR lower(d.name) GLOB '*.jp*g' OR lower(d.name) GLOB '*.webp' OR lower(d.name) GLOB '*.gif') AND lower(d.name) NOT GLOB '*-preview.png' ORDER BY d.updated_at DESC, d.id DESC LIMIT 5000`).all();
-    const all = rows.map((d) => {
-      const m = readUpload(d.latest) || {};
-      const bot = m.by ?? (/^bot:(\d+)$/.exec(d.author || '') || [])[1];
-      return { id: d.id, upload: d.latest, name: d.name, size: d.size || m.size || 0, thread: d.thread, chat: chatName(d.thread),
-        bot: bot != null ? Number(bot) : null, generated: !!m.generated, prompt: m.prompt || '', via: m.via || '', at: d.updated_at,
-        tags: Array.isArray(m.tags) ? m.tags : [], caption: m.caption || '', tagged: !!m.tagged_at };
-    });
-    const counts = { made: all.filter((i) => i.generated).length, all: all.length };
-    let items = view === 'made' ? all.filter((i) => i.generated) : all;
+    const offset = Math.max(0, Number(sp.get('offset')) || 0), limit = 60, seen = new Set();
+    const gone = new Set(q('SELECT v.upload_id AS id FROM file_versions v JOIN file_docs d ON d.id=v.doc_id WHERE d.trashed_at IS NOT NULL').all().map((r) => r.id)), chats = new Map();
+    const all: any[] = [];
+    for (const r of q("SELECT id, thread, author, files, created_at FROM messages WHERE files<>'[]' AND kind='text' ORDER BY id").all()) {
+      let files; try { files = JSON.parse(r.files); } catch { continue; }
+      const bot = /^\d+$/.test(r.author) ? Number(r.author) : null; if (bot == null && !/^user\b/.test(r.author)) continue;
+      for (const f of Array.isArray(files) ? files : []) {
+        if (!f?.id || seen.has(f.id) || gone.has(f.id) || !(/^image\//.test(f.type || '') || /\.(png|jpe?g|webp|gif)$/i.test(f.name || ''))) continue;
+        seen.add(f.id); const m = readUpload(f.id); if (!m || m.missing) continue; // seen: sent on again later, it still counts for whoever sent it first
+        if (!chats.has(r.thread)) chats.set(r.thread, chatName(r.thread));
+        all.push({ id: f.doc ?? null, upload: f.id, name: f.name, size: f.size || m.size || 0, thread: r.thread, chat: chats.get(r.thread),
+          from: bot == null ? 'you' : 'bot', bot, generated: !!m.generated, prompt: m.prompt || '', via: m.via || '', at: r.created_at,
+          tags: Array.isArray(m.tags) ? m.tags : [], caption: m.caption || '', tagged: !!m.tagged_at });
+      }
+    }
+    all.reverse();
+    const counts = { all: all.length, sent: all.filter((i) => i.from === 'you').length, made: all.filter((i) => i.from === 'bot').length };
+    let items = view === 'all' ? all : all.filter((i) => (i.from === 'you') === (view === 'sent'));
     const bots = [...new Set(items.map((i) => i.bot).filter((b) => b != null))];
     if (want) items = items.filter((i) => i.bot === want);
     // Popular tags in this view (before the search narrows it), for the tag chips above the grid.

@@ -5,6 +5,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, q, botDir, DATA_DIR } from './db.js';
+import { UPLOADS } from './files.js';
+import { featureOn, offError } from './features.js';
+import { dropOtherSessions } from './handover.js';
 import { codeContext, removeThreadBranch, ensureCodeColumns } from './code.js';
 
 db.exec(`
@@ -56,13 +59,21 @@ export function updateThread(id, changes) {
     projectId === undefined ? t.project_id : projectId === null ? null : Number(projectId),
     archived === undefined ? t.archived : archived ? 1 : 0, t.id);
 }
+// Viewport pictures saved for a chat's studio cards. Nothing else points at them, so they go with the chat.
+function dropShots(thread) {
+  for (const m of q("SELECT body FROM messages WHERE thread=? AND kind='trace' AND body LIKE '%\"shot\":%'").all(thread)) {
+    let steps = []; try { steps = JSON.parse(m.body).steps || []; } catch {}
+    for (const s of steps) if (/^[a-f0-9]{24}$/.test(s.shot?.id)) try { fs.rmSync(path.join(UPLOADS, s.shot.id), { recursive: true, force: true }); } catch (e) { console.error('delete picture', s.shot.id, e.message); }
+  }
+}
 export function deleteThread(id) {
   const t = q('SELECT * FROM threads WHERE id=?').get(Number(id));
   if (!t) return;
   if (t.kind !== 'chat') throw new Error('Built-in threads can’t be deleted');
   if (q("SELECT 1 FROM runs WHERE thread=? AND status IN ('running','queued')").get('t:' + t.id)) throw new Error('The bot is working in this thread. Stop it first.');
+  dropShots('t:' + t.id);
   q('DELETE FROM messages WHERE thread=?').run('t:' + t.id);
-  q('DELETE FROM sessions WHERE thread=?').run('t:' + t.id);
+  q('DELETE FROM sessions WHERE thread=?').run('t:' + t.id); dropOtherSessions('t:' + t.id);
   q('DELETE FROM threads WHERE id=?').run(t.id);
   forgetMissionThreads(['t:' + t.id]);
   removeThreadBranch(t).catch(() => {}); // the branch folder goes; the branch itself stays in git
@@ -78,7 +89,7 @@ export function autoTitle(key, text) {
   q('UPDATE threads SET title=? WHERE id=?').run(title || 'New thread', t.id);
 }
 export function removeBotThreads(botId) {
-  for (const t of q('SELECT id FROM threads WHERE bot_id=?').all(Number(botId))) { q('DELETE FROM messages WHERE thread=?').run('t:' + t.id); q('DELETE FROM sessions WHERE thread=?').run('t:' + t.id); }
+  for (const t of q('SELECT id FROM threads WHERE bot_id=?').all(Number(botId))) { dropShots('t:' + t.id); q('DELETE FROM messages WHERE thread=?').run('t:' + t.id); q('DELETE FROM sessions WHERE thread=?').run('t:' + t.id); dropOtherSessions('t:' + t.id); }
   forgetMissionThreads(q('SELECT id FROM threads WHERE bot_id=?').all(Number(botId)).map((t) => 't:' + t.id));
   q('DELETE FROM threads WHERE bot_id=?').run(Number(botId));
   q('DELETE FROM project_members WHERE bot_id=?').run(Number(botId));
@@ -100,7 +111,7 @@ export function createProject({ name, instructions = '', ownerBotId = null, memb
   const r = q('INSERT INTO projects (name, instructions, owner_bot_id, kind, repo, test_cmd, preview_cmd) VALUES (?,?,?,?,?,?,?)').run(name, String(instructions).slice(0, 8000), ownerBotId == null ? null : Number(ownerBotId),
     repo ? 'code' : 'chat', repo || null, String(testCmd || '').slice(0, 300), String(previewCmd || '').slice(0, 300));
   const id = Number(r.lastInsertRowid);
-  if (ownerBotId == null) setMembers(id, members);
+  if (ownerBotId == null && !(repo && !members?.length)) setMembers(id, members); // any bot can work in a code project: no list needed
   projectFolder(id);
   return id;
 }
@@ -119,7 +130,7 @@ export function updateProject(id, { name, instructions, members, archived, testC
     name === undefined ? p.name : String(name).trim().slice(0, 60) || p.name,
     instructions === undefined ? p.instructions : String(instructions).slice(0, 8000),
     archived === undefined ? p.archived : archived ? 1 : 0, p.id);
-  if (p.owner_bot_id == null && Array.isArray(members)) setMembers(p.id, members);
+  if (p.owner_bot_id == null && Array.isArray(members) && !(p.repo && !members.length)) setMembers(p.id, members);
   if (testCmd !== undefined) q('UPDATE projects SET test_cmd=? WHERE id=?').run(String(testCmd).slice(0, 300), p.id);
   if (previewCmd !== undefined) q('UPDATE projects SET preview_cmd=? WHERE id=?').run(String(previewCmd).slice(0, 300), p.id);
 }
@@ -159,7 +170,7 @@ export function threadContext(key, botId) {
   if (!t) return '';
   if (t.kind === 'inbox') return '(This is your Inbox thread: requests from other Nimbus bots. The user reads it but doesn’t write here.)\n\n';
   if (t.kind !== 'chat') return '';
-  if (!t.project_id) return t.title ? `(Thread: "${t.title}". Other threads with the user are separate conversations.)\n\n` : '';
+  if (!t.project_id || !featureOn('projects')) return t.title ? `(Thread: "${t.title}". Other threads with the user are separate conversations.)\n\n` : '';
   const p = q('SELECT * FROM projects WHERE id=?').get(t.project_id);
   if (!p) return '';
   const others = p.owner_bot_id == null ? projectMembers(p.id).filter((b) => b !== Number(botId)).map((b) => q('SELECT name FROM bots WHERE id=?').get(b)?.name).filter(Boolean) : [];
@@ -173,6 +184,8 @@ export function threadContext(key, botId) {
 export function registerThreads(route, { json, body, broadcast, Code, thOk, thTry }) {
   route('POST', '/api/threads', thTry(async (req, res) => {
     const b = await body(req);
+    if (b.projectId && !featureOn('projects')) throw offError('projects');
+    if (b.projectId && !featureOn('code') && q('SELECT kind FROM projects WHERE id=?').get(Number(b.projectId))?.kind === 'code') throw offError('code');
     const key = createThread({ botId: b.botId, title: b.title || '', projectId: b.projectId ?? null });
     try { await Code.setupThread(Number(key.slice(2)), b.ownBranch !== false); }
     catch (e) { deleteThread(Number(key.slice(2))); throw new Error(`Couldn't make the branch: ${e.message}`); }
@@ -182,13 +195,14 @@ export function registerThreads(route, { json, body, broadcast, Code, thOk, thTr
   route('DELETE', '/api/threads/:id', thTry((req, res, p) => { deleteThread(p.id); thOk(res); }));
   route('POST', '/api/projects', thTry(async (req, res) => {
     const b = await body(req);
+    if (b.code && !featureOn('code')) throw offError('code');
     const repo = b.code ? await Code.setupRepo({ name: b.name, source: b.source, url: b.url, folder: b.folder }) : null;
     thOk(res, { id: createProject({ name: b.name, instructions: b.instructions, ownerBotId: b.ownerBotId ?? null, members: b.members, repo, testCmd: b.testCmd, previewCmd: b.previewCmd }) });
   }));
   route('PATCH', '/api/projects/:id', thTry(async (req, res, p) => { updateProject(p.id, await body(req)); thOk(res); }));
   route('DELETE', '/api/projects/:id', thTry((req, res, p) => { deleteProject(p.id); thOk(res); }));
 
-  route('POST', '/api/projects/:id/github', async (req, res, p) => { try { json(res, 200, await Code.connectGithub(p.id, (await body(req)).url)); } catch (e) { json(res, e.status || 500, { error: e.message }); } });
+  route('POST', '/api/projects/:id/github', async (req, res, p) => { try { json(res, 200, await Code.connectRepo(p.id, (await body(req)).url)); } catch (e) { json(res, e.status || 500, { error: e.message }); } });
 }
 
 // Deleting a chat also drops the report and trace excerpts a mission copied out of it.

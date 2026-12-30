@@ -1,6 +1,7 @@
 // Marketplace catalog: ready-made bots (templates) and plugins (MCP connectors).
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { STUDIO_APPS } from './studioapps.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 const ASK = ['Bash(git push*)', 'Bash(rm -rf*)', 'Bash(*gh pr merge*)', 'mcp__*send*', 'mcp__*delete*', 'mcp__*pay*', 'mcp__*create_event*'];
@@ -8,6 +9,10 @@ const ASK = ['Bash(git push*)', 'Bash(rm -rf*)', 'Bash(*gh pr merge*)', 'mcp__*s
 // shape: the avatar look as "hat/glasses[/body/face/extra]" (see HATS, GLASSES, BODIES, FACES, EXTRAS in public/app.js)
 export const TEMPLATES = [];
 for (const t of TEMPLATES) t.approval_rules = t.approval_rules || ASK;
+
+// Chrome DevTools works in a browser that may hold sign-ins, on the server itself: no file: pages, no cookies or tokens in
+// network output, and nothing reported to Google (usage statistics, traced page addresses).
+export const DEVTOOLS = ['-y', 'chrome-devtools-mcp@latest', '--no-file-navigations', '--redact-network-headers', '--no-usage-statistics', '--no-performance-crux'];
 
 // Plugins are MCP servers attached to a bot's runs.
 // kind 'mcp': Nimbus launches it; `fields` are secrets the user fills in once.
@@ -26,15 +31,20 @@ export const PLUGINS = [
     fields: [], server: () => ({ command: process.execPath, args: [path.join(HERE, 'bin', 'browser-mcp.mjs')] })
   },
   {
+    id: 'devtools', name: 'Chrome DevTools', category: 'Development', kind: 'mcp', icon: 'DT', color: '#1a73e8', desc: 'Debug web pages: console errors, network requests, performance traces and page audits. Uses the bot’s own browser, the one in the Browser pane.',
+    fields: [], server: () => ({ command: process.execPath, args: [path.join(HERE, 'bin', 'browser-mcp.mjs'), ...DEVTOOLS] })
+  },
+  {
+    id: 'deepwiki', name: 'DeepWiki', category: 'Development', kind: 'mcp', icon: 'DW', color: '#0ea5e9', desc: 'Ask how any public GitHub repository works. Questions go to DeepWiki (by Devin); no account needed.',
+    fields: [], server: () => ({ type: 'http', url: 'https://mcp.deepwiki.com/mcp' })
+  },
+  {
     id: 'notion', name: 'Notion', category: 'Productivity', kind: 'mcp', icon: 'N', color: '#111111', desc: 'Search, read and update pages and databases.',
     fields: [{ key: 'NOTION_TOKEN', label: 'Integration token', help: 'notion.so/profile/integrations' }],
     server: (s) => ({ command: 'npx', args: ['-y', '@notionhq/notion-mcp-server'], env: { NOTION_TOKEN: s.NOTION_TOKEN } })
   },
-  {
-    id: 'slack', name: 'Slack', category: 'Productivity', kind: 'mcp', icon: '#', color: '#4a154b', desc: 'Read channels, post messages and reply in threads.',
-    fields: [{ key: 'SLACK_BOT_TOKEN', label: 'Bot token (xoxb-…)', help: 'api.slack.com/apps' }, { key: 'SLACK_TEAM_ID', label: 'Workspace ID (T…)' }],
-    server: (s) => ({ command: 'npx', args: ['-y', '@modelcontextprotocol/server-slack'], env: { SLACK_BOT_TOKEN: s.SLACK_BOT_TOKEN, SLACK_TEAM_ID: s.SLACK_TEAM_ID } })
-  },
+  // Slack's own MCP server needs an OAuth sign-in, so it goes through claude.ai (the bot-token npm server is deprecated).
+  { id: 'slack', name: 'Slack', category: 'Productivity', kind: 'claude', icon: '#', color: '#4a154b', desc: 'Read channels, post messages and reply in threads.', connectUrl: 'https://claude.ai/settings/connectors' },
   {
     id: 'airtable', name: 'Airtable', category: 'Productivity', kind: 'mcp', icon: 'A', color: '#fcb400', desc: 'Read and update bases, tables and records.',
     fields: [{ key: 'AIRTABLE_API_KEY', label: 'Personal access token', help: 'airtable.com/create/tokens' }],
@@ -48,7 +58,9 @@ export const PLUGINS = [
   {
     id: 'context7', name: 'Context7', category: 'Research', kind: 'mcp', icon: 'C7', color: '#10b981', desc: 'Up-to-date library and framework docs for coding bots.',
     fields: [], server: () => ({ type: 'http', url: 'https://mcp.context7.com/mcp' })
-  }
+  },
+  // 3D apps on your PC, through the PC link (pcapps.js). Needs the app allowed on the PC and the bot under Settings → Your PC.
+  ...STUDIO_APPS.map(({ heavy: _h, ...a }) => ({ ...a, category: a.craft ? 'ArtCraft' : '3D studio', kind: 'mcp', fields: [], server: () => ({ command: process.execPath, args: [path.join(HERE, 'bin', 'pc-mcp.mjs'), a.id] }) }))
 ];
 
 export const publicPlugin = ({ server = undefined, ...p }) => ({ ...p, fields: (p.fields || []).map(({ key, label, help }) => ({ key, label, help })) });
