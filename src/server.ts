@@ -386,8 +386,10 @@ route('GET', '/api/desktop/download', (req, res) => {
   fs.createReadStream(f).pipe(res);
 });
 route('GET', '/pc/nimbus-pc.ps1', (req, res) => {
+  const f = path.join(HERE, 'deploy', 'pc', 'nimbus-pc.ps1');
+  if (!fs.existsSync(f)) return json(res, 404, { error: 'This copy of Nimbus doesn’t include the PowerShell helper' });
   res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'attachment; filename="nimbus-pc.ps1"' });
-  fs.createReadStream(path.join(HERE, 'deploy', 'pc', 'nimbus-pc.ps1')).pipe(res);
+  fs.createReadStream(f).pipe(res);
 });
 route('POST', '/api/hook/pc', async (req, res) => {
   const fromRun = hookRun(req);

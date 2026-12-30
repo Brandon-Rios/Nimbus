@@ -8,6 +8,20 @@ Nimbus for Linux, Windows and Android.
 | Fedora, openSUSE Tumbleweed | `nimbus.x86_64.rpm` · `nimbus.aarch64.rpm` |
 | Arch | `nimbus.x86_64.pkg.tar.zst` |
 
+## What's new
+
+- **Live mode:** talk with a bot like on a call, with your camera or screen, while it works in the background.
+- **3D Studio:** a 3D model viewer, plus Blender, Unreal, WanGP and ArtCraft apps on your own PC, with a queue and pipelines.
+- **Assets:** one page for everything bots make, and a folder or shared drive that Nimbus scans and tags.
+- **Your PC:** link a Windows PC and choose which bots may use it. The PC asks you before a bot opens a folder, runs a command or uses the screen.
+- **Windows app:** its settings are now on Nimbus's own pages.
+- **Dictation:** see the text while you talk, and add your own words.
+- **Code:** more Git sites, Linear and Jira, and a phone layout with app preview.
+- **Chats:** replies carry on after a restart, and you can switch AI account in the middle of a chat.
+- **Settings → Features:** turn off what you don't use.
+
+## Install
+
 **Windows (preview):** run NimbusSetup.exe and choose Solo, Server or Client. It isn't signed, so Windows SmartScreen will warn you. WebView2 is required.
 
 **Android (preview):** install Nimbus.apk and enter your server's HTTPS address. It needs a Nimbus server on your network or VPN.

@@ -15,7 +15,7 @@ if [ "$NODE_VER" = 22.23.5 ]; then echo "4a191082e9706866830379d577d2cc8a50c776f
 STAGE=$(mktemp -d)
 mkdir -p "$STAGE/node" "$STAGE/server"
 unzip -q -j "$NODE_ZIP" "node-v$NODE_VER-win-x64/node.exe" -d "$STAGE/node"
-(cd .. && git ls-files -z -- '*.js' '*.mjs' '*.py' '*.json' public bin ':!desktop' ':!test' ':!deploy' ':!android' ':!public/NimbusSetup*' ':!public/nimbus.apk' ':!public/nimbus-apk.json') \
+(cd .. && git ls-files -z -- '*.js' '*.mjs' '*.py' '*.json' public bin docs/guide deploy/pc ':!desktop' ':!test' ':!deploy/computer' ':!android' ':!public/NimbusSetup*' ':!public/nimbus.apk' ':!public/nimbus-apk.json') \
   | (cd .. && xargs -0 -I{} cp --parents {} "$STAGE/server/")
 # Release builds know their version and bring the signed Android app, for phones that connect to this PC in Server mode.
 if [ -n "${NIMBUS_RELEASE:-}" ]; then
