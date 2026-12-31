@@ -872,9 +872,9 @@ route('DELETE', '/api/bots/:id', (req, res, p) => {
 // ---------- bot computers ----------
 const viewerUrl = (port) => { const u = new URL(agentConfig().url); return `http://${u.hostname}:${port}/`; };
 async function computerRoute(res, fn) {
-  if (!computersOn()) return json(res, 400, { error: 'Bot computers aren’t set up. Add the computer VM in Server settings (see deploy/computer/README.md).' });
+  if (!computersOn()) return json(res, 400, { error: 'Bot computers aren’t set up. Follow the steps in Settings → Bot computers.' });
   try { const c = await fn(); json(res, 200, c.port ? { ...c, url: viewerUrl(c.port) } : c); }
-  catch (e) { json(res, 502, { error: `Couldn’t reach the computer VM: ${e.message}` }); }
+  catch (e) { json(res, 502, { error: `Couldn’t reach the bot computers: ${e.message}` }); }
 }
 route('GET', '/api/bots/:id/computer', (req, res, p) => computerRoute(res, () => agent(`/computers/${Number(p.id)}`)));
 route('POST', '/api/bots/:id/computer', (req, res, p) => computerRoute(res, () => agent(`/computers/${Number(p.id)}`, { method: 'POST' })));

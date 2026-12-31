@@ -283,7 +283,7 @@ A host on another machine must listen on the network (`0.0.0.0`), not only on `1
 
 ## Server settings
 
-**Server settings** in the user menu holds the bot-computer VM (agent URL, token, callback URL).
+**Server settings** in the user menu holds the bot computers (agent URL, token, callback URL).
 Saved values override the matching env vars and apply without a restart.
 
 ## Scripting Nimbus from the server

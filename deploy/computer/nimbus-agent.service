@@ -1,14 +1,17 @@
 [Unit]
 Description=Nimbus computer agent (gives each bot its own desktop container)
 After=docker.service network-online.target
+Wants=network-online.target
 Requires=docker.service
 
 [Service]
-User=nimbus
-WorkingDirectory=/opt/nimbus/deploy/computer
-EnvironmentFile=/opt/nimbus/deploy/computer/agent.env
+# Installed by setup.sh, which fills in the path of Node.
+User=nimbus-agent
+WorkingDirectory=/opt/nimbus-computers
+EnvironmentFile=/etc/nimbus-computers.env
 ExecStart=/usr/bin/node agent.mjs
 Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

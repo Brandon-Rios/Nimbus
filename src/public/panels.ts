@@ -798,11 +798,12 @@ async function serverModal(part = 'computers') {
   // One pane per part (see SET_NAV). Each field saves as soon as it changes: no Save button.
   const PANE_COMPUTERS = `
     <h3>Bot computers</h3>
-    <p class="muted">The VM that runs each bot’s own desktop. See deploy/computer/README.md to set it up.</p>
+    <p class="muted">Gives each bot its own desktop, on any Linux machine or VM with Docker. On that machine, run this in the Nimbus folder, then paste the three values it prints here:</p>
+    <pre class="code">sudo bash deploy/computer/setup.sh</pre>
     <label class="field">Agent URL<input id="s-agent_url" value="${esc(v.agent_url)}" placeholder="http://192.0.2.60:8788"></label>
     <label class="field">Agent token<input id="s-agent_token" ${secret('agent_token')}></label>
-    <label class="field">Callback URL<input id="s-callback_url" value="${esc(v.callback_url)}" placeholder="http://192.0.2.160:8787"><span class="hint">How the VM reaches this Nimbus for approvals.</span></label>
-    <div class="update-box"><button class="btn small" data-test>Test computer VM</button></div>
+    <label class="field">Callback URL<input id="s-callback_url" value="${esc(v.callback_url)}" placeholder="http://192.0.2.160:8787"><span class="hint">How bot computers reach this Nimbus for approvals.</span></label>
+    <div class="update-box"><button class="btn small" data-test>Test connection</button></div>
     <div class="update-box"><button class="btn small" data-update>Update computers</button><span class="muted" id="upd-status">Rebuilds them with the latest Claude Code and Chromium. Files, browsers and sign-ins are kept; computers restart.</span></div>
 `;
   const PANE_PC = `

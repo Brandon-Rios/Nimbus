@@ -1,98 +1,81 @@
 # Bot computers
 
 Gives each bot its own desktop: its own files, browser and saved sign-ins, which you can
-watch and take over from Nimbus. All of them live inside **one** Proxmox VM as Docker
-containers, so your Proxmox list only ever shows that one VM.
+watch and take over from Nimbus. Each one is a Docker container, so any Linux machine with
+Docker can run them. Proxmox isn't needed.
 
 ```
-Nimbus (your PC) ──HTTP──▶ agent.mjs (VM :8788) ──docker──▶ nimbus-bot-1, nimbus-bot-2, …
-      ▲                                                        │ desktop on :3101, :3102, …
-      └──────────── approval checks (NIMBUS_CALLBACK_URL) ─────┘
+Nimbus ──HTTP──▶ agent.mjs (helper, :8788) ──docker──▶ nimbus-bot-1, nimbus-bot-2, …
+   ▲                                                       │ desktops on :3100, :3101, …
+   └────────── approval checks (callback URL) ─────────────┘
 ```
 
-## 1. Create the VM in Proxmox
+## Where to run them
 
-- **OS:** Ubuntu Server 24.04 LTS (or Debian 12)
-- **CPU / RAM / disk:** 4 cores, 8 GB RAM, 64 GB disk is enough for several bots.
-  Each running desktop uses roughly 0.5–1 GB RAM while a bot is busy.
-- **Name:** `nimbus-computers`
-- Give it a fixed IP on your LAN (DHCP reservation), e.g. `192.0.2.60`.
+| Machine | Notes |
+|---|---|
+| A VM (Proxmox, Hyper-V, VMware, VirtualBox, …) | Best choice: bots are kept apart from everything else |
+| A spare PC or home server | Works the same way |
+| The machine Nimbus runs on | Nothing extra to buy or manage, but bots share its memory and are less separated from Nimbus |
+| A cloud server | Only over a private network such as Tailscale. The script refuses a public address |
+| Windows or a Mac | Use a Linux VM on it |
+| A Proxmox container (LXC) | Needs nesting turned on. A VM is simpler |
 
-## 2. Install Docker, Node and Claude Code on the VM
+It needs a 64-bit system with systemd. 4 cores, 8 GB of RAM and 64 GB of disk are enough for several
+bots; a busy desktop uses about 0.5–1 GB of RAM. Give the machine a fixed address (a DHCP
+reservation on your router). Ubuntu and Debian are the easiest: there the script can also install Node.
 
-```bash
-sudo apt-get update && sudo apt-get install -y ca-certificates curl git
-curl -fsSL https://get.docker.com | sudo sh
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs
-sudo useradd -m -s /bin/bash nimbus && sudo usermod -aG docker nimbus
-```
+## Set it up
 
-## 3. Copy Nimbus onto the VM and build the bot computer image
+1. Copy the whole Nimbus folder to the machine, or clone it there. Skip this if Nimbus runs on it.
+2. In that folder, run:
 
-Copy this whole `nimbus` folder to `/opt/nimbus` on the VM (for example with `scp -r`), then:
+   ```bash
+   sudo bash deploy/computer/setup.sh
+   ```
 
-```bash
-sudo chown -R nimbus:nimbus /opt/nimbus
-cd /opt/nimbus && sudo -u nimbus docker build -f deploy/computer/Dockerfile -t nimbus-computer .
-```
+   It asks where Nimbus is, offers to install Docker and Node 22 if they're missing, builds the
+   desktop image and starts the helper. The first build downloads a few GB.
+3. In Nimbus, open **Settings → Bot computers**, paste the three values it prints, and press
+   **Test connection**.
+4. Open a bot's settings and turn on **Own computer**. The bot must use Claude or a local model.
 
-The first build downloads a desktop image and Chromium, so it takes a few minutes.
+A monitor button appears in the chat header: open it to start the computer, watch the screen, or sign
+the bot into websites. The bot's next task runs on its computer.
 
-## 4. Get a Claude Code token for the bots
+**Without questions:** `sudo bash deploy/computer/setup.sh --nimbus http://10.0.0.20:8787 --yes`.
+`--address` picks which of the machine's addresses to use, and `--port` moves the helper.
 
-Bots inside the containers need to sign in to Claude. On any machine where you're logged in
-to Claude Code (your PC is fine):
+**Claude sign-in:** bots use the token saved in **Settings → Claude account**. If there is none, make one with
+`claude setup-token` and paste it when the script asks. Treat it like a password.
 
-```bash
-claude setup-token
-```
+## If something doesn't work
 
-It prints a long-lived token starting with `sk-ant-oat…`. Treat it like a password.
+| Problem | Try |
+|---|---|
+| The script warns that bot computers can't reach Nimbus | Let the machine through the firewall of the Nimbus server on port 8787. With both on one machine and `ufw` on: `sudo ufw allow from 172.17.0.0/16 to any port 8787 proto tcp` |
+| Test connection fails | On the machine: `systemctl status nimbus-agent`, then `journalctl -u nimbus-agent -n 30` |
+| The machine's address changed | Run the script again with `--address`, and paste the new values |
+| Every action is refused | The host in **Agent URL** must be the address that the machine's calls come from. Use the IP address the script printed, not a name |
 
-## 5. Configure and start the agent
-
-```bash
-sudo -u nimbus tee /opt/nimbus/deploy/computer/agent.env >/dev/null <<'EOF'
-AGENT_TOKEN=pick-a-long-random-string
-CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat...
-TZ=America/Chicago
-EOF
-sudo chmod 600 /opt/nimbus/deploy/computer/agent.env
-sudo cp /opt/nimbus/deploy/computer/nimbus-agent.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now nimbus-agent
-curl -s -H "Authorization: Bearer pick-a-long-random-string" http://localhost:8788/health
-```
-
-The last line should print `{"ok":true,"docker":"…"}`.
-
-## 6. Point Nimbus at it
-
-Add to Nimbus's `.env` on your PC, then restart Nimbus:
-
-```
-NIMBUS_AGENT_URL=http://192.0.2.60:8788
-NIMBUS_AGENT_TOKEN=pick-a-long-random-string
-NIMBUS_CALLBACK_URL=http://<your-PC's-LAN-IP>:8787
-```
-
-`NIMBUS_CALLBACK_URL` is how a bot's computer asks Nimbus for your approval before risky
-actions, so the VM must be able to reach your PC on port 8787. On Windows, allow it through
-the firewall (PowerShell as admin):
+If Nimbus runs on Windows, allow the bot computers in (PowerShell as admin, with the machine's address):
 
 ```powershell
-New-NetFirewallRule -DisplayName "Nimbus 8787" -Direction Inbound -Protocol TCP -LocalPort 8787 -RemoteAddress 192.0.2.60 -Action Allow
+New-NetFirewallRule -DisplayName "Nimbus 8787" -Direction Inbound -Protocol TCP -LocalPort 8787 -RemoteAddress 10.0.0.60 -Action Allow
 ```
 
-## 7. Use it
+## Good to know
 
-In Nimbus, open a bot's settings and turn on **Own computer**. A monitor button appears in
-the chat header: open it to start the computer, watch the screen, or sign the bot into
-websites. The bot's next task runs on its computer.
-
+- **Run the script again** to update the helper. It keeps your tokens and the bots' files, and it takes over
+  a setup made by hand in `/opt/nimbus`. For newer Claude Code and Chromium, use **Update computers** in Nimbus.
 - **Storage:** each bot's home folder is a Docker volume (`nimbus-bot-<id>`), so files and
   sign-ins survive restarts. **Delete computer** in Nimbus erases it.
-- **Security:** keep ports 8788 and 3100+ reachable only from your LAN / Twingate. Each
-  screen has its own password (shown in Nimbus). Bots can run anything inside their own
-  container, but not on the VM or your other machines.
+- **Security:** the helper and the screens listen only on the address you chose. Computers made before
+  this script listen on every address until you press **Update computers**. Keep those ports inside your
+  own network. Each screen has its own password. Bots can run anything inside their own container and can
+  reach your network from it, but have no access to the machine's own files.
+- **What it installs:** the helper in `/opt/nimbus-computers`, its settings in `/etc/nimbus-computers.env`, the
+  service `nimbus-agent`, and a user `nimbus-agent`. That user can control Docker, which is as strong as root,
+  so it is kept apart from the user Nimbus and its bots run as.
 - **Memory:** Nimbus sends the bot's instructions and memory in with each task and saves
   its updated memory back afterwards, so the Memory screen in Nimbus stays current.

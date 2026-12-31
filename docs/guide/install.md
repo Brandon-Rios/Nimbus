@@ -48,6 +48,10 @@ Everyone who signs in shares the same bots. Sign-ins last 90 days on each device
 
 Don't open port 8787 to the internet. Use a private network like Twingate or Tailscale, or a reverse proxy on your network. Phone notifications, voice and bot desktops need HTTPS. Nimbus also serves HTTPS on port 8443 with its own certificate; accept the browser warning once on each device. See [Phone and apps](phone-apps.md).
 
+## 5. Give bots their own computers (optional)
+
+Each bot can have its own desktop, with its own files, browser and sign-ins. It works on any Linux machine or VM with Docker, also the one Nimbus runs on. Run `sudo bash deploy/computer/setup.sh` there and paste what it prints into **Settings → Bot computers**. See [Bot computers](../../deploy/computer/README.md).
+
 ## Settings
 
 Most settings are in **Settings** inside the app. You can also set them with environment variables; the full list is in the [README](../../README.md#settings-environment-variables).

@@ -18,6 +18,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
+import { BlockList, isIPv4 } from 'node:net';
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, VISIBLE_BOTS_SQL, localOnly } from './db.js';
@@ -79,7 +80,7 @@ export function officeEnv() {
 const PRIVACY_ENV = { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: '1' };
 const RUN_TIMEOUT_MS = Number(process.env.NIMBUS_RUN_TIMEOUT_MIN || 45) * 60_000;
 const MAX_HANDOFF_DEPTH = 4;
-// Bots with their own computer run inside a container on the Nimbus computer VM (deploy/computer).
+// Bots with their own computer run inside a container on a machine with Docker (deploy/computer).
 // Settings saved in the app win over env vars, and changes apply without a restart.
 export const agentConfig = () => ({
   url: getSetting('agent_url', 'NIMBUS_AGENT_URL').replace(/\/+$/, ''),
@@ -144,7 +145,7 @@ function remoteRun(bot, dir, runId, args, prompt, env) {
       }
     } catch (e) {
       if (ac.signal.aborted) code = 143;
-      else child.stderr.emit('data', `Couldn't run on this bot's computer: ${e.message}. Check the computer VM and the NIMBUS_AGENT_* settings.`);
+      else child.stderr.emit('data', `Couldn't run on this bot's computer: ${e.message}. Check the machine that runs bot computers, and Settings → Bot computers.`);
     }
     child.emit('close', code);
   })();
@@ -156,7 +157,18 @@ export const HOOK_TOKEN = process.env.NIMBUS_HOOK_TOKEN || randomBytes(24).toStr
 // Each run gets its own hook token: "<run id>.<HMAC of the run id under HOOK_TOKEN>". A bot can't present another run's
 // token, so it can't act as another bot (ask, memory, skills, widgets). The shared secret is never given to a bot.
 export const runToken = (runId) => `${runId}.${createHmac('sha256', HOOK_TOKEN).update(String(runId)).digest('hex')}`;
-// The run a hook call comes from, or null. The token must check out, and the call must come from this machine or the computer VM.
+// Bot computers on the same machine as Nimbus call from Docker's own network, not from the helper's address. That network
+// counts only when the helper's address is one of this machine's, and only Docker's default bridge (docker0) does.
+export function fromLocalComputer(from: string, helper: string, nets: ReturnType<typeof os.networkInterfaces> = os.networkInterfaces()) {
+  if (!isIPv4(from) || (helper !== 'localhost' && !Object.values(nets).some((list) => list?.some((n) => n.address === helper)))) return false;
+  return !!nets.docker0?.some((n) => {
+    if (n.family !== 'IPv4' || !n.cidr) return false;
+    const block = new BlockList();
+    block.addSubnet(n.address, Number(n.cidr.split('/')[1]), 'ipv4');
+    return block.check(from);
+  });
+}
+// The run a hook call comes from, or null. The token must check out, and the call must come from this machine or a bot computer.
 export function hookRun(req) {
   const m = /^(\d+)\.([0-9a-f]{64})$/.exec(String(req.headers['x-nimbus-hook'] || ''));
   if (!m) return null;
@@ -165,7 +177,10 @@ export function hookRun(req) {
   if (!q("SELECT 1 FROM runs WHERE id=? AND status='running'").get(Number(m[1]))) return null;
   const from = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
   if (['127.0.0.1', '::1'].includes(from)) return Number(m[1]);
-  try { return computersSetUp() && from === new URL(agentConfig().url).hostname ? Number(m[1]) : null; } catch { return null; }
+  try {
+    const helper = computersSetUp() && new URL(agentConfig().url).hostname;
+    return helper && (from === helper || fromLocalComputer(from, helper)) ? Number(m[1]) : null;
+  } catch { return null; }
 }
 
 // Attachments the prompt names (absolute paths in the uploads folder, as the chat gives them).

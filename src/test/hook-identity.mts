@@ -6,7 +6,7 @@ import path from 'node:path';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-hook-'));
 process.env.NIMBUS_DATA = path.join(tmp, 'data');
-const { hookRun, runToken, HOOK_TOKEN } = await import('../runner.js');
+const { hookRun, runToken, HOOK_TOKEN, fromLocalComputer } = await import('../runner.js');
 const { q } = await import('../db.js');
 q("INSERT INTO runs (id, bot_id, status) VALUES (5, 1, 'running'), (6, 1, 'running'), (8, 1, 'done')").run();
 
@@ -28,10 +28,19 @@ t('a malformed or missing token is refused', () => {
   eq(hookRun(req(`5.${'0'.repeat(64)}`)), null, 'wrong signature');
 });
 t('a finished run\'s token no longer works', () => eq(hookRun(req(runToken(8))), null, 'run 8 done'));
-t('a token from another address is refused (only this machine or the computer VM may call)', () => {
+t('a token from another address is refused (only this machine or a bot computer may call)', () => {
   eq(hookRun(req(runToken(5), '10.0.0.9')), null, 'remote address');
   eq(hookRun(req(runToken(5), '::ffff:127.0.0.1')), 5, 'IPv4-mapped localhost');
 });
+
+const net = (address, cidr) => [{ address, cidr, family: 'IPv4', netmask: '', mac: '', internal: false }];
+const nets: any = { eth0: net('192.0.2.10', '192.0.2.10/24'), docker0: net('172.17.0.1', '172.17.0.1/16'), 'br-other': net('172.18.0.1', '172.18.0.1/16') };
+t('a bot computer on this machine may call through Docker\'s default network', () => eq(fromLocalComputer('172.17.0.2', '192.0.2.10', nets), true));
+t('Docker\'s network doesn\'t count when the helper is on another machine', () => eq(fromLocalComputer('172.17.0.2', '192.0.2.99', nets), false));
+t('other addresses and other Docker networks stay refused', () => {
+  for (const from of ['192.0.2.50', '172.18.0.2', '172.16.255.255', '', '::1']) eq(fromLocalComputer(from, '192.0.2.10', nets), false, from);
+});
+t('no Docker on this machine: nothing extra is let in', () => eq(fromLocalComputer('172.17.0.2', '192.0.2.10', { eth0: nets.eth0 }), false));
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${failed.length} failed`);

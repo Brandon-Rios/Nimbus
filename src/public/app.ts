@@ -982,7 +982,7 @@ async function loadComputers() {
 }
 function drawComputers(c) {
   const box = $('#comp-box'); if (!box) return;
-  if (c.error) { box.innerHTML = `<h4>Bot computers</h4><div class="muted">Couldn’t reach the computer VM: ${esc(c.error)}</div>`; return; }
+  if (c.error) { box.innerHTML = `<h4>Bot computers</h4><div class="muted">Couldn’t reach the bot computers: ${esc(c.error)}</div>`; return; }
   const pct = c.vm ? Math.round((c.vm.memUsed / c.vm.memTotal) * 100) : 0;
   box.innerHTML = `<h4>Bot computers</h4>
     ${(c.computers || []).length ? c.computers.map((x) => `<button class="card-item comp-row" data-computer="${x.bot}">${avatar(bot(x.bot), 26)}
@@ -2401,7 +2401,7 @@ function botModal(b?) {
     </div>
     <div class="field">Voice<div class="voice-pick"><select id="f-voice"><option value="">Loading voices…</option></select><button type="button" class="btn small" id="f-voice-play">▶ Preview</button></div><span class="hint">Used for read aloud and voice chat.</span></div>
     <label class="toggle-row"><span class="p-icon" style="width:34px;height:34px;background:#2a3a6b">${ICON.monitor}</span>
-      <span class="m-text"><b>Own computer</b><span>${S.data.computers ? 'Works on its own desktop on your computer VM, with its own browser and sign-ins.' : 'Set up the computer VM first in Server settings (see deploy/computer/README.md).'}</span></span>
+      <span class="m-text"><b>Own computer</b><span>${S.data.computers ? 'Works on its own desktop, with its own browser and sign-ins.' : 'Set up bot computers first in Settings → Bot computers.'}</span></span>
       <input type="checkbox" class="switch" id="f-computer" ${b.computer ? 'checked' : ''} ${S.data.computers ? '' : 'disabled'}></label>
     <label class="toggle-row"><span class="p-icon" style="width:34px;height:34px;background:#3a2f5b">${ICON.lock}</span>
       <span class="m-text"><b>Run in the sandbox</b><span id="f-sandbox-hint">Checking the sandbox…</span></span>

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Generated from src/deploy/computer/agent.mts by npm run build. Edit the TypeScript source.
-// Nimbus computer agent. Runs on the Proxmox VM next to Docker and gives each bot its own
+// Nimbus computer agent. Runs on any machine with Docker and gives each bot its own
 // desktop container (nimbus-bot-<id>). Nimbus calls it over HTTP with a shared token.
 // No npm packages; needs Node 22+ and the docker CLI.
 //
@@ -15,6 +15,8 @@ const TOKEN = process.env.AGENT_TOKEN || '';
 const PORT = Number(process.env.AGENT_PORT || 8788);
 const IMAGE = process.env.AGENT_IMAGE || 'nimbus-computer';
 const FIRST_PORT = Number(process.env.AGENT_FIRST_PORT || 3100);
+// Address the helper and the bots' screens listen on. setup.sh sets it, so they aren't open on every network.
+const HOST = process.env.AGENT_HOST || '0.0.0.0';
 const TZ = process.env.TZ || 'Etc/UTC';
 const CLAUDE_TOKEN = process.env.CLAUDE_CODE_OAUTH_TOKEN || '';
 if (TOKEN.length < 16) {
@@ -67,7 +69,7 @@ async function ensure(id) {
         port++;
     const password = crypto.randomBytes(12).toString('base64url');
     const r = await docker(['run', '-d', '--name', name(id), '--hostname', name(id), '--restart', 'unless-stopped',
-        '-p', `${port}:3000`, '--shm-size', '1g', '-v', `${name(id)}:/config`,
+        '-p', `${HOST}:${port}:3000`, '--shm-size', '1g', '-v', `${name(id)}:/config`,
         '-e', 'PUID=1000', '-e', 'PGID=1000', '-e', `TZ=${TZ}`, '-e', 'CUSTOM_USER=nimbus', '-e', `PASSWORD=${password}`,
         '--label', `nimbus.bot=${Number(id)}`, '--label', `nimbus.port=${port}`, '--label', `nimbus.password=${password}`, IMAGE]);
     if (r.code)
@@ -253,4 +255,4 @@ http.createServer(async (req, res) => {
         else
             res.end();
     }
-}).listen(PORT, '0.0.0.0', () => console.log(`Nimbus computer agent on :${PORT}`));
+}).listen(PORT, HOST, () => console.log(`Nimbus computer agent on ${HOST}:${PORT}`));
