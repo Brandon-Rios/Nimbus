@@ -1,6 +1,7 @@
 // Generated from src/public/pages.ts by npm run build. Edit the TypeScript source.
 let hintTitlesTimer;
 import { closestHtml } from './dom.js';
+import { desktop, hasDesktop } from './desktop.js';
 // The "finished app" layer: settings page, usage page, system status, what's new, notification filters,
 // message search, first-run tour, connection bar with an outbox, shortcut hints, phone tab bar and gestures.
 // Everything runs in the browser or on the Nimbus server: no Claude calls.
@@ -167,32 +168,79 @@ export async function whatsNew() {
     document.body.classList.remove('has-new');
 }
 // ---------- updates ----------
+// Two separate programs with their own version numbers: the Windows app (this PC's window, 1.0.x) and the Nimbus server
+// (bots, chats and pages, 2.x). Each gets its own box and button.
 // Steps for this server's kind of install (updates.js picks them).
 const updateSteps = (u) => u.command
     ? `<p>Run this on the computer that hosts Nimbus:</p><div class="up-cmd"><code>${X.esc(u.command)}</code><button class="btn small" data-up-copy>Copy</button></div>`
     : `<p>On the Windows PC that ${u.kind === 'windows-server' ? 'hosts Nimbus, download the new installer, run it and choose <b>Server</b> again.' : 'runs Nimbus, quit Nimbus from the tray, then download the new installer and run it.'}</p><p><a class="btn small primary" href="${X.esc(u.download)}" target="_blank" rel="noopener">Download NimbusSetup.exe</a></p>`;
+const appBusy = (a) => ['checking', 'downloading'].includes(a?.update?.phase);
+// a: what the Windows app says about itself, or null in a browser. offer: the app version this server hands out.
+function appBox(a, offer) {
+    const head = (v) => `<h3>Windows app${v ? ` <span class="muted">${X.esc(v)}</span>` : ''}</h3><p class="muted">The Nimbus window on ${a ? 'this PC' : 'your PC'}.</p>`;
+    if (!a)
+        return `${head('')}<p>${offer ? `The latest is ${X.esc(offer)}. To update, open this page in the Nimbus app on your PC. To install it, download it here.` : 'This server has no Windows app to offer.'}</p>
+    ${offer ? '<div class="row"><a class="btn small" href="/NimbusSetup.exe">Download the Windows app</a></div>' : ''}`;
+    const p = a.update || {}, pct = Number(p.percent) || 0;
+    const [note, label] = p.phase === 'checking' ? ['Checking…', 'Checking…']
+        : p.phase === 'downloading' ? [`Downloading ${X.esc(a.latest)}: ${pct}%<progress max="100" value="${pct}" aria-label="Download"></progress>`, 'Downloading…']
+            : a.restart ? [`${X.esc(a.latest)} is downloaded. The app closes and opens again.`, `Install ${X.esc(a.latest)}`]
+                : p.phase === 'error' ? [`Couldn’t update: ${X.esc(p.error)}`, 'Try again']
+                    : p.phase === 'available' ? [`${X.esc(a.latest)} is available.`, 'Update app']
+                        : [p.checked ? `Up to date. Checked ${X.esc(new Date(p.checked * 1000).toLocaleTimeString([], { timeStyle: 'short' }))}.` : 'Not checked yet.', 'Check for app update'];
+    return `${head(a.version)}<p>${note}</p>
+    <div class="row"><button class="btn small ${a.restart || p.phase === 'available' ? 'primary' : ''}" data-up-app ${appBusy(a) ? 'disabled' : ''}>${label}</button></div>
+    <label class="ex-check"><input type="checkbox" class="switch" id="up-app-auto" ${a.autoUpdate ? 'checked' : ''}> Update the app automatically</label>`;
+}
+function serverBox(u, a) {
+    const inApp = a?.solo;
+    return `<h3>Nimbus server${u.version ? ` <span class="muted">${X.esc(u.version)}</span>` : ''}</h3><p class="muted">Runs your bots and chats${inApp ? '. It’s inside the Windows app and updates with it.' : '. Every device connects to it.'}</p>
+    ${inApp ? '' : `<p>${u.available ? `${X.esc(u.latest)} is available.` : u.version && u.latest ? 'Up to date.' : u.version ? 'Not checked yet.' : 'This copy doesn’t know its version, so it can’t compare it with the latest release.'}${u.checkedAt ? ` Checked ${X.esc(new Date(u.checkedAt).toLocaleString())}.` : ''}</p>
+    ${u.available ? `${updateSteps(u)}<p class="muted">Chats and settings stay. Nimbus restarts, which stops any bot that is working.</p>` : ''}
+    <div class="row"><button class="btn small" data-up-check>Check for server update</button><a class="btn small" href="${X.esc(u.notes)}" target="_blank" rel="noopener">Release notes</a></div>
+    <label class="ex-check"><input type="checkbox" class="switch" id="up-on" ${u.enabled ? 'checked' : ''}> Check for server updates once a day</label>
+    <p class="muted small">Nimbus asks GitHub which release is the latest. It sends nothing about you or this server, and never installs a server update by itself.</p>`}`;
+}
 export async function updatesPage() {
-    const el = X.modal(`<div class="modal-head"><h2>Updates</h2><button class="icon-btn" data-close aria-label="Close">${X.ICON.close}</button></div><div class="up-body"><p class="muted">Loading…</p></div>`, { wide: true });
-    const body = el.querySelector('.up-body');
-    let u;
-    const draw = () => {
-        body.innerHTML = `<h3>${u.available ? `Nimbus ${X.esc(u.latest)} is available` : u.version && u.latest ? 'Nimbus is up to date' : 'Nimbus updates'}</h3>
-      <p class="muted">${u.version ? `You have ${X.esc(u.version)}.` : 'This copy of Nimbus doesn’t know its version, so it can’t compare it with the latest release.'}${u.checkedAt ? ` Last checked ${new Date(u.checkedAt).toLocaleString()}.` : ''}</p>
-      ${u.available ? `${updateSteps(u)}<p class="muted">Chats and settings stay. Nimbus restarts, which stops any bot that is working.</p>` : ''}
-      <div class="row"><button class="btn small" data-up-check>Check now</button><a class="btn small" href="${X.esc(u.notes)}" target="_blank" rel="noopener">Release notes</a></div>
-      <label class="ex-check"><input type="checkbox" class="switch" id="up-on" ${u.enabled ? 'checked' : ''}> Check once a day</label>
-      <p class="muted small">Nimbus asks GitHub which release is the latest. It sends nothing about you or this server, and never installs anything by itself.</p>`;
-    };
-    try {
-        u = await X.api('/api/update');
+    const el = X.modal(`<div class="modal-head"><h2>Updates</h2><button class="icon-btn" data-close aria-label="Close">${X.ICON.close}</button></div>
+    <div class="up-body pc-settings"><section class="pc-box" id="up-app"><p class="muted">Loading…</p></section><section class="pc-box" id="up-server"><p class="muted">Loading…</p></section></div>`, { wide: true });
+    const appEl = el.querySelector('#up-app'), serverEl = el.querySelector('#up-server');
+    let u = null, a = null, offer = '', timer;
+    const put = (box, html) => { if (box.dataset.was !== html) {
+        box.dataset.was = html;
+        box.innerHTML = html;
+    } };
+    const draw = () => { put(appEl, appBox(a, offer)); if (u)
+        put(serverEl, serverBox(u, a)); };
+    // Asks the app how it is doing (or tells it to do something), and keeps asking while this page is open.
+    const app = async (op = 'state', more = {}) => {
+        clearTimeout(timer);
+        try {
+            a = await desktop(op, more);
+        }
+        catch (e) {
+            if (op !== 'state')
+                X.toast(friendly(e));
+        }
+        if (!el.isConnected)
+            return;
         draw();
-    }
-    catch (e) {
-        body.innerHTML = `<p class="muted">${X.esc(friendly(e))}</p>`;
-    }
+        timer = setTimeout(app, appBusy(a) ? 700 : 5000);
+    };
+    const loadServer = async () => {
+        try {
+            u = await X.api('/api/update');
+            draw();
+        }
+        catch (e) {
+            put(serverEl, `<h3>Nimbus server</h3><p class="muted">${X.esc(friendly(e))}</p>`);
+        }
+    };
     el.addEventListener('click', async (e) => {
         if (e.target.closest('[data-close]'))
             return X.closeModal();
+        if (e.target.closest('[data-up-app]'))
+            return app('update');
         if (e.target.closest('[data-up-copy]')) {
             try {
                 await navigator.clipboard.writeText(u.command);
@@ -213,10 +261,13 @@ export async function updatesPage() {
             catch (err) {
                 X.toast(friendly(err));
             }
+            serverEl.dataset.was = '';
             draw();
         }
     });
     el.addEventListener('change', async (e) => {
+        if (e.target.id === 'up-app-auto')
+            return app('auto-update', { on: e.target.checked });
         if (e.target.id !== 'up-on')
             return;
         try {
@@ -228,12 +279,39 @@ export async function updatesPage() {
             X.toast(friendly(err));
         }
     });
+    if (hasDesktop())
+        app();
+    else {
+        X.api('/api/desktop/version').then((d) => { offer = d.version || ''; }).catch(() => { }).finally(draw);
+    }
+    loadServer();
 }
-// Home: a newer release is out. Later hides it until the next one.
+// Home: a newer server release is out, or this PC's app has an update to install. Later hides it until the next one.
 export async function updateCard() {
     const box = $('#home-update');
     if (!box)
         return;
+    const show = (at, text, button, key, version) => {
+        if (localStorage[key] === version)
+            return;
+        at.innerHTML = `<span>${text}</span><button class="btn small primary" data-up-open>${button}</button><button class="btn small" data-up-later>Later</button>`;
+        at.hidden = false;
+        at.querySelector('[data-up-open]').onclick = () => updatesPage();
+        at.querySelector('[data-up-later]').onclick = () => { localStorage[key] = version; at.hidden = true; };
+    };
+    if (hasDesktop())
+        desktop('state').then((a) => {
+            if (!box.isConnected || !(a.restart || ['available', 'error'].includes(a.update?.phase)))
+                return;
+            box.parentElement.querySelector('#home-update-app')?.remove();
+            const at = document.createElement('div');
+            at.id = 'home-update-app';
+            at.className = 'home-update';
+            at.hidden = true;
+            box.after(at);
+            const failed = !a.restart && a.update.phase === 'error';
+            show(at, failed ? `<b>The Windows app couldn’t update.</b> <span class="muted">You have ${X.esc(a.version)}.</span>` : `<b>Windows app ${X.esc(a.latest)} is ${a.restart ? 'ready to install' : 'available'}.</b> <span class="muted">You have ${X.esc(a.version)}.</span>`, failed ? 'See why' : 'Update app', 'updateSkipApp', a.latest || 'error');
+        }).catch(() => { });
     let u;
     try {
         u = await X.api('/api/update');
@@ -241,12 +319,9 @@ export async function updateCard() {
     catch {
         return;
     }
-    if (!box.isConnected || !u.available || !u.enabled || localStorage.updateSkip === u.latest)
+    if (!box.isConnected || !u.available || !u.enabled)
         return;
-    box.innerHTML = `<span><b>Nimbus ${X.esc(u.latest)} is available.</b> <span class="muted">You have ${X.esc(u.version)}.</span></span><button class="btn small primary" data-up-open>How to update</button><button class="btn small" data-up-later>Later</button>`;
-    box.hidden = false;
-    box.querySelector('[data-up-open]').onclick = () => updatesPage();
-    box.querySelector('[data-up-later]').onclick = () => { localStorage.updateSkip = u.latest; box.hidden = true; };
+    show(box, `<b>Nimbus server ${X.esc(u.latest)} is available.</b> <span class="muted">Your server has ${X.esc(u.version)}.</span>`, 'Server update', 'updateSkip', u.latest);
 }
 // ---------- message search ----------
 export function searchPage(q0 = '') {

@@ -11,6 +11,7 @@ string l; while ((l = Console.In.ReadLine()) != null)
     try
     {
         if (l == "apply") r = up.Apply() + "";
+        else if (l == "failed") up.Failed("blocked");
         else if (l is "check" or "get") { seen = 0; var t = up.Check(l == "get"); while (!t.IsCompleted) { if (up.Phase == "downloading" && up.Percent is > 0 and < 100) seen = up.Percent; await Task.Delay(5); } r = await t + ""; }
         else if (l == "twice") { var a = up.Check(true); r = await up.Check(true) + "," + await a; }
     }

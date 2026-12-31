@@ -119,7 +119,7 @@ static partial class Installer
         foreach (var d in dirs.OrderByDescending(d => d.Length))
             if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d);
         File.Delete(IconPath); File.Delete(RuntimeStamp); File.Delete(InstalledExe + ".new");
-        File.Delete(Path.Combine(InstallDir, "Nimbus.old.exe"));
+        foreach (var f in Directory.GetFiles(InstallDir, "Nimbus.old*.exe")) File.Delete(f);
         if (IsInstalledCopy)
         {
             // Windows holds the running image open. Use a fixed command and pass paths as data.

@@ -82,6 +82,25 @@ await test('refuses a download that does not match', 'me', async (say, d) => { S
 await test('survives a cut connection and a server without the app', 'me', async (say, d) => { S.cut = true; eq((await say('get')).phase, 'error'); eq(waiting(d), false); S.cut = false; S.status = 404; const r = await say('get'); eq(r.phase, 'error'); if (!/no Windows app/.test(r.error))
     throw new Error(r.error); });
 await test('downloads once, and again only for a newer version', 'me', async (say, d) => { eq((await say('twice')).result, 'False,True'); eq(S.downloads, 1); eq((await say('get')).phase, 'ready'); eq(S.downloads, 1); S.version = '1.0.7'; S.body = Buffer.alloc(1 << 20, 'b'); eq((await say('get')).latest, '1.0.7'); await say('apply'); eq(exe(d).equals(S.body), true); });
+await test('a new version Windows did not open is not downloaded again, and the next one still installs', 'me', async (say, d) => {
+    await say('get');
+    await say('apply');
+    let r = await say('failed');
+    eq(r.phase, 'error');
+    if (!/1\.0\.6 is installed.*open it again.*blocked/.test(r.error))
+        throw new Error(r.error);
+    r = await say('get');
+    eq(r.phase, 'error');
+    eq(S.downloads, 1, 'no second download');
+    // A folder with that name can't be deleted or replaced, like an exe that is still running on Windows.
+    fs.rmSync(path.join(d, 'Nimbus.old.exe'));
+    fs.mkdirSync(path.join(d, 'Nimbus.old.exe'));
+    S.version = '1.0.7';
+    S.body = Buffer.alloc(1 << 20, 'b');
+    eq((await say('get')).phase, 'ready');
+    eq((await say('apply')).result, 'True');
+    eq(exe(d).equals(S.body), true);
+});
 await test('a copy for everyone only looks, and is never swapped in place', 'everyone', async (say, d) => { const r = await say('check'); eq(r.phase, 'available'); eq(r.shared, true); eq(S.downloads, 0); eq((await say('get')).ready, true); eq((await say('apply')).result, 'False'); eq(exe(d).toString(), 'old'); eq(waiting(d), false); });
 web.closeAllConnections();
 web.close();

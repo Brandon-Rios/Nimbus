@@ -19,6 +19,7 @@ public class Updater
     // What the settings page shows: "", checking, downloading, ready, current, available or error.
     public string Phase { get; private set; } = ""; public int Percent { get; private set; } public string Error { get; private set; } = ""; public DateTime? Checked { get; private set; }
     public bool Ready => ready != null;
+    string placed; // put in place, but this older one is still running because the new one didn't open
     string setup, ready; // a downloaded update: the setup file, or the version waiting next to Nimbus.exe
     public static string Current
     {
@@ -30,7 +31,7 @@ public class Updater
         this.cfg = cfg; this.cookie = cookie;
         var h = new HttpClientHandler { ServerCertificateCustomValidationCallback = (req, cert, _, errors) => Pins.Check(cfg, req.RequestUri, cert, errors) };
         http = new HttpClient(h) { Timeout = TimeSpan.FromMinutes(10) };
-        foreach (var f in new[] { "Nimbus.old.exe", "Nimbus.exe.new" }) try { File.Delete(Path.Combine(Installer.InstallDir, f)); } catch { }
+        try { foreach (var f in Directory.GetFiles(Installer.InstallDir, "Nimbus.old*.exe").Append(Installer.InstalledExe + ".new")) try { File.Delete(f); } catch { } } catch { }
         // Setup files earlier updates left behind.
         try { foreach (var d in Directory.GetDirectories(Path.GetTempPath(), "Nimbus-*")) try { var f = Directory.GetFileSystemEntries(d); if (f.Length == 1 && Path.GetFileName(f[0]).StartsWith("NimbusSetup-")) { File.Delete(f[0]); Directory.Delete(d); } } catch { } } catch { }
     }
@@ -47,6 +48,7 @@ public class Updater
         {
             var info = JsonNode.Parse(await http.GetStringAsync(cfg.Server + "/api/desktop/version"));
             Latest = (string)info?["version"] ?? ""; Checked = DateTime.UtcNow;
+            if (placed != null && ready == null && !Newer(Latest, placed)) { Phase = "error"; Error = Reopen; return false; }
             if (!Newer(Latest, ready ?? Current)) { Phase = ready != null ? "ready" : "current"; return false; }
             if (!get) { Phase = "available"; return false; }
             Phase = "downloading"; await Download(info); Phase = "ready"; return true;
@@ -91,16 +93,19 @@ public class Updater
         Process.Start(start); ready = null;
     }
     // Putting it in place didn't work: forget the download, so it isn't tried again every minute.
-    public void Failed(string why) { ready = setup = null; Phase = "error"; Error = why; }
+    public void Failed(string why) { ready = setup = null; Phase = "error"; Error = placed != null ? $"{Reopen} ({why})" : why; }
+    string Reopen => $"Nimbus {placed} is installed, but Windows didn't open it. Quit Nimbus from the tray, then open it again.";
     // Swaps the waiting version in. False when there is none, or in a copy for everyone.
     public bool Apply()
     {
         if (ready == null || Installer.Machine) return false;
         var exe = Installer.InstalledExe; var old = Path.Combine(Installer.InstallDir, "Nimbus.old.exe");
+        // Still running from an earlier swap whose new version didn't open: Windows won't delete it, so use another name.
         try { File.Delete(old); } catch { }
+        if (Path.Exists(old)) old = Path.Combine(Installer.InstallDir, $"Nimbus.old-{Guid.NewGuid():N}.exe");
         File.Move(exe, old);
         try { File.Move(exe + ".new", exe); } catch { File.Move(old, exe); throw; }
-        Installer.UpdateVersion(ready); ready = null; return true;
+        Installer.UpdateVersion(ready); placed = ready; ready = null; return true;
     }
 
     // Starts Nimbus again. The new one waits for this one to exit (--updated or --restarted, see Program.cs).
