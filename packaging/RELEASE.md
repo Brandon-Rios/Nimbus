@@ -10,14 +10,12 @@ Nimbus for Linux, Windows and Android.
 
 ## What's new
 
-- **3D models in the chat:** a model shows as a live 3D view right in the message, with lighting and angles. Models a bot finishes appear under its reply by themselves.
-- **Better 3D view:** an angle now stops the spin and stays, Bottom is new, and turning Scale off returns to the view you had.
-- **Sounds:** soft sounds for live calls, finished replies and alerts, and for when a bot looks at or uses your PC. Choose them and the volume in Settings → Sounds.
-- **Bot computers beside the chat:** the bot's screen opens in a side panel with its latest steps and files. Take control pauses the bot until you hand it back, and a bot that needs a password or a code asks you to step in.
-- **Easier bot computer setup:** Settings → Bot computers gives one command to paste on any Linux machine with Docker. Screens now also work behind a reverse proxy.
-- **Updates:** Settings → Updates shows the Windows app and the Nimbus server separately, each with its own version and buttons. The Windows app no longer gets stuck when a new version doesn't open.
+- **Bot computers work on new setups again:** the desktop they're built on changed in December, and computers built with it couldn't open the bot's browser or show pictures of the screen. Nimbus now uses the exact version it's tested with.
+- **A modern desktop for bots:** a calm wallpaper, dark windows and a dock with the browser, files and terminal. The dock opens the bot's own browser, with the same sign-ins, and computers wake a little faster.
 
-**Already using bot computers?** Run the new setup command from Settings → Bot computers on their machine to update its helper. The instant picture of the screen needs it.
+**Already using bot computers?** After updating Nimbus, press **Update computers** in Settings → Bot computers to get the new desktop. Files and sign-ins stay. Programs installed outside a bot's home folder need to be installed again.
+
+If you're coming from a version before 2.11.0, also run the setup command from Settings → Bot computers again on their machine. The instant picture of the screen needs it.
 
 ## Install
 
