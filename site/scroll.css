@@ -1,0 +1,30 @@
+/* Scroll effects. Everything is under .fx, which scroll.js adds only when motion is welcome,
+   so the page is complete without it. Only transform and opacity ever change. */
+#sky{display:none}
+.fx body{background:none}
+.fx #sky{display:block;position:fixed;inset:0;height:100lvh;z-index:-1;overflow:hidden;pointer-events:none;contain:strict}
+#sky>*{position:absolute;inset:0;will-change:transform,opacity}
+#sky .night{background:linear-gradient(#080c28,#26306e)}
+#sky .dusk{background:linear-gradient(#170f45,#5d3a92);opacity:0}
+#sky .dawn{background:linear-gradient(#33226e,#8a4590 45%,#d0607e 72%,#ff9d73);opacity:0}
+#sky .twinkle{inset:-20% 0;opacity:.9;-webkit-mask:linear-gradient(90deg,#000 8%,#0000 16% 84%,#000 92%);mask:linear-gradient(90deg,#000 8%,#0000 16% 84%,#000 92%)}
+#sky .sun{inset:auto 0 0;margin:auto;width:min(420px,70vw);height:auto;aspect-ratio:1}
+#sky .puff{inset:auto;height:auto}
+.fx .hero .stars{display:none}
+.fx .get{background:none;padding-bottom:clamp(120px,20vh,220px)}
+.fx .get h2,.fx .phone h2{text-shadow:0 4px 0 #080c28}
+.fx .cards>div{background:#0d1238}
+.fx .after{background:#0d1238;padding:16px 20px;width:fit-content}
+
+/* Bots hop in with a few stepped bounces, like the demo. */
+@keyframes hop{0%{transform:translateY(70px) scale(.6);opacity:0}45%{transform:translateY(-26px) scale(1.04,.98);opacity:1}65%{transform:translateY(0) scale(1.08,.9)}82%{transform:translateY(-9px)}100%{transform:none}}
+@keyframes rise{from{transform:translateY(34px);opacity:0}}
+.fx .wait{opacity:0}
+.fx img.go{animation:hop .75s cubic-bezier(.3,.7,.4,1) var(--d,0s) backwards}
+.fx .go:not(img){animation:rise .55s cubic-bezier(.2,.8,.3,1) var(--d,0s) backwards}
+.fx .shot{will-change:transform;transform-origin:50% 100%}
+.fx .bots li{will-change:transform}
+
+#pilot{position:fixed;top:0;right:26px;width:72px;z-index:3;pointer-events:none;will-change:transform}
+.fx .player,.fx h1,.fx .chips li{will-change:transform}
+@media(max-width:1359px){#pilot{display:none}}
