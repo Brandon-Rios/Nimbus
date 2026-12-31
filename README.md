@@ -4,6 +4,17 @@
 
 Run your AI team on one computer, host it for always-on routines, or connect to an existing workspace.
 
+## Quick install
+
+On Linux, run these two commands as the user who will own the workspace:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Brandon-Rios/nimbus/main/install.sh -o nimbus-install.sh
+bash nimbus-install.sh
+```
+
+The installer asks whether you want Server, Solo or Client: see [install script options](#install-script-options). On Windows or Android, or to use a Linux package, see [Get Nimbus](#get-nimbus).
+
 <p align="center">
   <a href="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4"><img src="docs/demo/preview.webp" width="880" alt="Nimbus demo: a team of bots researching, planning and coding, with approvals from a phone"></a><br>
   <b><a href="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4">▶ Watch the full demo with sound (1:42)</a></b><br>
@@ -100,14 +111,9 @@ Once a day Nimbus asks GitHub which release is the latest. When a newer one is o
 
 The Android app gets its updates from your Nimbus server, so update the server first.
 
-## Quick install
+## Install script options
 
-This script installs from a Git checkout instead of a package. Run as the Linux user who will own the workspace. The installer selects apt-get, pacman or dnf. Debian and Ubuntu are the original targets. Arch and Fedora paths have simulated installer tests and still need fresh-machine verification.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Brandon-Rios/nimbus/main/install.sh -o nimbus-install.sh
-bash nimbus-install.sh
-```
+The [quick install](#quick-install) script installs from a Git checkout instead of a package. The installer selects apt-get, pacman or dnf. Debian and Ubuntu are the original targets. Arch and Fedora paths have simulated installer tests and still need fresh-machine verification.
 
 The installer asks how you will use Nimbus:
 
