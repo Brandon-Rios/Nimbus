@@ -1,7 +1,7 @@
 name: Website
 
 # Publishes the site/ folder and the demo video, and nothing else, to GitHub Pages.
-# Needs Settings > Pages > Source set to "GitHub Actions" once.
+# Needs Settings > Pages > Source set to "GitHub Actions" once, not "Deploy from a branch".
 on:
   push:
     branches: [main]
