@@ -372,7 +372,8 @@ function mcpServers(botId, remote = false) {
         'C=$(ls -d /opt/ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -1)',
         'up() { curl -s -m 2 http://127.0.0.1:9222/json/version >/dev/null; }',
         // --no-sandbox: Chromium's sandbox can't start inside the container. The log helps when it won't start.
-        'if ! up; then DISPLAY=${DISPLAY:-:1} setsid nohup "$C" --no-sandbox --remote-debugging-port=9222 --user-data-dir=/config/browser-profile --no-first-run --no-default-browser-check --start-maximized about:blank >/tmp/nimbus-chrome.log 2>&1 < /dev/null &',
+        // Computers built since the new desktop have a script for it, which the dock's Browser button uses too.
+        'if ! up; then if command -v nimbus-browser >/dev/null; then setsid nohup nimbus-browser >/dev/null 2>&1 < /dev/null & else DISPLAY=${DISPLAY:-:1} setsid nohup "$C" --no-sandbox --remote-debugging-port=9222 --user-data-dir=/config/browser-profile --no-first-run --no-default-browser-check --start-maximized about:blank >/tmp/nimbus-chrome.log 2>&1 < /dev/null & fi',
         'for i in $(seq 1 40); do up && break; sleep 0.5; done; fi',
         `exec ${[cfg.command, ...cfg.args].join(' ')} ${devtools ? '--browserUrl' : '--cdp-endpoint'} http://127.0.0.1:9222`
       ].join('\n');

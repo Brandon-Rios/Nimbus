@@ -29,7 +29,7 @@ const eq = (a, b, what = '') => { if (JSON.stringify(a) !== JSON.stringify(b))
     throw new Error(what); };
 fs.mkdirSync(HOME, { recursive: true });
 // The desktop: its page answers at once, its live screen only a moment after waking.
-let awake = false, wokenAt = 0, pictures = 0, oldHelper = false;
+let recipe = '', awake = false, wokenAt = 0, pictures = 0, oldHelper = false;
 const WEBP = Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBP'), Buffer.alloc(40, 7)]);
 const seen = [];
 const live = () => awake && Date.now() - wokenAt > 1200;
@@ -56,6 +56,11 @@ const helper = http.createServer((req, res) => {
         return send(200, { ok: true, docker: '99' });
     if (req.url === '/computers')
         return send(200, { computers: [{ bot: 1, running: awake }] });
+    if (req.url === '/update' && req.method === 'POST') {
+        let b = '';
+        req.on('data', (d) => { b += d; });
+        return void req.on('end', () => { recipe = JSON.parse(b).dockerfile; send(200, { running: true }); });
+    }
     if (req.url.endsWith('/stop')) {
         awake = false;
         return send(200, {});
@@ -160,6 +165,16 @@ try {
         ok(live(), 'opened too early');
         ok(Date.now() - t < 10_000, 'too slow');
         ok(/^\/screen\/[a-f0-9]{48}\/$/.test(src), src);
+    });
+    await test('Update computers sends the desktop inside the recipe, so any helper can build it', async () => {
+        eq((await req('POST', '/api/computers/update', {})).status, 200);
+        const file = fs.readFileSync(path.join(ROOT, 'deploy/computer/desktop.sh'));
+        execFileSync('bash', ['-n'], { input: file });
+        const copies = recipe.match(/^COPY .*$/gm);
+        eq(copies, ['COPY hooks/approval-hook.js /opt/nimbus/approval-hook.js'], 'files a helper has');
+        ok(Buffer.from(/echo ([\w+/=]+) \| base64 -d > \/tmp\/desktop\.sh/.exec(recipe)[1], 'base64').equals(file), 'the script');
+        ok(/^FROM \S+@sha256:[a-f0-9]{64}$/m.test(recipe), 'the base desktop is one exact version');
+        ok(Math.max(...recipe.split('\n').map((l) => l.length)) < 100_000, 'too long for a command');
     });
     await test('its picture comes at once, once for many viewers, and stays when it sleeps', async () => {
         const all = await Promise.all([pic(), pic(), pic()]);

@@ -39,7 +39,7 @@ agree() { [ "$YES" = 1 ] && return 0; [ "$TTY" = 1 ] || return 1; case "$(ask "$
 [ "$(uname -s)" = Linux ] || stop "this script is for Linux. On Windows or a Mac, run it inside a Linux VM."
 [ -d /run/systemd/system ] || stop "this machine doesn't use systemd, which keeps the helper running"
 case "$(uname -m)" in x86_64|aarch64|arm64) ;; *) stop "the desktop image needs a 64-bit Intel, AMD or ARM processor" ;; esac
-for f in "$HERE/agent.mjs" "$HERE/Dockerfile" "$HERE/nimbus-agent.service" "$ROOT/hooks/approval-hook.js"; do
+for f in "$HERE/agent.mjs" "$HERE/Dockerfile" "$HERE/desktop.sh" "$HERE/nimbus-agent.service" "$ROOT/hooks/approval-hook.js"; do
   [ -f "$f" ] || stop "$f is missing. Copy the whole Nimbus folder to this machine and run the script from there."; done
 for c in curl ip runuser; do command -v "$c" >/dev/null || stop "install $c first"; done
 
@@ -106,9 +106,9 @@ for t in "$TOKEN" "$CLAUDE"; do [[ "$t" =~ ^[A-Za-z0-9._~+/=-]*$ ]] || stop "a t
 ZONE="$(saved TZ)"; [ -n "$ZONE" ] || ZONE="$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)"
 
 # ---------- the desktop image ----------
-# Only the two files it needs go to Docker, never the Nimbus folder with its data and settings.
+# Only the three files it needs go to Docker, never the Nimbus folder with its data and settings.
 mkdir -p "$TMP/image/deploy/computer" "$TMP/image/hooks"
-cp "$HERE/Dockerfile" "$TMP/image/deploy/computer/"; cp "$ROOT/hooks/approval-hook.js" "$TMP/image/hooks/"
+cp "$HERE/Dockerfile" "$HERE/desktop.sh" "$TMP/image/deploy/computer/"; cp "$ROOT/hooks/approval-hook.js" "$TMP/image/hooks/"
 step image; say "Building the desktop image. The first time, this downloads a few GB and takes several minutes…"
 docker build -f "$TMP/image/deploy/computer/Dockerfile" -t "$IMAGE" "$TMP/image" || stop "the image didn't build. The error is above."
 

@@ -71,6 +71,8 @@ New-NetFirewallRule -DisplayName "Nimbus 8787" -Direction Inbound -Protocol TCP 
 
 - **Run the script again** to update the helper. It keeps your tokens and the bots' files, and it takes over
   a setup made by hand in `/opt/nimbus`. For newer Claude Code and Chromium, use **Update computers** in Nimbus.
+  It also brings the newest look of the desktop. Home folders and sign-ins stay; programs installed outside the home folder don't.
+- The base desktop is one exact version, named in `Dockerfile`: newer ones don't work with the bot's browser and the pictures yet.
 - **Storage:** each bot's home folder is a Docker volume (`nimbus-bot-<id>`), so files and
   sign-ins survive restarts. **Delete computer** in Nimbus erases it.
 - **Security:** the helper and the screens listen only on the address you chose. Computers made before

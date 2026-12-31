@@ -985,7 +985,7 @@ route('GET', '/api/bots/:id/file', async (req, res, p, url) => {
 // Rebuild the computer image with the latest Claude Code and Chromium, then recreate the computers
 // (home folders, browser profiles and sign-ins are kept). Runs on the VM; poll GET for progress.
 route('POST', '/api/computers/update', (req, res) => computerRoute(res, () => agent('/update', { method: 'POST', body: JSON.stringify({
-  dockerfile: fs.readFileSync(path.join(HERE, 'deploy/computer/Dockerfile'), 'utf8'),
+  dockerfile: CompSetup.imageRecipe(HERE),
   hook: fs.readFileSync(path.join(HERE, 'hooks/approval-hook.js'), 'utf8') }) })));
 route('GET', '/api/computers/update', (req, res) => computerRoute(res, () => agent('/update')));
 

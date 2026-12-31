@@ -6,7 +6,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const FILES = ['deploy/computer/setup.sh', 'deploy/computer/agent.mjs', 'deploy/computer/Dockerfile', 'deploy/computer/nimbus-agent.service', 'hooks/approval-hook.js'];
+const FILES = ['deploy/computer/setup.sh', 'deploy/computer/agent.mjs', 'deploy/computer/Dockerfile', 'deploy/computer/desktop.sh', 'deploy/computer/nimbus-agent.service', 'hooks/approval-hook.js'];
+// The image recipe as one file, with the desktop script inside it: a helper builds it with nothing else beside it.
+export function imageRecipe(root: string) {
+  const line = 'COPY deploy/computer/desktop.sh /tmp/desktop.sh', file = fs.readFileSync(path.join(root, 'deploy/computer/Dockerfile'), 'utf8');
+  if (!file.includes(line)) throw new Error('deploy/computer/Dockerfile doesn’t copy desktop.sh');
+  return file.replace(line, () => `RUN echo ${fs.readFileSync(path.join(root, 'deploy/computer/desktop.sh')).toString('base64')} | base64 -d > /tmp/desktop.sh`);
+}
 const STEPS = ['started', 'docker', 'node', 'image', 'helper', 'connecting'];
 type Setup = { code: string; until: number; callback: string; from: string; step: string; error: string; done: boolean };
 let now: Setup | null = null; // one at a time: a new command replaces the last one
