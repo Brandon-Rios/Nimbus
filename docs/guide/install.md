@@ -50,7 +50,7 @@ Don't open port 8787 to the internet. Use a private network like Twingate or Tai
 
 ## 5. Give bots their own computers (optional)
 
-Each bot can have its own desktop, with its own files, browser and sign-ins. It works on any Linux machine or VM with Docker, also the one Nimbus runs on. Run `sudo bash deploy/computer/setup.sh` there and paste what it prints into **Settings → Bot computers**. See [Bot computers](../../deploy/computer/README.md).
+Each bot can have its own desktop, with its own files, browser and sign-ins. It works on any Linux machine or VM with Docker, also the one Nimbus runs on. Press **Set up bot computers** in **Settings → Bot computers** and paste the command it shows into a terminal there. The machine connects by itself. See [Bot computers](../../deploy/computer/README.md).
 
 ## Settings
 

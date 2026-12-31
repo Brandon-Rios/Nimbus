@@ -798,13 +798,14 @@ async function serverModal(part = 'computers') {
   // One pane per part (see SET_NAV). Each field saves as soon as it changes: no Save button.
   const PANE_COMPUTERS = `
     <h3>Bot computers</h3>
-    <p class="muted">Gives each bot its own desktop, on any Linux machine or VM with Docker. On that machine, run this in the Nimbus folder, then paste the three values it prints here:</p>
-    <pre class="code">sudo bash deploy/computer/setup.sh</pre>
+    <p class="muted">Gives bots their own desktop, browser and sign-ins, apart from this server.</p>
+    <div id="comp-status" aria-live="polite"><span class="muted">Checking…</span></div>
+    <details id="comp-more"><summary>Connect by hand</summary>
     <label class="field">Agent URL<input id="s-agent_url" value="${esc(v.agent_url)}" placeholder="http://192.0.2.60:8788"></label>
     <label class="field">Agent token<input id="s-agent_token" ${secret('agent_token')}></label>
     <label class="field">Callback URL<input id="s-callback_url" value="${esc(v.callback_url)}" placeholder="http://192.0.2.160:8787"><span class="hint">How bot computers reach this Nimbus for approvals.</span></label>
-    <div class="update-box"><button class="btn small" data-test>Test connection</button></div>
-    <div class="update-box"><button class="btn small" data-update>Update computers</button><span class="muted" id="upd-status">Rebuilds them with the latest Claude Code and Chromium. Files, browsers and sign-ins are kept; computers restart.</span></div>
+    </details>
+    <div class="update-box" id="comp-update" hidden><button class="btn small" data-update>Update computers</button><span class="muted" id="upd-status">Rebuilds them with the latest Claude Code and Chromium. Files, browsers and sign-ins are kept; computers restart.</span></div>
 `;
   const PANE_PC = `
     <div class="pc-settings">
@@ -876,6 +877,7 @@ async function serverModal(part = 'computers') {
       windowsDownload.href = '/NimbusSetup.exe?v=' + version;
     }
   }).catch(() => {});
+  if (pane === PANES.computers) computerSetup(el);
   const status = (t) => { const s = $('#set-status', el); if (s) s.textContent = t; };
   const saveField = async (i) => {
     const key = i.id.slice(2);
@@ -992,10 +994,6 @@ async function serverModal(part = 'computers') {
         };
         st.textContent = 'Updating…'; return poll();
       }
-      if (e.target.closest('[data-test]')) {
-        const h = await api('/api/settings/test-agent', { method: 'POST' });
-        return toast(h.ok ? 'Computer VM is reachable' : 'Computer VM answered, but isn’t healthy');
-      }
     } catch (err) { toast(err.message); }
   });
 }
@@ -1038,6 +1036,48 @@ function thisPc(box: HTMLElement) {
 }
 
 // ---------- bot computers ----------
+// Settings → Bot computers: connected or not, and setting up a machine with one pasted command.
+function computerSetup(el: HTMLElement) {
+  const box = $('#comp-status', el) as HTMLElement, STEPS = { started: 'Getting started', docker: 'Setting up Docker', node: 'Setting up Node', image: 'Building the desktop. This takes several minutes the first time', helper: 'Starting', connecting: 'Connecting to Nimbus' };
+  const show = async () => {
+    const c = await api('/api/computers').catch((err) => ({ on: true, error: err.message }));
+    if (!box.isConnected) return;
+    const n = (c.computers || []).length, set = (html: string) => { box.innerHTML = html; };
+    ($('#comp-update', el) as HTMLElement).hidden = !c.on || !!c.error;
+    if (!c.on) return set(`<p>You need a Linux machine: a spare PC, a virtual machine, or the server Nimbus runs on. You paste one command there, and it does the rest.</p>
+      <div class="update-box"><button class="btn primary" data-comp-setup>Set up bot computers</button></div>`);
+    set(`<p><span class="dot-inline ${c.error ? '' : 'on'}"></span>${c.error ? `Can’t reach the machine for bot computers: ${esc(c.error)}. Check that it is on.` : `<b>Connected.</b> ${n ? `${n} bot${n === 1 ? ' has' : 's have'} a computer.` : 'Turn on Own computer in a bot’s settings to give it one.'}`}</p>
+      <div class="update-box"><button class="btn small" data-comp-check>Check again</button><button class="btn small" data-comp-setup="again">${c.error ? 'Set up again' : 'Use another machine'}</button></div>`);
+  };
+  const setup = async () => {
+    const r = await api('/api/computers/setup', { method: 'POST' });
+    box.innerHTML = `<p>Paste this into a terminal on the Linux machine:</p><pre class="code comp-cmd">${esc(r.command)}</pre>
+      <div class="update-box"><button class="btn primary" data-comp-copy>Copy command</button><button class="btn" data-comp-back>Cancel</button></div>
+      <p class="muted">It installs Docker and Node if they’re missing, asks for that machine’s password, and connects by itself. The command works once, for 30 minutes. Keep it to yourself.</p>
+      ${r.claude ? '' : '<p class="muted">Bots there also need a Claude token. Add one in Settings → Claude account, unless they use a local model.</p>'}
+      <p id="comp-step"><b>Waiting for the command to run…</b></p>`;
+    ($('[data-comp-copy]', box) as HTMLElement).onclick = async () => toast(await clip(r.command) ? 'Command copied' : 'Couldn’t copy. Select the command and copy it.');
+    const poll = async () => {
+      const at = $('#comp-step', box); if (!at?.isConnected) return;
+      const s = await api('/api/computers/setup').catch(() => null);
+      if (!at.isConnected) return;
+      if (s?.done) { await refreshState(); toast('Bot computers are connected'); return show(); }
+      if (s?.expired) { at.innerHTML = '<b>This command expired.</b> Press Cancel and start again.'; return; }
+      if (s?.error) at.innerHTML = `<b>It stopped:</b> ${esc(s.error)} You can run the same command again.`;
+      else if (s?.step) at.innerHTML = `<b>${esc(STEPS[s.step] || s.step)}…</b>`;
+      setTimeout(poll, 2000);
+    };
+    poll();
+  };
+  box.addEventListener('click', async (e) => {
+    const t = e.target as HTMLElement, go = t.closest('[data-comp-setup]') as HTMLElement;
+    try {
+      if (go) { if (go.dataset.compSetup === 'again' && !await askConfirm('Set up bot computers on another machine, or again on this one? On another machine, bots start with new, empty computers. The old ones stay where they are.', { ok: 'Continue', danger: false })) return; await setup(); }
+      else if (t.closest('[data-comp-back], [data-comp-check]')) { box.innerHTML = '<span class="muted">Checking…</span>'; await show(); }
+    } catch (err) { toast((err as Error).message); }
+  });
+  show();
+}
 async function computerModal(b) {
   if (!window.isSecureContext && !S.httpsPort) S.httpsPort = (await api('/api/https-port').catch(() => ({}))).port;
   const el = modal(`<div class="modal-head"><h2>${esc(b.name)}’s computer</h2>
@@ -1049,21 +1089,34 @@ async function computerModal(b) {
     $('#cm-body', el).innerHTML = !c.exists
       ? `<p>${esc(b.name)} doesn’t have a computer yet. It gets one automatically on its next task, or you can start it now to sign it into websites first.</p>
          <div class="modal-foot"><button class="btn primary" data-start>Start computer</button></div>`
-      : !c.running
-      ? `<p>😴 ${esc(b.name)}’s computer is asleep to save memory. It wakes up by itself on the next task, with its files, browser and sign-ins as they were.</p>
-         <div class="modal-foot"><button class="btn primary" data-start>Wake it now</button></div>`
       : !window.isSecureContext
       ? `<p>The desktop needs a secure (HTTPS) connection, and this page is plain HTTP.</p>
          <p class="muted">Open Nimbus over HTTPS instead. The first time, your browser warns that the certificate isn’t trusted: choose <b>Advanced → Proceed</b>. It’s Nimbus’s own certificate on your network.</p>
          <div class="modal-foot"><a class="btn primary" href="https://${location.hostname}:${S.httpsPort || 8443}/#bot:${b.id}">Open Nimbus over HTTPS</a></div>`
-      : `<div class="screen"><iframe src="/computer/${b.id}/" title="${esc(b.name)}’s screen" allow="clipboard-read; clipboard-write"></iframe></div>
+      : `<div class="screen"><div class="screen-wait" role="status">${c.running ? 'Opening the screen…' : 'Waking the computer…'}</div></div>
          <div class="cm-info">
-           <span class="muted">Shown through Nimbus, so no sign-in needed. Direct link: ${esc(c.url)} (user <code>${esc(c.user)}</code>, password <button class="link" data-reveal="${esc(c.password)}">show</button>)</span>
+           <span class="muted">Shown through Nimbus, so no sign-in needed.</span>
            <span class="grow"></span>
-           <a class="btn small" href="/computer/${b.id}/" target="_blank" rel="noopener">Open in new tab</a>
+           <a class="btn small" id="cm-tab" target="_blank" rel="noopener" hidden>Open in new tab</a>
            <button class="btn small danger" data-delete>Delete computer</button>
          </div>
          <p class="muted">You can use this screen yourself, for example to sign ${esc(b.name)} into a website. Anything the bot opens in its browser shows up here.</p>`;
+    if ($('.screen-wait', el)) showScreen();
+  };
+  const showScreen = async () => {
+    const wait = $('.screen-wait', el) as HTMLElement;
+    try {
+      const { src } = await api(`/api/bots/${b.id}/computer/screen`, { method: 'POST' });
+      if (!wait.isConnected) return;
+      if (info) info.running = true;
+      // Sandboxed: the bot controls this page, so it can't touch Nimbus. The server insists on the same.
+      wait.parentElement!.innerHTML = `<iframe src="${esc(src)}" sandbox="allow-scripts allow-forms allow-pointer-lock allow-modals allow-downloads" title="${esc(b.name)}’s screen" allow="clipboard-read *; clipboard-write *; fullscreen *; autoplay *"></iframe>`;
+      const tab = $('#cm-tab', el) as HTMLAnchorElement; tab.href = src; tab.hidden = false;
+    } catch (err) {
+      if (!wait.isConnected) return;
+      wait.innerHTML = `<span>${esc((err as Error).message)}</span><button class="btn small" data-retry>Try again</button>`;
+      ($('[data-retry]', wait) as HTMLElement).onclick = () => { wait.textContent = 'Opening the screen…'; showScreen(); };
+    }
   };
   // Files: the bot's home folder on its computer. Downloads first, since that's where browser downloads land.
   const drawFiles = async () => {
@@ -1100,8 +1153,6 @@ async function computerModal(b) {
     if (tb) { tab = tb.dataset.tab; el.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-pressed', x === tb)); return info ? draw() : load(); }
     const dv = e.target.closest('[data-dir]');
     if (dv) { dir = dv.dataset.dir; return drawFiles(); }
-    const rv = e.target.closest('[data-reveal]');
-    if (rv) { rv.outerHTML = `<code class="secret-inline">${esc(rv.dataset.reveal)}</code>`; return; }
     if (e.target.closest('[data-start]')) { $('#cm-body', el).innerHTML = '<div class="muted">Starting… this can take up to a minute.</div>'; return load('POST'); }
     if (e.target.closest('[data-delete]')) {
       if (!await askConfirm(`Delete ${b.name}’s computer? Its files, browser and sign-ins are erased. The bot stays, and works on this PC until you turn “Own computer” back on.`)) return;

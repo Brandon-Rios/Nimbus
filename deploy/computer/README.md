@@ -27,21 +27,23 @@ reservation on your router). Ubuntu and Debian are the easiest: there the script
 
 ## Set it up
 
-1. Copy the whole Nimbus folder to the machine, or clone it there. Skip this if Nimbus runs on it.
-2. In that folder, run:
+1. In Nimbus, open **Settings → Bot computers** and press **Set up bot computers**.
+2. Paste the command it shows into a terminal on the Linux machine. That can be the one Nimbus runs on.
+   The command installs Docker and Node 22 if they're missing, builds the desktop image, starts the
+   helper and connects to Nimbus by itself. The first time takes several minutes, and Nimbus shows how far it is.
+3. Open a bot's settings and turn on **Own computer**. The bot must use Claude or a local model.
 
-   ```bash
-   sudo bash deploy/computer/setup.sh
-   ```
+A monitor button appears in the chat header: open it to watch the screen, or sign the bot into websites.
+A sleeping computer wakes up when you open it. The bot's next task runs on its computer.
 
-   It asks where Nimbus is, offers to install Docker and Node 22 if they're missing, builds the
-   desktop image and starts the helper. The first build downloads a few GB.
-3. In Nimbus, open **Settings → Bot computers**, paste the three values it prints, and press
-   **Test connection**.
-4. Open a bot's settings and turn on **Own computer**. The bot must use Claude or a local model.
+The command works for 30 minutes and connects one machine. It checks that it is talking to your Nimbus before
+it runs anything. Nimbus must answer on your network (`NIMBUS_HOST` not `127.0.0.1`). If the server has several
+addresses and picks the wrong one, set `NIMBUS_COMPUTERS_ADDRESS`.
 
-A monitor button appears in the chat header: open it to start the computer, watch the screen, or sign
-the bot into websites. The bot's next task runs on its computer.
+### By hand
+
+Copy the Nimbus folder to the machine, run `sudo bash deploy/computer/setup.sh` in it, and paste the three
+values it prints under **Settings → Bot computers → Connect by hand**.
 
 **Without questions:** `sudo bash deploy/computer/setup.sh --nimbus http://10.0.0.20:8787 --yes`.
 `--address` picks which of the machine's addresses to use, and `--port` moves the helper.
@@ -53,8 +55,9 @@ the bot into websites. The bot's next task runs on its computer.
 
 | Problem | Try |
 |---|---|
+| The screen stays empty | Behind a reverse proxy, turn on WebSockets for Nimbus's address |
 | The script warns that bot computers can't reach Nimbus | Let the machine through the firewall of the Nimbus server on port 8787. With both on one machine and `ufw` on: `sudo ufw allow from 172.17.0.0/16 to any port 8787 proto tcp` |
-| Test connection fails | On the machine: `systemctl status nimbus-agent`, then `journalctl -u nimbus-agent -n 30` |
+| Nimbus can't reach the machine | On the machine: `systemctl status nimbus-agent`, then `journalctl -u nimbus-agent -n 30` |
 | The machine's address changed | Run the script again with `--address`, and paste the new values |
 | Every action is refused | The host in **Agent URL** must be the address that the machine's calls come from. Use the IP address the script printed, not a name |
 

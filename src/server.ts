@@ -16,6 +16,8 @@ import { registerBoard } from './board.js';
 import { record, searchAudit } from './trajectory.js';
 import https from 'node:https';
 import net from 'node:net';
+import { createScreens } from './desktops.js';
+import * as CompSetup from './computersetup.js';
 import os from 'node:os';
 import { redact } from './redact.js';
 import { addClient, broadcast, watch, appId } from './events.js';
@@ -878,6 +880,36 @@ async function computerRoute(res, fn) {
 }
 route('GET', '/api/bots/:id/computer', (req, res, p) => computerRoute(res, () => agent(`/computers/${Number(p.id)}`)));
 route('POST', '/api/bots/:id/computer', (req, res, p) => computerRoute(res, () => agent(`/computers/${Number(p.id)}`, { method: 'POST' })));
+// Its screen, ready to show: wakes the computer and waits until the desktop answers.
+route('POST', '/api/bots/:id/computer/screen', async (req, res, p) => {
+  if (!loggedIn(req)) return json(res, 403, { error: 'Open screens from the Nimbus app or browser.' });
+  return computerRoute(res, async () => ({ src: await screens.open(Number(p.id), cookieToken(req) || '') }));
+});
+// Setting up a machine for bot computers: the command to paste, and how far it is (computersetup.ts).
+route('POST', '/api/computers/setup', async (req, res) => {
+  if (!loggedIn(req)) return json(res, 403, { error: 'Set this up from the Nimbus app or browser.' });
+  const ip = process.env.NIMBUS_COMPUTERS_ADDRESS || await CompSetup.ownAddress();
+  if (process.env.NIMBUS_SERVICE_TLS === '1' || /^(127\.|localhost$|::1$)/.test(HOST) || !ip || ip.startsWith('127.')) return json(res, 400, { error: 'Bot computers can’t reach this Nimbus: it doesn’t answer plain connections from your network. They need Nimbus on a Linux server.' });
+  const { command, pin } = CompSetup.newSetup({ ip, port: PORT, httpsPort: HTTPS_PORT, cert: HTTPS_PORT ? tlsFiles().cert : null });
+  setupPin = pin;
+  json(res, 200, { command, claude: !!claudeEnv().CLAUDE_CODE_OAUTH_TOKEN });
+});
+route('GET', '/api/computers/setup', (req, res) => json(res, 200, CompSetup.setupState()));
+let setupPin = '';
+// The new machine itself: no sign-in, only the command's code.
+async function machineSetup(req, res, code) {
+  const s = CompSetup.findSetup(code);
+  if (!s) { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('This command expired or was used. Get a new one in Nimbus: Settings, Bot computers.\n'); }
+  if (req.method === 'GET') { CompSetup.setupStep(s, { step: 'started' }); res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(CompSetup.setupScript(HERE, s, setupPin)); }
+  if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+  const b = await body(req, 10_000);
+  if (b.url === undefined) { CompSetup.setupStep(s, b); return json(res, 200, { ok: true }); }
+  try {
+    for (const [k, v] of Object.entries(await CompSetup.connectSetup(s, b, String(req.socket.remoteAddress || '')))) setSetting(k, v);
+  } catch (e) { CompSetup.setupStep(s, { error: e.message }); return json(res, 400, { error: e.message }); }
+  compCache = null; deskCache.clear(); broadcast('state_changed', {});
+  json(res, 200, { ok: true });
+}
 route('DELETE', '/api/bots/:id/computer', (req, res, p) => computerRoute(res, async () => {
   await agent(`/computers/${Number(p.id)}`, { method: 'DELETE' });
   saveBot(Number(p.id), { computer: 0 });
@@ -1899,6 +1931,8 @@ async function deskInfo(id) {
   deskCache.set(id, { at: Date.now(), info: r });
   return r;
 }
+const screens = createScreens({ desk: deskInfo, forget: (id) => deskCache.delete(id), seen: (id) => deskSeen.set(id, Date.now()), on: () => computersOn(),
+  signedIn: (t) => !AUTH_ON || !!q('SELECT 1 FROM auth_sessions WHERE token=? AND created_at > unixepoch() - ?').get(t, SESSION_DAYS * 86400) });
 const DESK_RE = /^\/computer\/(\d+)(\/.*)?$/;
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'host', 'cookie', 'authorization']);
 async function proxyDesktop(req, res, m, url) {
@@ -1972,6 +2006,8 @@ const zipped = new Map(); // static file -> { etag, buf }
 async function handle(req, res) {
   try {
     const url = new URL(req.url, 'http://x');
+    if (await screens.handle(req, res, url)) return; // its ticket is the sign-in
+    const newMachine = /^\/computers\/setup\/([a-f0-9]{48})$/.exec(url.pathname); if (newMachine) return await machineSetup(req, res, newMachine[1]);
     if (!checkAuth(req, res, url)) return;
     // Bot desktops are served from their own port (a separate origin), so a bot that controls its computer's page
     // can't run script as Nimbus. Here they only redirect there.
@@ -2031,7 +2067,7 @@ async function handle(req, res) {
     json(res, 500, { error: 'Something went wrong on the server. The details are in the Nimbus log.' });
   }
 }
-const onUpgrade = (req, socket) => { socket.end('HTTP/1.1 404 Not Found\r\n\r\n'); }; // desktops' live screens use DESK_PORT
+const onUpgrade = (req, socket, head) => { screens.upgrade(req, socket, head).catch(() => socket.destroy()); }; // bot computers' live screens; refuses anything else
 
 // ---------- bot desktops on their own port ----------
 const DESK_PORT = Number(process.env.NIMBUS_DESKTOP_PORT || 8444);

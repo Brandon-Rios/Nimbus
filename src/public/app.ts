@@ -988,7 +988,7 @@ function drawComputers(c) {
     ${(c.computers || []).length ? c.computers.map((x) => `<button class="card-item comp-row" data-computer="${x.bot}">${avatar(bot(x.bot), 26)}
       <span><small>${x.running ? `<span class="dot-inline on"></span>Awake${x.mem ? ` · ${esc(x.mem)}` : ''}` : '<span class="dot-inline"></span>Asleep'}</small>${esc(bot(x.bot)?.name || 'Bot ' + x.bot)}</span></button>`).join('')
       : '<div class="muted">No bot has its own computer yet.</div>'}
-    ${c.vm ? `<div class="row"><span>VM memory</span><span>${(c.vm.memUsed / 2 ** 30).toFixed(1)} of ${(c.vm.memTotal / 2 ** 30).toFixed(1)} GB</span></div>
+    ${c.vm ? `<div class="row"><span>Memory</span><span>${(c.vm.memUsed / 2 ** 30).toFixed(1)} of ${(c.vm.memTotal / 2 ** 30).toFixed(1)} GB</span></div>
       <div class="meter ${pct >= 90 ? 'hot' : pct >= 75 ? 'warm' : ''}"><div style="width:${pct}%"></div></div>` : ''}
     ${c.sleepAfterMin ? `<div class="muted small">Idle computers sleep after ${c.sleepAfterMin >= 60 ? c.sleepAfterMin / 60 + ' h' : c.sleepAfterMin + ' min'}.</div>` : ''}`;
 }
@@ -2401,8 +2401,8 @@ function botModal(b?) {
     </div>
     <div class="field">Voice<div class="voice-pick"><select id="f-voice"><option value="">Loading voices…</option></select><button type="button" class="btn small" id="f-voice-play">▶ Preview</button></div><span class="hint">Used for read aloud and voice chat.</span></div>
     <label class="toggle-row"><span class="p-icon" style="width:34px;height:34px;background:#2a3a6b">${ICON.monitor}</span>
-      <span class="m-text"><b>Own computer</b><span>${S.data.computers ? 'Works on its own desktop, with its own browser and sign-ins.' : 'Set up bot computers first in Settings → Bot computers.'}</span></span>
-      <input type="checkbox" class="switch" id="f-computer" ${b.computer ? 'checked' : ''} ${S.data.computers ? '' : 'disabled'}></label>
+      <span class="m-text"><b>Own computer</b><span>${S.data.computers ? 'Works on its own desktop, with its own browser and sign-ins.' : 'Gives this bot its own desktop, browser and sign-ins. Needs a one-time setup.'}</span></span>
+      ${S.data.computers ? '' : '<button type="button" class="btn small" id="f-comp-setup">Set up</button>'}<input type="checkbox" class="switch" id="f-computer" ${b.computer ? 'checked' : ''} ${S.data.computers ? '' : 'hidden'}></label>
     <label class="toggle-row"><span class="p-icon" style="width:34px;height:34px;background:#3a2f5b">${ICON.lock}</span>
       <span class="m-text"><b>Run in the sandbox</b><span id="f-sandbox-hint">Checking the sandbox…</span></span>
       <input type="checkbox" class="switch" id="f-sandbox" disabled></label>
@@ -2517,6 +2517,7 @@ function botModal(b?) {
       setColor(any(BOT_COLORS));
     }
     if (e.target.closest('[data-close]')) closeModal();
+    if (e.target.id === 'f-comp-setup') { e.preventDefault(); return openSettings('computers'); }
     if (e.target.id === 'f-del') return deleteBot(b);
     if (e.target.id === 'f-voice-play') return previewVoice(($('#f-voice', el) as HTMLInputElement).value, ($('#f-name', el) as HTMLInputElement).value.trim(), e.target);
     if (e.target.id === 'f-save') {

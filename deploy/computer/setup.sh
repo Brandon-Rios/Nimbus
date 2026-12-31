@@ -10,7 +10,16 @@
 # The Claude token can come from CLAUDE_CODE_OAUTH_TOKEN. Run it again any time: it keeps tokens and bots' files.
 set -euo pipefail
 say() { printf '%s\n' "$*"; }
-stop() { printf 'Stopped: %s\n' "$*" >&2; exit 1; }
+# With the command from Settings → Bot computers, Nimbus shows how far this is, and gets the result by itself.
+CONNECT="${NIMBUS_CONNECT:-}" PIN="${NIMBUS_PIN:-}" SAID=""
+tell() { # sends one line of JSON and prints Nimbus's answer
+  [ -n "$CONNECT" ] || return 0
+  { printf 'url = "%s"\n' "$CONNECT"; if [ -n "$PIN" ]; then printf 'insecure\npinnedpubkey = "sha256//%s"\n' "$PIN"; fi; printf 'data = "%s"\n' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"; } |
+    curl -sS -m 20 -H 'content-type: application/json' -K - 2>/dev/null || true; }
+step() { tell "{\"step\":\"$1\"}" >/dev/null; }
+stop() { SAID=1; tell "{\"error\":\"$(printf '%s' "$*" | tr -d '\\"' | tr '\n\t' '  ')\"}" >/dev/null; printf 'Stopped: %s\n' "$*" >&2; exit 1; }
+TMP=""; finish() { local rc=$?; [ -z "$TMP" ] || rm -rf "$TMP"; if [ "$rc" != 0 ] && [ -z "$SAID" ]; then SAID=1; tell '{"error":"the setup broke off. The terminal shows why."}' >/dev/null; fi; }
+trap finish EXIT
 NIMBUS="" ADDRESS="" PORT="" YES=0
 while [ $# -gt 0 ]; do case "$1" in
   --nimbus|--address|--port) [ -n "${2:-}" ] || stop "$1 needs a value"
@@ -62,7 +71,7 @@ ip -4 -o addr show | awk '{sub(/\/.*/,"",$4); print $4}' | grep -qxF -- "$ADDRES
   stop "$ADDRESS is a public address. Use a private network such as Tailscale between Nimbus and this machine, and give its addresses with --nimbus and --address."
 
 # ---------- Docker and Node ----------
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"; step docker
 if ! command -v docker >/dev/null; then
   agree "Docker isn't installed. Install it from get.docker.com?" || stop "install Docker, then run this again (or add --yes)"
   say "Installing Docker…"; curl -fsSL https://get.docker.com -o "$TMP/docker.sh"
@@ -75,7 +84,7 @@ getent group docker >/dev/null || stop "there is no docker group. This needs the
 # The helper has its own user. The docker group is as strong as root, so Nimbus's user, which bots run as, must not get it.
 id "$RUN_AS" >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/nimbus-agent --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$RUN_AS"
 usermod -aG docker "$RUN_AS"
-NODE=""
+step node; NODE=""
 find_node() { # one the helper's user can run too: a Node inside someone's home folder doesn't count
   local n; for n in "$(command -v node || true)" /usr/bin/node /usr/local/bin/node; do
     if [ -n "$n" ] && (cd / && runuser -u "$RUN_AS" -- "$n" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)') >/dev/null 2>&1; then NODE="$n"; return 0; fi; done; return 1; }
@@ -89,7 +98,7 @@ fi
 # ---------- tokens ----------
 TOKEN="$(saved AGENT_TOKEN)"; [ "${#TOKEN}" -ge 16 ] || TOKEN="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
 CLAUDE="${CLAUDE_CODE_OAUTH_TOKEN:-$(saved CLAUDE_CODE_OAUTH_TOKEN)}"
-if [ -z "$CLAUDE" ] && [ "$TTY" = 1 ]; then
+if [ -z "$CLAUDE" ] && [ "$TTY" = 1 ] && [ -z "$CONNECT" ]; then
   say "Bots sign in with the Claude token saved in Nimbus (Settings → Claude account). If there is none, make one with: claude setup-token"
   read -r -s -p "Paste a Claude token, or press Enter to use the one in Nimbus: " CLAUDE </dev/tty || true; echo
 fi
@@ -100,10 +109,11 @@ ZONE="$(saved TZ)"; [ -n "$ZONE" ] || ZONE="$(timedatectl show -p Timezone --val
 # Only the two files it needs go to Docker, never the Nimbus folder with its data and settings.
 mkdir -p "$TMP/image/deploy/computer" "$TMP/image/hooks"
 cp "$HERE/Dockerfile" "$TMP/image/deploy/computer/"; cp "$ROOT/hooks/approval-hook.js" "$TMP/image/hooks/"
-say "Building the desktop image. The first time, this downloads a few GB and takes several minutes…"
+step image; say "Building the desktop image. The first time, this downloads a few GB and takes several minutes…"
 docker build -f "$TMP/image/deploy/computer/Dockerfile" -t "$IMAGE" "$TMP/image" || stop "the image didn't build. The error is above."
 
 # ---------- the helper ----------
+step helper
 install -d -m 755 "$APP"; install -m 644 "$HERE/agent.mjs" "$APP/agent.mjs"
 { if [ -n "$KEEP" ]; then grep -E '^[A-Z_]+=' "$KEEP" | grep -vE '^(AGENT_TOKEN|AGENT_PORT|AGENT_HOST|CLAUDE_CODE_OAUTH_TOKEN|NIMBUS_CALLBACK_URL|TZ)=' || true; fi
   printf '%s\n' "AGENT_TOKEN=$TOKEN" "AGENT_PORT=$PORT" "AGENT_HOST=$ADDRESS" "NIMBUS_CALLBACK_URL=$NIMBUS" "TZ=${ZONE:-Etc/UTC}"
@@ -130,7 +140,12 @@ if ! docker run --rm --entrypoint curl "$IMAGE" -s -o /dev/null -m 10 "$NIMBUS/l
   case "$NIMBUS" in https:*) say "An https address needs a certificate that bot computers trust; Nimbus's own one isn't. The http address works." ;; esac
 fi
 
+if [ -n "$CONNECT" ]; then
+  step connecting; ANSWER="$(tell "{\"url\":\"$URL\",\"token\":\"$TOKEN\"}")"
+  case "$ANSWER" in *'"ok":true'*) say ""; say "Done. Bot computers are connected to Nimbus. You can close this window."; exit 0 ;; esac
+  SAID=1; say ""; say "Nimbus couldn't connect by itself: $(printf '%s' "${ANSWER:-no answer}" | sed 's/.*"error":"\(.*\)".*/\1/')"
+fi
 say ""; say "Bot computers are ready. In Nimbus, open Settings → Bot computers and paste:"
 say "  Agent URL      $URL"; say "  Agent token    $TOKEN"; say "  Callback URL   $NIMBUS"
-say "Then press Test connection, and turn on Own computer in a bot's settings."
+say "They go under Connect by hand. Then turn on Own computer in a bot's settings."
 say "Keep the token private: with it, someone on your network can control the bot computers."

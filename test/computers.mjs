@@ -1,0 +1,194 @@
+// Generated from src/test/computers.mts by npm run build. Edit the TypeScript source.
+// Bots' computers, end to end: opening a screen at Nimbus's own address, what keeps it apart from Nimbus, and the
+// one-paste setup of a machine. Real server, throwaway data, a stand-in for the helper and for a bot's desktop.
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url))), PORT = Number(process.env.NIMBUS_TEST_PORT) || 8861, BASE = `http://127.0.0.1:${PORT}`, PW = 'computers-test-pw';
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-computers-')), HOME = path.join(TMP, 'home'), TOKEN = 'helper-token-1234567890';
+let pass = 0;
+const failed = [], sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function test(name, fn) { try {
+    await fn();
+    pass++;
+    console.log('  ok  ', name);
+}
+catch (e) {
+    failed.push(name);
+    console.log('  FAIL', name, '-', e.message);
+} }
+const eq = (a, b, what = '') => { if (JSON.stringify(a) !== JSON.stringify(b))
+    throw new Error(`${what} expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }, ok = (v, what) => { if (!v)
+    throw new Error(what); };
+fs.mkdirSync(HOME, { recursive: true });
+// The desktop: its page answers at once, its live screen only a moment after waking.
+let awake = false, wokenAt = 0;
+const seen = [];
+const live = () => awake && Date.now() - wokenAt > 1200;
+const desk = http.createServer((req, res) => {
+    seen.push(req.headers);
+    if (!awake)
+        return void req.socket.destroy();
+    if (req.url === '/api/websockets') {
+        res.writeHead(404);
+        return void res.end();
+    }
+    res.writeHead(200, { 'content-type': req.url === '/' ? 'text/html' : 'text/javascript', 'set-cookie': 'nimbus_session=evil; Path=/', 'clear-site-data': '"*"', 'service-worker-allowed': '/' });
+    res.end(req.url === '/' ? '<!doctype html><html><head><title>Desk</title></head></html>' : 'desk()');
+});
+desk.on('upgrade', (req, s) => { s.on('error', () => { }); if (!live())
+    return void s.end('HTTP/1.1 404 Not Found\r\n\r\n'); s.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'); s.on('data', (d) => s.write('echo:' + d)); });
+await new Promise((r) => desk.listen(0, '127.0.0.1', r));
+const deskPort = desk.address().port;
+const helper = http.createServer((req, res) => {
+    const send = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.headers.authorization !== 'Bearer ' + TOKEN)
+        return send(401, { error: 'bad token' });
+    if (req.url === '/health')
+        return send(200, { ok: true, docker: '99' });
+    if (req.url === '/computers')
+        return send(200, { computers: [{ bot: 1, running: awake }] });
+    if (req.method === 'POST' && !awake) {
+        awake = true;
+        wokenAt = Date.now();
+    }
+    send(200, { exists: true, running: awake, port: deskPort, user: 'nimbus', password: 'pw' });
+});
+await new Promise((r) => helper.listen(0, '127.0.0.1', r));
+const HELPER = `http://127.0.0.1:${helper.address().port}`;
+let cookie = '', log = '';
+const server = spawn(process.execPath, ['--no-warnings', 'server.js'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME, PORT: String(PORT), NIMBUS_HTTPS_PORT: String(PORT + 1), NIMBUS_DESKTOP_PORT: String(PORT + 2), NIMBUS_DATA: path.join(TMP, 'data'), NIMBUS_PASSWORD: PW, CLAUDE_BIN: '/bin/false', NIMBUS_CLAUDE_PROXY_PORT: '0', NIMBUS_UPDATE_CHECK: 'off' } });
+for (const s of [server.stdout, server.stderr])
+    s.on('data', (d) => { log += d; });
+for (let i = 0; !/Nimbus HTTPS/.test(log); i++) {
+    if (i > 150)
+        throw new Error('server start\n' + log);
+    await sleep(100);
+}
+async function req(method, p, body, headers = {}, signedIn = true) {
+    const r = await fetch(BASE + p, { method, redirect: 'manual', headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(cookie && signedIn ? { cookie } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const set = r.headers.get('set-cookie');
+    if (set?.startsWith('nimbus_session') && p.startsWith('/api/log'))
+        cookie = set.split(';')[0];
+    const text = await r.text();
+    let json = text;
+    try {
+        json = JSON.parse(text);
+    }
+    catch { }
+    return { status: r.status, json, headers: r.headers };
+}
+const socket = (p) => new Promise((resolve, reject) => { const s = net.connect(PORT, '127.0.0.1', () => s.write(`GET ${p} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`)); s.once('data', (d) => resolve({ first: String(d).split('\r\n')[0], s })); s.on('error', reject); });
+const login = () => req('POST', '/api/login', { password: PW });
+console.log('Bot computers');
+try {
+    let command = '', code = '';
+    await test('setup starts only for someone signed in', async () => { eq((await req('POST', '/api/computers/setup', {})).status, 401); eq((await login()).status, 200); });
+    await test('the command names the key of Nimbus’s certificate, and works only with that key', async () => {
+        const r = await req('POST', '/api/computers/setup', {});
+        eq(r.status, 200, JSON.stringify(r.json));
+        command = r.json.command;
+        code = /setup\/([a-f0-9]{48})/.exec(command)[1];
+        const get = command.replace(/ \| sudo bash$/, '');
+        ok(/ -fsSk --pinnedpubkey 'sha256\/\/[\w+/=]{44}' https:/.test(get), command);
+        const script = execFileSync('bash', ['-c', get], { encoding: 'utf8' });
+        ok(script.trimEnd().endsWith('}\nmain'), 'runs only when complete');
+        execFileSync('bash', ['-n'], { input: script });
+        ok(script.includes(fs.readFileSync(path.join(ROOT, 'deploy/computer/Dockerfile')).toString('base64').slice(0, 60)), 'has the files');
+        let refused = false;
+        try {
+            execFileSync('bash', ['-c', get.replace(/sha256\/\/.{44}/, 'sha256//' + 'A'.repeat(43) + '=')], { stdio: 'pipe' });
+        }
+        catch {
+            refused = true;
+        }
+        ok(refused, 'another key must be refused');
+        eq((await req('GET', '/api/computers/setup')).json.step, 'started');
+    });
+    await test('a wrong code gets nothing, and says no secrets', async () => { eq((await req('GET', '/computers/setup/' + '0'.repeat(48), undefined, {}, false)).status, 404); eq((await req('POST', '/computers/setup/' + '0'.repeat(48), { url: HELPER, token: TOKEN }, {}, false)).status, 404); });
+    await test('progress and problems reach the Settings page', async () => {
+        await req('POST', '/computers/setup/' + code, { step: 'image' }, {}, false);
+        eq((await req('GET', '/api/computers/setup')).json.step, 'image');
+        await req('POST', '/computers/setup/' + code, { error: 'no Docker' }, {}, false);
+        eq((await req('GET', '/api/computers/setup')).json.error, 'no Docker');
+    });
+    await test('a machine can only connect itself, with a helper that works', async () => {
+        const say = async (b) => (await req('POST', '/computers/setup/' + code, b, {}, false));
+        ok(/reaches Nimbus from 127\.0\.0\.1/.test((await say({ url: 'http://192.0.2.7:8788', token: TOKEN })).json.error), 'another address');
+        eq((await say({ url: 'file:///etc/passwd', token: TOKEN })).status, 400);
+        eq((await say({ url: HELPER, token: 'wrong-token-1234567890' })).status, 400, 'wrong token');
+        eq((await req('GET', '/api/computers')).json, { on: false }, 'nothing saved yet');
+    });
+    await test('it connects by itself, once', async () => {
+        eq((await req('POST', '/computers/setup/' + code, { url: HELPER, token: TOKEN }, {}, false)).json, { ok: true });
+        eq((await req('GET', '/api/computers/setup')).json.done, true);
+        eq((await req('GET', '/api/computers')).json.on, true);
+        eq((await req('POST', '/computers/setup/' + code, { url: HELPER, token: TOKEN }, {}, false)).status, 404, 'used');
+        const s = (await req('GET', '/api/settings')).json;
+        eq([s.agent_url, s.agent_token], [HELPER, '__saved__']);
+        ok(/^http:\/\/[\d.]+:\d+$/.test(s.callback_url), s.callback_url);
+    });
+    let src = '';
+    await test('opening a sleeping computer waits until its screen works', async () => {
+        eq((await req('POST', '/api/bots/1/computer/screen', {}, {}, false)).status, 401);
+        const t = Date.now(), r = await req('POST', '/api/bots/1/computer/screen', {});
+        eq(r.status, 200, JSON.stringify(r.json));
+        src = r.json.src;
+        ok(live(), 'opened too early');
+        ok(Date.now() - t < 10_000, 'too slow');
+        ok(/^\/screen\/[a-f0-9]{48}\/$/.test(src), src);
+    });
+    await test('the screen’s page is boxed in, and can’t set cookies on Nimbus', async () => {
+        seen.length = 0;
+        for (const p of [src, src + 'app.js', '/screen/nope/']) {
+            const r = await req('GET', p, undefined, { 'x-nimbus-admin': 'secret' });
+            const csp = r.headers.get('content-security-policy') || '';
+            ok(/^sandbox /.test(csp) && !/allow-same-origin|allow-top-navigation|allow-popups/.test(csp), p + ': ' + csp);
+            for (const h of ['set-cookie', 'clear-site-data', 'service-worker-allowed'])
+                eq(r.headers.get(h), null, h);
+        }
+        ok(/<head><script>.*<title>Desk/s.test((await req('GET', src)).json), 'page');
+        eq((await req('GET', src + 'app.js')).json, 'desk()');
+        ok(seen.length > 1 && seen.every((h) => !h.cookie && !h['x-nimbus-admin'] && h.authorization?.startsWith('Basic ')), 'your sign-in must not reach the bot’s computer');
+    });
+    await test('Nimbus’s own pages can’t load a script from it', async () => { eq((await req('GET', src + 'app.js', undefined, { 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'script' })).status, 403); eq((await req('GET', src, undefined, { 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'iframe' })).status, 200); });
+    await test('the live connection goes through Nimbus’s normal port', async () => {
+        const { first, s } = await socket(src + 'api/websockets');
+        ok(/ 101 /.test(first), first);
+        const back = new Promise((r) => s.once('data', (d) => r(String(d))));
+        s.write('hi');
+        eq(await back, 'echo:hi');
+        s.destroy();
+        for (const p of ['/screen/' + '0'.repeat(48) + '/api/websockets', '/computer/1/api/websockets', '/']) {
+            const x = await socket(p);
+            ok(/ 404 /.test(x.first), p + ' ' + x.first);
+            x.s.destroy();
+        }
+    });
+    await test('switching the feature off or signing out closes the screen', async () => {
+        await req('PUT', '/api/features/computers', { on: false, yes: true });
+        eq((await req('GET', src)).status, 404, 'off');
+        await req('PUT', '/api/features/computers', { on: true, yes: true });
+        eq((await req('GET', src)).status, 200, 'on again');
+        await req('POST', '/api/logout', {});
+        eq((await req('GET', src)).status, 404, 'signed out');
+        ok(/ 404 /.test((await socket(src + 'api/websockets')).first), 'live connection');
+    });
+}
+finally {
+    server.kill();
+    desk.closeAllConnections();
+    desk.close();
+    helper.closeAllConnections();
+    helper.close();
+    await sleep(300);
+    fs.rmSync(TMP, { recursive: true, force: true });
+}
+console.log(`\n${pass} passed, ${failed.length} failed`);
+if (failed.length)
+    console.log('failed:', failed.join(', '), '\n' + log.slice(-1500));
+process.exit(failed.length ? 1 : 0);
