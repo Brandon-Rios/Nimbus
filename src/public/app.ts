@@ -30,6 +30,7 @@ import { renderHelp, HELP_ICON } from './help.js';
 import { initImgFocus, openImageFocus } from './imgfocus.js';
 import { chaptersOf, rowsOf, tally, runStudio, studioLabel, resultOf } from './steps.js';
 import { initDocEditor, DOC, closeDoc, openDoc, reloadDoc } from './docedit.js';
+import { initComputerPane, openComputer, closeComputer, toggleComputer, prepareComputer, computerChat, computerStep, computerStatus } from './comppane.js';
 import { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, providerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal, usageModal } from './panels.js';
 import { initWidgets, openWidgets, closeWidgets } from './widgets.js';
 import { initFeatures, feat, actOn, slashOn, applyFeatures, featuresPage, offToast } from './features.js';
@@ -339,6 +340,11 @@ document.addEventListener('click', async (e) => {
   try { const { file } = await api('/api/studio/convert/' + b.dataset.studioConvert, { method: 'POST' }); toast(`Saved ${file.name}`, { type: 'ok' }); if (b.isConnected) openViewer(file.id, file.doc); }
   catch (x) { toast(x.message, { type: 'bad', ms: 9000 }); } finally { b.disabled = false; b.textContent = 'Convert with Blender on my PC'; }
 });
+initComputerPane({ api, esc, ICON, avatar, timeAgo, whenNext, bot, current: () => (S.current?.type === 'bot' && bot(S.current.id)) || null,
+  routines: (id) => S.data.routines.filter((r) => r.bot_id === id).map((r) => ({ ...r, next: S.data.upNext.find((u) => u.id === r.id)?.next })),
+  canOpenItself: () => !EMBED && !CM.on && !$('#docpane.open') && !$('#info.open') && !$('#aside.open') && !$('.modal') && document.body.className.indexOf('drive-open') < 0,
+  closeOthers: () => { closeDoc(); closeInfo(); $('#aside').classList.remove('open'); }, files: (b) => computerModal(b),
+  httpsUrl: async (b) => { if (!S.httpsPort) S.httpsPort = (await api('/api/https-port').catch(() => ({}))).port; return `https://${location.hostname}:${S.httpsPort || 8443}/#bot:${b.id}`; } });
 initDrive({ renderLibrary, api, esc, toast, renderSide: () => renderSide(), modal, closeModal, askConfirm, openThread: (k) => openThread(k), openViewer: (f, d) => openViewer(f, d) });
 initCodeIde({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), refreshState: () => refreshState() });
 initCodeReview({ api, esc, modal, closeModal: (...a) => closeModal(...a), toast, ICON, threadKey: () => threadKey() });
@@ -1066,6 +1072,7 @@ function renderMain() {
         ${isBot ? `
           <button class="icon-btn" data-act="new-thread" title="New thread" aria-label="New thread">${ICON.compose}</button>
           ${codeProject(threadKey()) ? BT_BTNS : ''}
+          ${b.computer && S.data.computers ? `<button class="icon-btn" data-act="computer" title="${esc(b.name)}’s computer" aria-label="${esc(b.name)}’s computer">${ICON.monitor}</button>` : ''}
           <button class="icon-btn ph-hide" data-act="files" title="Files in this chat" aria-label="Files in this chat">${ICON.folder}</button>
           <button class="icon-btn ph-hide" data-act="info" title="Chat details: environment, context, connectors" aria-label="Chat details">${ICON.sidebar}</button>
           <button class="icon-btn" data-act="more-menu" title="More: voice, routines, browser, plugins, memory, artifacts, split, settings" aria-label="More">${ICON.dots}${nRoutines || artNew[threadKey()] ? '<i class="count dot"></i>' : ''}</button>`
@@ -1920,7 +1927,7 @@ async function openThread(key, again = false) {
   if (prev && prev !== key && S.messages.length && !S.loadingThread) { threadCache.delete(prev); threadCache.set(prev, S.messages.slice(-PAGE)); if (threadCache.size > 12) threadCache.delete(threadCache.keys().next().value); }
   const seq = ++openSeq; S.loadingThread = true; S.messages = (threadCache.get(key) || []).slice(); liveBuf.clear(); latePatches.length = lateLive.length = 0;
   $('#side').classList.remove('open'); $('#aside').classList.remove('open');
-  LIVE.clear(); renderSide(); renderMain();
+  LIVE.clear(); renderSide(); renderMain(); if (S.data.computers) computerChat();
   codeThreadOpened(key);
   return reloadThread(key, false, seq);
 }
@@ -2118,7 +2125,7 @@ function connect() {
     const i = S.messages.findIndex((x) => x.id === m.id);
     if (i < 0) return;
     S.messages[i] = m;
-    if (m.kind === 'trace') botWorkspaceUpdate();
+    if (m.kind === 'trace') { botWorkspaceUpdate(); if (S.data.computers) computerStep(JSON.parse(m.body || 'null')); }
     if (m.kind === 'trace' && infoBot && m.thread === threadKey() && S.current?.id === infoBot && JSON.parse(m.body || '{}').status !== 'running') setTimeout(loadInfo, 800);
     const el = document.querySelector(`[data-mid="${m.id}"]`);
     if (el) {
@@ -2208,6 +2215,7 @@ function updateHeaderBits() {
     if (st) st.outerHTML = html; else if (html) $('.head .title')?.insertAdjacentHTML('beforeend', html);
   }
   const cr = $('.head .th-crumb'); if (cr && S.current?.type === 'bot') cr.innerHTML = crumbHtml();
+  computerStatus();
   const bell = $('.head [data-act="panel"]');
   if (bell) bell.innerHTML = ICON.bell + (S.data.approvals.length ? `<i class="count hot">${S.data.approvals.length}</i>` : '');
 }
@@ -2295,7 +2303,7 @@ const CTX_COLORS = { 'System prompt': '#9ca3af', 'System tools': '#6366f1', 'Sys
 let infoBot = null, infoBusy = false;
 function openInfo(b) {
   closeLog();
-  infoBot = b.id;
+  closeComputer(); infoBot = b.id;
   $('#aside').classList.remove('open');
   const el = $('#info');
   el.classList.add('open');
@@ -2694,7 +2702,7 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.act?.startsWith('code-del:')) { closePopover(); return deleteCodeProject(projectOf(Number(t.dataset.act.slice(9)))).catch((err) => toast(err.message)); }
   if (t.dataset.act?.startsWith('code-edit:')) { closePopover(); return codeProjectModal(projectOf(Number(t.dataset.act.slice(10)))); }
   if (t.dataset.act?.startsWith('ptb:')) { closePopover(); return newThread(Number(t.dataset.act.slice(4)), menuProject.id); }
-  if (t.dataset.computer) { const cb = bot(t.dataset.computer); if (cb) return computerModal(cb); }
+  if (t.dataset.computer) { const cb = bot(t.dataset.computer); if (cb) { if (S.current?.id !== cb.id || S.current?.type !== 'bot') await openThread('bot:' + cb.id); return openComputer(cb); } }
   if (t.dataset.qsteer) { try { await api(`/api/messages/${t.dataset.qsteer}/queued`, { method: 'POST', body: { action: 'steer' } }); } catch (err) { toast(err.message); } return; }
   if (t.dataset.qcancel) { try { await api(`/api/messages/${t.dataset.qcancel}/queued`, { method: 'POST', body: { action: 'cancel' } }); toast('Removed from the queue'); } catch (err) { toast(err.message); } return; }
   if (t.dataset.qedit) {
@@ -2831,7 +2839,7 @@ document.addEventListener('click', async (e) => {
     case 'log': return openSettings('log'); // one settings place: opens as a section of Settings
     case 'app-server': return window.NimbusApp?.changeServer();
     case 'app-update': return window.NimbusApp?.checkUpdate ? window.NimbusApp.checkUpdate() : toast('This version of the app can’t update itself yet: download it once from /nimbus.apk');
-    case 'computer': return computerModal(cur);
+    case 'computer': return cur && toggleComputer(cur);
     case 'reset': await api(`/api/bots/${cur.id}/reset`, { method: 'POST', body: { thread: threadKey() } }); return;
     case 'new-thread': { const t = threadOf(threadKey()); return newThread(cur.id, t?.kind === 'chat' ? t.project_id : null); }
     case 'thread-menu': {
@@ -2881,7 +2889,7 @@ document.addEventListener('click', async (e) => {
     case 'menu': e.stopPropagation(); if (innerWidth > 760) return setSideCollapsed(false); return $('#side').classList.toggle('open');
     case 'side-collapse': return setSideCollapsed(true);
     case 'shortcuts': return EMBED ? paneCmd('shortcuts') : shortcutsModal();
-    case 'panel': closeDrive(); e.stopPropagation(); $('#side').classList.remove('open'); closeInfo(); return $('#aside').classList.toggle('open');
+    case 'panel': closeComputer(); closeDrive(); e.stopPropagation(); $('#side').classList.remove('open'); closeInfo(); return $('#aside').classList.toggle('open');
     case 'browser': return BR.bot === S.current.id ? closeDoc() : openBrowser(S.current.id);
     case 'widgets': closeDoc(); closeInfo(); $('#aside').classList.remove('open'); return openWidgets(S.current.id);
     case 'info': e.stopPropagation(); return infoBot === cur?.id && $('#info').classList.contains('open') ? closeInfo() : cur && openInfo(cur);
@@ -2907,6 +2915,8 @@ document.addEventListener('toggle', (e) => {
     if (m) { lazy.innerHTML = traceSteps(m); lazy.removeAttribute('data-lazy'); }
   }
 }, true);
+// Pointing at the computer button starts connecting, so it's there when you click.
+for (const ev of ['pointerover', 'focusin']) document.addEventListener(ev, (e) => { const b = (e.target as Element).closest?.('.head [data-act="computer"]') && bot(S.current?.id); if (b) prepareComputer(b); });
 // While you type, the server gets the bot ready, so the reply starts sooner. At most one call every 700 ms.
 let warmAt = 0, warmTimer: any = null;
 function warmSoon() {

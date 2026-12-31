@@ -161,7 +161,7 @@ If an answer takes longer than ~4 minutes you get a run id; fetch it later with:
 - Don't message the bot that is asking you something; put your answer in your reply instead.${remote ? `
 - You run on your own computer, where the Claude connectors (Gmail, Google Calendar, Drive, Docs) are not
   available. For anything in those, ask a teammate that runs on the Nimbus server (e.g. a calendar bot).
-- Files you save under ~/Downloads or ~/work show up in Nimbus (computer dialog → Files), so the user can download them.` : ''}`;
+- Files you save under ~/Downloads or ~/work show up in Nimbus (its computer panel → All files), so the user can download them.` : ''}`;
 }
 // One shared, current description of the homelab (data/shared/HOMELAB.md) is copied into each local bot folder
 // on every brief write, so the copies never drift from the shared file.

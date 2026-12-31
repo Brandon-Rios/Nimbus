@@ -26,7 +26,8 @@ const eq = (a, b, what = '') => { if (JSON.stringify(a) !== JSON.stringify(b))
     throw new Error(what); };
 fs.mkdirSync(HOME, { recursive: true });
 // The desktop: its page answers at once, its live screen only a moment after waking.
-let awake = false, wokenAt = 0;
+let awake = false, wokenAt = 0, pictures = 0, oldHelper = false;
+const WEBP = Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBP'), Buffer.alloc(40, 7)]);
 const seen = [];
 const live = () => awake && Date.now() - wokenAt > 1200;
 const desk = http.createServer((req, res) => {
@@ -52,6 +53,19 @@ const helper = http.createServer((req, res) => {
         return send(200, { ok: true, docker: '99' });
     if (req.url === '/computers')
         return send(200, { computers: [{ bot: 1, running: awake }] });
+    if (req.url.endsWith('/stop')) {
+        awake = false;
+        return send(200, {});
+    }
+    if (req.url.endsWith('/picture')) {
+        if (oldHelper)
+            return send(404, { error: 'not found' });
+        if (!awake)
+            return send(409, { error: 'no picture' });
+        pictures++;
+        res.writeHead(200, { 'content-type': 'image/webp' });
+        return void res.end(WEBP);
+    }
     if (req.method === 'POST' && !awake) {
         awake = true;
         wokenAt = Date.now();
@@ -132,6 +146,8 @@ try {
         eq([s.agent_url, s.agent_token], [HELPER, '__saved__']);
         ok(/^http:\/\/[\d.]+:\d+$/.test(s.callback_url), s.callback_url);
     });
+    const pic = (q = '') => fetch(BASE + '/api/bots/1/computer/picture' + q, { headers: { cookie } });
+    await test('looking at a sleeping computer’s picture doesn’t wake it', async () => { eq((await pic()).status, 204); ok(!awake, 'woke up'); eq((await req('GET', '/api/bots/1/computer/picture', undefined, {}, false)).status, 401); });
     let src = '';
     await test('opening a sleeping computer waits until its screen works', async () => {
         eq((await req('POST', '/api/bots/1/computer/screen', {}, {}, false)).status, 401);
@@ -141,6 +157,38 @@ try {
         ok(live(), 'opened too early');
         ok(Date.now() - t < 10_000, 'too slow');
         ok(/^\/screen\/[a-f0-9]{48}\/$/.test(src), src);
+    });
+    await test('its picture comes at once, once for many viewers, and stays when it sleeps', async () => {
+        const all = await Promise.all([pic(), pic(), pic()]);
+        eq(all.map((r) => [r.status, r.headers.get('x-picture-live'), r.headers.get('content-type')]), Array(3).fill([200, '1', 'image/webp']));
+        eq(pictures, 1, 'asked the helper');
+        ok(Buffer.from(await all[0].arrayBuffer()).equals(WEBP), 'the picture');
+        ok(/^sandbox/.test(all[0].headers.get('content-security-policy') || ''), 'boxed in');
+        awake = false;
+        await sleep(1600);
+        const r = await pic();
+        eq([r.status, r.headers.get('x-picture-live')], [200, '0'], 'asleep');
+        ok(!awake, 'woke up');
+        awake = true;
+        wokenAt = 0;
+        oldHelper = true;
+        eq((await pic()).headers.get('x-picture-live'), '0', 'older helper');
+        oldHelper = false;
+        const f = path.join(TMP, 'data', 'computer-pictures', '1.webp'), dir = fs.existsSync(f) ? f : execFileSync('find', [TMP, '-name', '1.webp'], { encoding: 'utf8' }).trim();
+        eq(fs.statSync(dir).mode & 0o77, 0, 'private file');
+    });
+    await test('typing to the bot wakes its computer', async () => {
+        const made = await req('POST', '/api/bots', { name: 'Desk', computer: true });
+        eq([made.status, made.json.id], [200, 1], JSON.stringify(made.json));
+        awake = false;
+        await req('POST', '/api/threads/bot%3A1/warm', { draft: 'a' });
+        await sleep(300);
+        ok(!awake, 'one letter is too soon');
+        await req('POST', '/api/threads/bot%3A1/warm', { draft: 'open the site' });
+        for (let i = 0; i < 20 && !awake; i++)
+            await sleep(50);
+        ok(awake, 'still asleep');
+        wokenAt = 0;
     });
     await test('the screen’s page is boxed in, and can’t set cookies on Nimbus', async () => {
         seen.length = 0;

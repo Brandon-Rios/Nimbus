@@ -165,6 +165,34 @@ async function sendFile(res, id, p) {
     c.stdout.pipe(res);
     c.on('error', () => res.destroy());
 }
+// ---------- a small still of the screen ----------
+const SHOT = `import io,sys
+from PIL import ImageGrab
+im=ImageGrab.grab(xdisplay=":1").convert("RGB"); im.thumbnail((1280,1280))
+b=io.BytesIO(); im.save(b,"WEBP",quality=72,method=2); sys.stdout.buffer.write(b.getvalue())`;
+function sendPicture(res, id) {
+    const c = spawn('docker', ['exec', '-u', 'abc', '-e', 'DISPLAY=:1', name(id), 'timeout', '3', '/lsiopy/bin/python3', '-I', '-c', SHOT]);
+    const parts = [];
+    let size = 0, over = false;
+    const end = (ok) => {
+        if (over)
+            return;
+        over = true;
+        if (!ok)
+            return json(res, 409, { error: 'no picture' }); // asleep, still starting, or another desktop image
+        res.writeHead(200, { 'content-type': 'image/webp', 'content-length': size });
+        res.end(Buffer.concat(parts));
+    };
+    c.stdout.on('data', (d) => { size += d.length; if (size > 3e6)
+        c.kill();
+    else
+        parts.push(d); });
+    c.stderr.resume();
+    c.stdin.on('error', () => { });
+    c.stdin.end();
+    c.on('error', () => end(false));
+    c.on('close', (code) => end(code === 0 && size > 0));
+}
 // ---------- rebuild the image and recreate computers (home folders are kept) ----------
 let updateState = { running: false, log: '', done: null, ok: null };
 async function startUpdate({ dockerfile, hook }) {
@@ -224,7 +252,7 @@ http.createServer(async (req, res) => {
             return json(res, 200, await list());
         if (url.pathname === '/update')
             return req.method === 'POST' ? json(res, 200, await startUpdate(await body(req))) : json(res, 200, updateState);
-        const m = url.pathname.match(/^\/computers\/(\d+)(\/run|\/stop|\/files|\/file)?$/);
+        const m = url.pathname.match(/^\/computers\/(\d+)(\/run|\/stop|\/files|\/file|\/picture)?$/);
         if (!m)
             return json(res, 404, { error: 'not found' });
         const id = Number(m[1]);
@@ -234,6 +262,8 @@ http.createServer(async (req, res) => {
             await docker(['stop', '-t', '10', name(id)]);
             return json(res, 200, await info(id));
         }
+        if (m[2] === '/picture')
+            return sendPicture(res, id);
         if (m[2] === '/files')
             return json(res, 200, await listFiles(id, url.searchParams.get('dir') || ''));
         if (m[2] === '/file')

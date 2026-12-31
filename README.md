@@ -320,7 +320,7 @@ Optional: `bin/install-live-words.sh` adds live words in English (about 800 MB t
 loads when a dictation starts and stops after 10 idle minutes. Your own words, filler removal and AI clean-up are in
 Settings → Dictation too (`wordfix.js`).
 
-Bot computers: attachments are copied to the bot's computer with each task; the computer dialog has a Files tab
+Bot computers: attachments are copied to the bot's computer with each task; the computer panel lists the latest files, and All files opens the rest
 to download what the bot saved (~/Downloads, ~/work); idle computers sleep after 2 h (`NIMBUS_COMPUTER_SLEEP_MIN`, 0 = never)
 and wake on the next task; Server settings → Update computers rebuilds them with the latest Claude Code and Chromium.
 

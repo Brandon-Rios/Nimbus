@@ -7,7 +7,7 @@
 :root[data-theme="light"] #drive { --k-sheet: #188046; --k-slides: #c26a00; --k-pdf: #d1343a; }
 #drive[hidden] { display: none; }
 body.drive-open { overflow:hidden; }
-body.drive-open .app > :is(.aside,.codepane,.docpane,.code-resize,.dock) { display:none; }
+body.drive-open .app > :is(.aside,.comppane,.codepane,.docpane,.code-resize,.dock) { display:none; }
 body.drive-open .panes { margin-right:0 !important; }
 #drive .dv { border-radius:inherit; overflow:hidden; }
 #drive .dv-search { min-width:0; }

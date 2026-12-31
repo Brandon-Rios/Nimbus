@@ -25,7 +25,7 @@ html.has-ub { --ub: calc(26px + env(safe-area-inset-bottom)); }
 }
 
 html.has-ub .app { height: calc(100dvh - var(--ub)); }
-html.has-ub :is(.aside, .docpane, .codepane, .code-resize, .scrim, .confirm-scrim, .editor-full, .voice-view, .gal-viewer, .imf, .dv-lb, .dv-drop) { bottom: var(--ub); }
+html.has-ub :is(.aside, .comppane, .docpane, .codepane, .code-resize, .scrim, .confirm-scrim, .editor-full, .voice-view, .gal-viewer, .imf, .dv-lb, .dv-drop) { bottom: var(--ub); }
 html.has-ub .modal { max-height: calc(100dvh - 32px - var(--ub)); }
 html.has-ub .modal.market { height: min(760px, calc(100dvh - 32px - var(--ub))); }
 html.has-ub .gal-stage img { max-height: calc(100dvh - 56px - var(--ub)); }

@@ -1505,54 +1505,13 @@ function computerSetup(el) {
     });
     show();
 }
+// Everything on a bot's computer. Its screen is in the panel beside the chat (comppane.ts).
 async function computerModal(b) {
-    if (!window.isSecureContext && !S.httpsPort)
-        S.httpsPort = (await api('/api/https-port').catch(() => ({}))).port;
-    const el = modal(`<div class="modal-head"><h2>${esc(b.name)}’s computer</h2>
-      <div class="seg cm-tabs"><button data-tab="screen" aria-pressed="true">Screen</button><button data-tab="files" aria-pressed="false">Files</button></div>
+    const el = modal(`<div class="modal-head"><h2>Files on ${esc(b.name)}’s computer</h2>
       <button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
-    <div id="cm-body"><div class="muted">Checking…</div></div>`, { wide: true, cls: 'computer' });
-    let tab = 'screen', dir = 'Downloads', info = null;
-    const drawScreen = (c) => {
-        $('#cm-body', el).innerHTML = !c.exists
-            ? `<p>${esc(b.name)} doesn’t have a computer yet. It gets one automatically on its next task, or you can start it now to sign it into websites first.</p>
-         <div class="modal-foot"><button class="btn primary" data-start>Start computer</button></div>`
-            : !window.isSecureContext
-                ? `<p>The desktop needs a secure (HTTPS) connection, and this page is plain HTTP.</p>
-         <p class="muted">Open Nimbus over HTTPS instead. The first time, your browser warns that the certificate isn’t trusted: choose <b>Advanced → Proceed</b>. It’s Nimbus’s own certificate on your network.</p>
-         <div class="modal-foot"><a class="btn primary" href="https://${location.hostname}:${S.httpsPort || 8443}/#bot:${b.id}">Open Nimbus over HTTPS</a></div>`
-                : `<div class="screen"><div class="screen-wait" role="status">${c.running ? 'Opening the screen…' : 'Waking the computer…'}</div></div>
-         <div class="cm-info">
-           <span class="muted">Shown through Nimbus, so no sign-in needed.</span>
-           <span class="grow"></span>
-           <a class="btn small" id="cm-tab" target="_blank" rel="noopener" hidden>Open in new tab</a>
-           <button class="btn small danger" data-delete>Delete computer</button>
-         </div>
-         <p class="muted">You can use this screen yourself, for example to sign ${esc(b.name)} into a website. Anything the bot opens in its browser shows up here.</p>`;
-        if ($('.screen-wait', el))
-            showScreen();
-    };
-    const showScreen = async () => {
-        const wait = $('.screen-wait', el);
-        try {
-            const { src } = await api(`/api/bots/${b.id}/computer/screen`, { method: 'POST' });
-            if (!wait.isConnected)
-                return;
-            if (info)
-                info.running = true;
-            // Sandboxed: the bot controls this page, so it can't touch Nimbus. The server insists on the same.
-            wait.parentElement.innerHTML = `<iframe src="${esc(src)}" sandbox="allow-scripts allow-forms allow-pointer-lock allow-modals allow-downloads" title="${esc(b.name)}’s screen" allow="clipboard-read *; clipboard-write *; fullscreen *; autoplay *"></iframe>`;
-            const tab = $('#cm-tab', el);
-            tab.href = src;
-            tab.hidden = false;
-        }
-        catch (err) {
-            if (!wait.isConnected)
-                return;
-            wait.innerHTML = `<span>${esc(err.message)}</span><button class="btn small" data-retry>Try again</button>`;
-            $('[data-retry]', wait).onclick = () => { wait.textContent = 'Opening the screen…'; showScreen(); };
-        }
-    };
+    <div id="cm-body"><div class="muted">Loading files…</div></div>
+    <div class="modal-foot"><button class="btn small danger" data-delete>Delete computer</button></div>`, { wide: true, cls: 'computer' });
+    let dir = 'Downloads', info = null;
     // Files: the bot's home folder on its computer. Downloads first, since that's where browser downloads land.
     const drawFiles = async () => {
         const body = $('#cm-body', el);
@@ -1585,11 +1544,10 @@ async function computerModal(b) {
                 : `<a class="file-row" href="/api/bots/${b.id}/file?path=${encodeURIComponent(rel)}" download><span class="fi">📄</span><span class="fn">${esc(it.name)}</span><span class="fm">${fmtSize(it.size)} · ${timeAgo(it.mtime)}</span><span class="fd">⬇</span></a>`;
         }).join('') : (r.error ? '' : '<p class="muted">Nothing here yet. When the bot downloads or saves files here, you can download them.</p>')}</div>`;
     };
-    const draw = () => (tab === 'screen' ? drawScreen(info) : drawFiles());
-    const load = async (method = 'GET') => {
+    const load = async () => {
         try {
-            info = await api(`/api/bots/${b.id}/computer`, { method });
-            draw();
+            info = await api(`/api/bots/${b.id}/computer`);
+            drawFiles();
         }
         catch (err) {
             $('#cm-body', el).innerHTML = `<p class="muted">${esc(err.message)}</p>`;
@@ -1599,20 +1557,10 @@ async function computerModal(b) {
     el.addEventListener('click', async (e) => {
         if (e.target.closest('[data-close]'))
             return closeModal();
-        const tb = e.target.closest('[data-tab]');
-        if (tb) {
-            tab = tb.dataset.tab;
-            el.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-pressed', x === tb));
-            return info ? draw() : load();
-        }
         const dv = e.target.closest('[data-dir]');
         if (dv) {
             dir = dv.dataset.dir;
             return drawFiles();
-        }
-        if (e.target.closest('[data-start]')) {
-            $('#cm-body', el).innerHTML = '<div class="muted">Starting… this can take up to a minute.</div>';
-            return load('POST');
         }
         if (e.target.closest('[data-delete]')) {
             if (!await askConfirm(`Delete ${b.name}’s computer? Its files, browser and sign-ins are erased. The bot stays, and works on this PC until you turn “Own computer” back on.`))

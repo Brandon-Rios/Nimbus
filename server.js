@@ -18,6 +18,7 @@ import { record, searchAudit } from './trajectory.js';
 import https from 'node:https';
 import net from 'node:net';
 import { createScreens } from './desktops.js';
+import { createPics } from './deskpics.js';
 import * as CompSetup from './computersetup.js';
 import os from 'node:os';
 import { redact } from './redact.js';
@@ -289,6 +290,7 @@ route('POST', '/api/threads/:thread/messages', async (req, res, p) => {
 // You started typing here: get Claude Code ready (runner.ts warmUp). The draft only picks the model; it isn't kept.
 route('POST', '/api/threads/:thread/warm', async (req, res, p) => {
     const { draft = '' } = await body(req);
+    wakeFor(decodeURIComponent(p.thread), String(draft));
     json(res, 200, { ready: warmUp(decodeURIComponent(p.thread), String(draft).slice(0, 200)) });
 });
 // A message waiting in the bot's queue: change it or take it back before the bot starts.
@@ -1165,6 +1167,7 @@ route('DELETE', '/api/bots/:id', (req, res, p) => {
     const had = q('SELECT computer FROM bots WHERE id=?').get(p.id)?.computer;
     if (had && computersSetUp())
         agent(`/computers/${Number(p.id)}`, { method: 'DELETE' }).catch(() => { }); // its computer goes too
+    pics.forget(Number(p.id));
     q('DELETE FROM bots WHERE id=?').run(p.id);
     q('UPDATE room_tasks SET owner=NULL WHERE owner=?').run(p.id);
     q('DELETE FROM room_members WHERE bot_id=?').run(p.id);
@@ -1194,6 +1197,20 @@ route('POST', '/api/bots/:id/computer/screen', async (req, res, p) => {
     if (!loggedIn(req))
         return json(res, 403, { error: 'Open screens from the Nimbus app or browser.' });
     return computerRoute(res, async () => ({ src: await screens.open(Number(p.id), cookieToken(req) || '') }));
+});
+// A still of its screen, or the last one if it's asleep. It never wakes the computer.
+route('GET', '/api/bots/:id/computer/picture', async (req, res, p, url) => {
+    if (!loggedIn(req))
+        return json(res, 403, { error: 'Open screens from the Nimbus app or browser.' });
+    if (!computersOn())
+        return json(res, 400, { error: 'Bot computers aren’t set up' });
+    const bot = Number(p.id), pic = url.searchParams.has('last') ? pics.saved(bot) : await pics.get(bot);
+    if (!pic) {
+        res.writeHead(204);
+        return res.end();
+    }
+    res.writeHead(200, { 'content-type': 'image/webp', 'content-length': pic.data.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "sandbox; default-src 'none'", 'x-picture-at': String(Math.round(pic.at)), 'x-picture-live': pic.live ? '1' : '0' });
+    res.end(pic.data);
 });
 // Setting up a machine for bot computers: the command to paste, and how far it is (computersetup.ts).
 route('POST', '/api/computers/setup', async (req, res) => {
@@ -1242,6 +1259,7 @@ async function machineSetup(req, res, code) {
 }
 route('DELETE', '/api/bots/:id/computer', (req, res, p) => computerRoute(res, async () => {
     await agent(`/computers/${Number(p.id)}`, { method: 'DELETE' });
+    pics.forget(Number(p.id));
     saveBot(Number(p.id), { computer: 0 });
     return { ok: true };
 }));
@@ -1296,6 +1314,18 @@ route('GET', '/api/computers/update', (req, res) => computerRoute(res, () => age
 // opening its screen) starts it again; files, the browser profile and sign-ins live on its volume.
 const SLEEP_AFTER_MIN = Number(process.env.NIMBUS_COMPUTER_SLEEP_MIN ?? 120);
 const deskSeen = new Map(); // botId -> last time someone was watching its screen
+const pics = createPics({ dir: path.join(DATA_DIR, 'computer-pictures'), helper: agentConfig });
+// You're typing to a bot that works on its own computer: wake it now, so it's up when you send. At most once a minute.
+const wokenAt = new Map();
+function wakeFor(thread, draft) {
+    const id = draft.trim().length > 2 && computersOn() ? TH.threadBot(thread) : 0;
+    if (!id || Date.now() - (wokenAt.get(id) || 0) < 60_000 || !q('SELECT computer FROM bots WHERE id=?').get(id)?.computer)
+        return;
+    wokenAt.set(id, Date.now());
+    deskSeen.set(id, Date.now());
+    agent(`/computers/${id}`).then((c) => { if (c.exists && !c.running)
+        return agent(`/computers/${id}`, { method: 'POST' }); }).catch(() => { });
+}
 setInterval(async () => {
     if (!SLEEP_AFTER_MIN || !computersSetUp())
         return; // also with the feature off, so computers left running go to sleep
@@ -1306,6 +1336,7 @@ setInterval(async () => {
             const busy = q("SELECT COUNT(*) AS n FROM runs WHERE bot_id=? AND status IN ('queued','running')").get(c.bot).n;
             const idleMs = Date.now() - Math.max(last * 1000, deskSeen.get(c.bot) || 0);
             if (!busy && idleMs > SLEEP_AFTER_MIN * 60_000) {
+                await pics.get(c.bot); // what it looked like, for when you open it asleep
                 await agent(`/computers/${c.bot}/stop`, { method: 'POST' });
                 deskCache.delete(c.bot);
                 compCache = null;

@@ -12,9 +12,12 @@ type Deps = { desk: (bot: number) => Promise<Desk>; forget: (bot: number) => voi
 const RE = /^\/screen\/([a-f0-9]{48})(\/.*)$/, HOURS = 12;
 const BOX = 'allow-scripts allow-forms allow-pointer-lock allow-modals allow-downloads';
 // What a sandboxed page lacks and the desktop's page expects: storage, and messages to itself by address.
+// It also tells Nimbus when the first live frame is up, so the still picture can go.
 const SHIM = `<script>(()=>{for(const k of ['localStorage','sessionStorage']){const m=new Map();Object.defineProperty(window,k,{value:{getItem:n=>m.has(String(n))?m.get(String(n)):null,setItem:(n,v)=>{m.set(String(n),String(v))},removeItem:n=>{m.delete(String(n))},clear:()=>m.clear(),key:i=>[...m.keys()][i]??null,get length(){return m.size}}})}
 const post=window.postMessage.bind(window);window.postMessage=(m,o,t)=>typeof o==='string'?post(m,'*',t):post(m,o);
-const from=Object.getOwnPropertyDescriptor(MessageEvent.prototype,'origin').get;Object.defineProperty(MessageEvent.prototype,'origin',{get(){return this.source===window?location.origin:from.call(this)}})})()</script>`;
+const from=Object.getOwnPropertyDescriptor(MessageEvent.prototype,'origin').get;Object.defineProperty(MessageEvent.prototype,'origin',{get(){return this.source===window?location.origin:from.call(this)}})
+const log=console.log.bind(console);console.log=(...a)=>{log(...a);if(/^Stream started/.test(String(a[0]))&&parent!==window)parent.postMessage({nimbusScreen:'live'},'*')}
+})()</script>`;
 // Only these pass from the bot's computer. Others, such as Set-Cookie or Clear-Site-Data, could touch Nimbus itself.
 const PASS = ['content-type', 'content-length', 'content-encoding', 'content-range', 'accept-ranges', 'etag', 'last-modified', 'cache-control'];
 const SEND = ['accept', 'accept-encoding', 'accept-language', 'content-type', 'content-length', 'range', 'if-none-match', 'if-modified-since', 'user-agent'];
