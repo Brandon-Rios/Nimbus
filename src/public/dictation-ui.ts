@@ -1,5 +1,6 @@
 // The dictation bar in the message box: cancel, a waveform that follows the microphone, the time, and accept. Words
 // appear at the cursor while you talk. Listening is dictation.js; turning it into text as you go is dictation-live.js.
+import { sound } from './sounds.js';
 import { startRecording, startMeter, cancelRecording, browserDictation, canBrowserDictate, micError, toWav, base64 } from './dictation.js';
 import { LiveText, placeText } from './dictation-live.js';
 
@@ -37,7 +38,7 @@ export async function toggleDictation() {
     d.tidy = !!tidy;
     if (available) await listenHere(d, live); else await listenInBrowser(d);
     if (D !== d) return;
-    setPhase(d, 'listening'); d.started = d.stepAt = performance.now(); setNote('');
+    sound('mic-on'); setPhase(d, 'listening'); d.started = d.stepAt = performance.now(); setNote('');
     X.announce('Dictation started. Press Enter to keep the text, or Escape to cancel.');
     d.frame = requestAnimationFrame(draw);
   } catch (err) {
@@ -77,7 +78,7 @@ export async function finishDictation(quiet = false) {
   const d = D; if (!d) return;
   if (d.phase === 'finishing') return d.skip?.(); // cleaning up: keep the words as they are
   if (d.phase === 'starting') return cancelDictation();
-  X.buzz(10);
+  X.buzz(10); sound('mic-off');
   setPhase(d, 'finishing'); cancelAnimationFrame(d.frame); cancelRecording();
   d.bar.querySelector('.dict-ok').disabled = true;
   setNote('Finishing…');
@@ -111,7 +112,7 @@ export function cancelDictation(quiet = false) {
   d.live?.cancel(); d.browser?.abort();
   show(d, '');
   close(d);
-  if (!quiet) X.announce('Dictation cancelled');
+  if (!quiet) { sound('mic-off'); X.announce('Dictation cancelled'); }
 }
 // Leaving the chat: the microphone goes off, and the words so far stay in that chat's box.
 export function leaveDictation() {

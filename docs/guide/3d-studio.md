@@ -4,13 +4,21 @@ Open 3D models in Nimbus, and let your bots work in Blender, Unreal Engine and W
 
 ## Look at a 3D model
 
-Click any **GLB, glTF, OBJ, STL, PLY or FBX** file in a chat or in Files.
+**In a chat**, a model shows as a live 3D view right in the message. It turns slowly until you grab it. Models a bot finishes in Blender or another 3D app appear under its reply by themselves. You can also ask: “show me the mug in 3D”.
+
+- **Drag** to turn it. **Click** it first to zoom with the scroll wheel; until then the wheel scrolls the chat.
+- Pick a lighting set-up, and move the **Light** slider to send the light around the model.
+- Up to three views run at once (one on a phone). Older ones go back to a picture: press **View in 3D** to start one again. Very big files also wait for a click.
+
+For the full viewer, press **Open**, or click any **GLB, glTF, OBJ, STL, PLY or FBX** file in Files.
 
 - **Drag** to turn, **scroll** to zoom, **right-drag** to move. The arrow keys and + / − work too.
 - Switch between textured, clay, wireframe, normals and a UV checker, and between five lighting set-ups.
 - **Scale** shows a 1.8 m person and a 1 m grid beside the model.
 - **Compare** puts two versions of a file side by side and turns them together.
-- **Note**: click a spot on the model and say what to change. The spot, a picture and your words go into your message to the bot.
+- **Angle** shows the model exactly from the front, right, back, left, top, bottom or a corner, and stops the spin.
+- **Auto-spin** lets the model turn slowly by itself. Dragging it stops the spin.
+- **Mark a spot**: click a spot on the model and say what to change there. The spot, a picture and your words go into your message to the bot, so it knows which part you mean.
 - **4 angles** adds pictures from four fixed angles to your message.
 
 `.blend` and USD files need Blender on your PC: open one and press **Convert with Blender on my PC**. Blender runs hidden, with the file's own scripts turned off. A `.gltf` that keeps its geometry in a separate `.bin` file has to be exported as one `.glb`.

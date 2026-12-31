@@ -1,4 +1,8 @@
 // Generated from src/public/comppane.ts by npm run build. Edit the TypeScript source.
+// A bot's computer beside the chat. A still of its screen shows at once, and the live view fades in over it when it has
+// connected. The view is always drawn for a normal-sized screen and scaled to the panel: the desktop fits itself to
+// whoever is looking, and a narrow panel must not make the bot work on a tiny one.
+import { sound } from './sounds.js';
 const W = 1280, H = 800, KEEP = 2 * 60_000, AWAY = 5 * 60_000;
 const BOX = 'allow-scripts allow-forms allow-pointer-lock allow-modals allow-downloads';
 const svg = (d) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -158,6 +162,7 @@ export async function takeControl(b) {
         if (mine)
             letGo(mine);
         mine = { bot: b.id, ...v };
+        sound('pc-use');
         beatSoon();
     }
     catch (e) {
@@ -209,6 +214,7 @@ async function handBack(note = '') {
         status();
     try {
         await letGo(m, note);
+        sound('pc-done');
     }
     catch (e) {
         mine = m;

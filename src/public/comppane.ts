@@ -1,6 +1,7 @@
 // A bot's computer beside the chat. A still of its screen shows at once, and the live view fades in over it when it has
 // connected. The view is always drawn for a normal-sized screen and scaled to the panel: the desktop fits itself to
 // whoever is looking, and a narrow panel must not make the bot work on a tiny one.
+import { sound } from './sounds.js';
 type Bot = { id: number; name: string; computer?: number; controlled?: boolean; status: { state: string; label: string } };
 type Ctx = { api: any; esc: (s: unknown) => string; ICON: Record<string, string>; avatar: (b: Bot, size: number) => string; timeAgo: (t: number) => string; whenNext: (t: number) => string;
   bot: (id: number) => Bot | undefined; current: () => Bot | null; routines: (id: number) => { prompt: string; next?: number; enabled?: number }[]; canOpenItself: () => boolean; closeOthers: () => void; files: (b: Bot) => void; steps: () => { label: string; state: string }[]; toast: (text: string) => void; httpsUrl: (b: Bot) => Promise<string> };
@@ -95,7 +96,7 @@ function bar(b: Bot, working: boolean) {
 }
 export async function takeControl(b: Bot) {
   if (taking || mine?.bot === b.id) return; taking = true; status();
-  try { const v = await X.api(`/api/bots/${b.id}/computer/control`, { method: 'POST', body: { action: 'take' } }); if (mine) letGo(mine); mine = { bot: b.id, ...v }; beatSoon(); }
+  try { const v = await X.api(`/api/bots/${b.id}/computer/control`, { method: 'POST', body: { action: 'take' } }); if (mine) letGo(mine); mine = { bot: b.id, ...v }; sound('pc-use'); beatSoon(); }
   catch (e) { X.toast((e as Error).message); }
   finally { taking = false; }
   if (shown !== b.id && mine?.bot === b.id) return handBack(); // the panel was closed meanwhile
@@ -117,7 +118,7 @@ function beatSoon() {
 const letGo = (m: { bot: number; key: string }, note = '') => X.api(`/api/bots/${m.bot}/computer/control`, { method: 'POST', body: { action: 'release', key: m.key, note } });
 async function handBack(note = '') {
   const m = mine; if (!m) return; mine = null; clearTimeout(beatTimer); const b = X.bot(m.bot); if (b) b.controlled = false; if (shown) status();
-  try { await letGo(m, note); } catch (e) { mine = m; beatSoon(); if (shown) status(); X.toast(`Couldn’t hand it back: ${(e as Error).message}`); }
+  try { await letGo(m, note); sound('pc-done'); } catch (e) { mine = m; beatSoon(); if (shown) status(); X.toast(`Couldn’t hand it back: ${(e as Error).message}`); }
 }
 // What the bot is doing, from its task in this chat.
 function now() {

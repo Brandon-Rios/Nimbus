@@ -8,11 +8,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { db, q, botDir, DATA_DIR, getSetting, setSetting } from './db.js';
 import { broadcast } from './events.js';
+import { usingPc } from './pcuse.js';
 import { featureOn, onFeature } from './features.js';
-import { UPLOADS, readUpload, uploadPath, saveUpload, saveUploadFile, addVersion, getDoc, safeName } from './files.js';
+import { UPLOADS, readUpload, uploadPath, saveUpload, saveUploadFile, addVersion, getDoc, safeName, botFileLimit } from './files.js';
+import { finishedModel } from './chatmodels.js';
 import { addMessage, runBot, stopRun, afterRun } from './runner.js';
 import { createThread } from './threads.js';
-import { inspect, check, report, cleanRules, packGltf, isModel, CONVERT_RE, DEFAULT_RULES } from './models3d.js';
+import { inspect, check, report, cleanRules, packGltf, isModel, MODEL_RE, CONVERT_RE, DEFAULT_RULES } from './models3d.js';
 import * as PC from './pc.js';
 import * as Apps from './pcapps.js';
 import { KINDS as ASSET_KINDS, MAP_LABELS, MAP_NAMES, PC_FOLDER, saveScript, useScript, listScript, answer } from './assettools.js';
@@ -23,7 +25,7 @@ import { registerAssetSetup } from './assetsetup.js';
 import { registerShots } from './shots.js';
 import { openBlend } from './openblend.js';
 import { getFromUnreal, linked as unrealLinked, linkUnreal, registerUnreal, sendToUnreal } from './unreal.js';
-import { STUDIO_APPS, studioApp, studioAsk, studioHeavy } from './studioapps.js';
+import { STUDIO_APPS, studioApp, studioAsk, studioHeavy, studioReads } from './studioapps.js';
 import { isCraft } from './craftapps.js';
 db.exec(`
 CREATE TABLE IF NOT EXISTS studio_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, rules TEXT, notes TEXT DEFAULT '', is_default INTEGER DEFAULT 0);
@@ -626,6 +628,8 @@ function saveFiles(at, a, stem, got) {
     const parts = more.map((m) => ({ doc: store(called(m), m.file, author, false, a.kind), label: labelOf(m) }));
     return keep(called(main), main.file, { kind: a.kind, source: studioApp(at.app).name, prompt: a.description, tags: a.tags, license: LICENSE, project: projectOf(at.run.thread), parts }, author);
 }
+// A finished model shows under the bot's reply as a 3D view (chatmodels.ts). Tells the bot so.
+const inChat = (run, x) => x.kind === 'model' && [x.file, ...(x.parts || [])].some((f) => finishedModel(run, f)) ? ['It appears under your reply in this chat as a live 3D view the user can turn, zoom and relight.'] : [];
 Apps.assetHooks.call = async (at, name, a) => {
     if (name === 'nimbus_find_assets') {
         syncMade();
@@ -641,8 +645,10 @@ Apps.assetHooks.call = async (at, name, a) => {
         let r;
         if (blender)
             r = await saveFromBlender(at, want);
-        else if (at.app === 'unreal' && /^\/Game\//.test(text(a.file, 400)))
-            return `Saved to Assets: ${line(await getFromUnreal(text(a.file, 400).split('.')[0], `bot:${at.run.bot_id}`, { ...(a.tags ? { tags: text(a.tags, 300) } : {}), ...(a.description ? { prompt: text(a.description, 4000) } : {}), project: projectOf(at.run.thread) }))}`;
+        else if (at.app === 'unreal' && /^\/Game\//.test(text(a.file, 400))) {
+            const x = await getFromUnreal(text(a.file, 400).split('.')[0], `bot:${at.run.bot_id}`, { ...(a.tags ? { tags: text(a.tags, 300) } : {}), ...(a.description ? { prompt: text(a.description, 4000) } : {}), project: projectOf(at.run.thread) });
+            return [`Saved to Assets: ${line(x)}`, ...inChat(at.run.id, x)].join('\n');
+        }
         else {
             const p = text(a.file, 1000), ext = path.win32.extname(p).toLowerCase();
             if (!/^\.(glb|gltf|obj|fbx|stl|ply|blend|usd[acz]?|uasset|sbsar|spp|hip\w*|m[ab]|png|jpe?g|webp|gif|tga|tiff?|bmp|exr|hdr|psd|mp4|webm|mov|wav|mp3|flac|ogg|mat|mtl|mtlx|3mf|sbs|tres|unitypackage|svg|pdf|docx|xlsx|pptx|dxf|dwg|mid)$/.test(ext))
@@ -656,7 +662,7 @@ Apps.assetHooks.call = async (at, name, a) => {
             }
         }
         const c = r.asset.checked;
-        return [`Saved to Assets: ${line(r.asset)}`, ...r.notes, c && !c.ok ? 'Checks: ' + c.findings.filter((f) => f.level === 'fail').map((f) => f.text).join(' ') : ''].filter(Boolean).join('\n');
+        return [`Saved to Assets: ${line(r.asset)}`, ...inChat(at.run.id, r.asset), ...r.notes, c && !c.ok ? 'Checks: ' + c.findings.filter((f) => f.level === 'fail').map((f) => f.text).join(' ') : ''].filter(Boolean).join('\n');
     }
     if (at.app === 'unreal' && !a.format && (await unrealLinked())) {
         const r = await sendToUnreal(String(a.id).replace(/^#/, ''));
@@ -1218,7 +1224,8 @@ export function registerStudio(route, { json, body, hookRun }) {
         const stop = new AbortController();
         res.on('close', () => { if (!res.writableFinished)
             stop.abort(); });
-        const replies = await Apps.relay(run, String(b.app), b.message, stop.signal);
+        const m = b.message, over = usingPc(run, m.method !== 'tools/call' ? null : studioReads(`mcp__${b.app}__${m.params?.name || ''}`, m.params?.arguments ?? {}) ? 'look' : 'use');
+        const replies = await Apps.relay(run, String(b.app), m, stop.signal).finally(over);
         if (!res.destroyed)
             json(res, 200, { replies });
     });
@@ -1280,7 +1287,22 @@ async function botCmd(run, { cmd, args }) {
             const f = botFile(run, a.file);
             if (!text(a.source, 80) || !text(a.license, 200))
                 throw err('Say where it came from and its licence: --source "…" --license "…"');
-            return { text: 'Added ' + line(keep(path.basename(f), f, { source: a.source, license: a.license, prompt: a.prompt, model: a.model, seed: a.seed, url: a.url, tags: a.tags, kind: ASSET_KINDS.includes(a.kind) ? a.kind : undefined, project: projectOf(run.thread) }, `bot:${run.bot_id}`)) };
+            const x = keep(path.basename(f), f, { source: a.source, license: a.license, prompt: a.prompt, model: a.model, seed: a.seed, url: a.url, tags: a.tags, kind: ASSET_KINDS.includes(a.kind) ? a.kind : undefined, project: projectOf(run.thread) }, `bot:${run.bot_id}`);
+            return { text: ['Added ' + line(x), ...inChat(run.id, x)].join('\n') };
+        }
+        case 'show': {
+            const ids = a.id != null, x = ids ? needAsset(a.id) : null, file = x ? [x.file, ...x.parts].map((f) => readUpload(f.id)).find((f) => f && !f.missing && MODEL_RE.test(f.name)) : null;
+            if (ids && !file)
+                throw err('That asset has no file the 3D view can open. Save or export it as GLB first.');
+            const real = ids ? '' : botFile(run, a.file);
+            if (!ids && !MODEL_RE.test(real))
+                throw err('The 3D view opens GLB, glTF, OBJ, STL, PLY and FBX. Export it as GLB first.');
+            if (!ids && fs.statSync(real).size > botFileLimit(real))
+                throw err('That file is too big for the chat', 413);
+            const f = file || addVersion(run.thread, saveUploadFile(path.basename(real), real), `bot:${run.bot_id}`);
+            addMessage(run.thread, run.bot_id, 'text', text(a.caption, 500), run.id, [f]);
+            broadcast('docs_changed', { thread: run.thread });
+            return { text: `${f.name} is in the chat as a live 3D view the user can turn, zoom and relight.` };
         }
         case 'make':
             mayUse('wangp');

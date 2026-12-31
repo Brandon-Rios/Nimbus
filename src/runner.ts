@@ -25,8 +25,10 @@ import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, V
 import { installedSkills, matchSkills } from './skill-match.js';
 import { logProcedure, recallFor, pastMessages } from './learn.js';
 import { redact } from './redact.js';
+import { modelsOf } from './chatmodels.js';
 import { handover, getSession, saveSession, dropSession, sessionFile } from './handover.js';
 import { broadcast, broadcastPatch, toViewers } from './events.js';
+import { pcDone } from './pcuse.js';
 import { createTracePatcher } from './tracepatch.js';
 import { createLiveReply } from './livereply.js';
 import { cannotResume, waitForYou, resumePrompt } from './resume.js';
@@ -877,9 +879,13 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
       // the chat's Files and show on the reply, like a file the bot sent.
       const images = prov === 'openai' && !stopped ? postableImages(reader.result.providerSession, clock.start, thread, botId, runId, prompt) : [];
       if (images.length) { reply = reply || (images.length > 1 ? 'Here are the images.' : 'Here’s the image.'); broadcast('docs_changed', { thread }); }
+      // 3D models it finished go under the reply as a 3D view.
+      const models = modelsOf(runId).map((f) => readUpload(f.id)).filter((f) => f && !f.missing); if (models.length) { images.push(...models); broadcast('docs_changed', { thread }); }
       const msg = allClear && !images.length
         ? addMessage(thread, botId, 'quiet', reply.replace(/^\s*ALL_CLEAR\b[\s:—-]*/, '').trim() || 'All clear', runId)
         : addMessage(thread, botId, isError || (code !== 0 && !stopped) ? 'error' : 'text', reply, runId, images);
+      // For the app's sounds: every chat hears that something it asked for is finished.
+      pcDone(runId); broadcast('run_end', { bot: botId, thread, run: runId, how: stopped ? 'stopped' : msg.kind === 'error' ? 'error' : 'done', asked: isUserSource(source) && !quiet });
       for (const h of afterRun) { try { h({ botId, thread, msg, depth, source, runId, stopped }); } catch (e) { console.error('afterRun', e.message); } }
 
       // Auto-compact: when this chat's context passes the threshold, compact it now (between messages),
@@ -926,7 +932,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
     if (!e.refused) console.error('run start', runId, e.stack || e);
     if (!procs.has(runId)) {
       q("UPDATE runs SET status='error', ended_at=unixepoch(), fail_reason=? WHERE id=? AND status IN ('queued','running')").run((e.refused ? 'refused: ' : 'crashed: ') + String(e.message || e).slice(0, 200), runId);
-      try { addMessage(thread, 'system', 'error', e.refused ? e.message : `Couldn’t start this task: ${e.message || e}`); } catch {}
+      try { addMessage(thread, 'system', 'error', e.refused ? e.message : `Couldn’t start this task: ${e.message || e}`); broadcast('run_end', { bot: botId, thread, run: runId, how: 'error', asked: isUserSource(source) && !quiet }); } catch {}
     }
     resolve();
   } });

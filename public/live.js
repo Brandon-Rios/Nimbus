@@ -5,11 +5,13 @@
 import { closestHtml } from './dom.js';
 import { character, moveMouth } from './voice.js';
 import { startRecording, cancelRecording, micError, toWav, base64 } from './dictation.js';
+import { sound, sounding } from './sounds.js';
 import { LiveText } from './dictation-live.js';
 import { Ear, interruption, difference, worthALook, loudness } from './live-rules.js';
 const NUDGE_MS = 3000, CAREFUL_MS = 700, HOLD_MS = 700, PRE = 5, DUCK = 0.2;
 let L = null;
 export const liveOn = () => !!L;
+export const liveThread = () => L?.thread || '';
 const BTN = (id, label, text, extra = '') => `<button class="live-btn ${extra}" data-l="${id}" aria-label="${label}" title="${label}" aria-pressed="false">${text}</button>`;
 const canShare = () => !!navigator.mediaDevices?.getDisplayMedia && !/Android|iPhone|iPad/i.test(navigator.userAgent);
 // opts: { api, thread, bot, character, toast, older } (older: voice mode without live, when the server can't do this)
@@ -32,6 +34,9 @@ export async function startLive(opts) {
         turn: 0, dead: 0, queue: [], playing: null, spoken: [], fetching: Promise.resolve(), out: null, gain: null, analyser: null, mouth: 0, thinking: false,
         nudge: null, waiting: false, view: null, kind: '', watch: false, shown: null, seen: null, shownAt: 0, eyes: null, live: false, rate: 48000, lock: null, tasks: new Map() };
     state('Starting…');
+    sound('calling');
+    l.ring = setInterval(() => { if (L === l)
+        sound('calling', { level: 0.7 }); }, 2000);
     el.addEventListener('click', (e) => { const b = closestHtml(e.target, '[data-l]'); if (b)
         press(l, b.dataset.l, b);
     else if (el.classList.contains('mini'))
@@ -58,9 +63,14 @@ export async function startLive(opts) {
         const { rate } = await startRecording({ onChunk: (c) => { if (L === l)
                 hear(l, c); }, onLost: () => { if (L === l) {
                 opts.toast('The microphone was disconnected.');
-                stopLive();
+                stopLive(true);
             } }, keepOn: true });
+        if (L !== l)
+            return;
         l.rate = rate;
+        clearInterval(l.ring);
+        l.up = true;
+        sound('call-start');
         state();
         l.lock = await navigator.wakeLock?.request('screen').catch(() => null);
         if (L !== l)
@@ -69,7 +79,7 @@ export async function startLive(opts) {
     catch (err) {
         if (L === l) {
             opts.toast(err?.name === 'NotAllowedError' || err?.name === 'NotFoundError' ? micError(err) : err.message);
-            stopLive();
+            stopLive(true);
         }
         return;
     }
@@ -92,17 +102,21 @@ export async function startLive(opts) {
     };
     requestAnimationFrame(tick);
 }
-export function stopLive() {
+export function stopLive(lost = false) {
     const l = L;
     if (!l)
         return;
     L = null;
+    clearInterval(l.ring);
+    clearInterval(l.pulse);
+    sound(lost ? 'call-lost' : l.up ? 'call-end' : 'mute');
+    // The voice fades out under the last sound, instead of being cut off.
     clearTimeout(l.nudge);
-    closeView(l);
+    closeView(l, true);
     cancelRecording();
     l.es?.close();
-    l.playing?.node.stop();
-    l.out?.close().catch(() => { });
+    l.gain?.gain.setTargetAtTime(0, l.out.currentTime, 0.06);
+    setTimeout(() => l.out?.close().catch(() => { }), 350);
     l.lock?.release().catch(() => { });
     if (l.id)
         l.api(`/api/live/${l.id}/end`, { method: 'POST' }).catch(() => { });
@@ -115,7 +129,20 @@ function state(text) {
         return;
     const s = l.utter ? 'hearing' : l.playing || l.queue.length ? 'speaking' : l.thinking ? 'thinking' : 'listening';
     l.el.dataset.state = s;
+    pulse(l, s === 'thinking' && l.up);
     l.el.querySelector('.live-state').textContent = text || (l.muted ? 'Muted' : { hearing: 'Listening…', speaking: 'Speaking', thinking: 'Thinking…', listening: 'Listening' }[s]);
+}
+// A soft pulse while the bot thinks, so a pause doesn't feel like a dropped call. Not for quick answers.
+function pulse(l, on) {
+    if (on === !!l.pulse)
+        return;
+    clearInterval(l.pulse);
+    l.pulse = null;
+    if (!on)
+        return;
+    const from = performance.now();
+    l.pulse = setInterval(() => { if (L === l && performance.now() - from < 30_000)
+        sound('thinking'); }, 1700);
 }
 const caption = (l, who, text) => { l.el.querySelector('.live-' + who).textContent = text; };
 function press(l, what, b) {
@@ -126,6 +153,7 @@ function press(l, what, b) {
     if (what === 'mute') {
         l.muted = !l.muted;
         mark(b, l.muted);
+        sound(l.muted ? 'mute' : 'unmute');
         if (l.muted && l.utter)
             finish(l);
         return state();
@@ -135,6 +163,7 @@ function press(l, what, b) {
             return l.toast('Turn on the camera or share your screen first');
         l.watch = !l.watch;
         l.shownAt = Date.now();
+        sound(l.watch ? 'watch-on' : 'watch-off');
         return mark(b, l.watch);
     }
     if (l.kind === what)
@@ -151,7 +180,7 @@ function hear(l, chunk) {
     l.el.style.setProperty('--level', Math.min(1, level * 12).toFixed(3));
     if (l.muted)
         return;
-    const was = l.ear.feed(level, ms, !!l.playing);
+    const was = l.ear.feed(level, ms, !!l.playing || sounding()); // a chime isn't someone talking
     if (was === 'start')
         begin(l);
     if (l.utter)
@@ -347,31 +376,42 @@ function listenForEvents(l) {
     on('ready', (d) => { for (const w of d.work)
         l.tasks.set(w.run, w.what); work(l); });
     on('work', (d) => { if (d.what)
-        l.tasks.set(d.run, d.what); if (d.ended)
-        l.tasks.delete(d.run); work(l); });
+        l.tasks.set(d.run, d.what); if (d.what && d.run)
+        sound('task-start'); if (d.ended) {
+        l.tasks.delete(d.run);
+        if (d.ended === 'done')
+            sound('task-done');
+        else if (d.ended === 'error')
+            sound('failed');
+    } work(l); });
     on('approval', () => { l.el.classList.add('mini'); l.toast('The bot needs your approval. It’s in the chat.'); }); // out of the way, still talking
     on('blind', () => l.toast('This model can’t see pictures, so it only listens'));
-    on('problem', (d) => { l.thinking = false; l.toast(d.text); state(); });
+    on('problem', (d) => { l.thinking = false; l.toast(d.text); sound('failed'); state(); });
     on('end', (d) => { if (d.why)
         l.toast(d.why); l.id = ''; stopLive(); });
     es.onerror = () => { if (L === l && es.readyState === 2) {
         l.toast('The call was cut off');
         l.id = '';
-        stopLive();
+        stopLive(true);
     } };
 }
 function work(l) {
-    const box = l.el.querySelector('.live-work');
-    box.hidden = !l.tasks.size;
-    box.textContent = l.tasks.size ? 'Working on: ' + [...l.tasks.values()].join(' · ') : '';
+    const box = l.el.querySelector('.live-work'), pc = l.pc === 'use' ? 'Using your PC' : l.pc === 'look' ? 'Looking at your PC' : '';
+    const text = [pc, l.tasks.size ? 'Working on: ' + [...l.tasks.values()].join(' · ') : ''].filter(Boolean).join(' · ');
+    box.hidden = !text;
+    box.textContent = text;
 }
+// The bot of this call started looking at or using the PC, or stopped.
+export function livePc(d) { const l = L; if (!l || d.thread !== l.thread)
+    return; l.pc = d.on ? d.kind : ''; work(l); }
 // ---------- camera and screen ----------
 async function openView(l, kind) {
     const media = navigator.mediaDevices;
     const stream = kind === 'screen' ? await media.getDisplayMedia({ video: { frameRate: 5 }, audio: false }) : await media.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } }, audio: false });
     if (L !== l)
         return stream.getTracks().forEach((t) => t.stop());
-    closeView(l);
+    closeView(l, true);
+    sound('view-on');
     l.view = stream;
     l.kind = kind;
     l.shown = l.seen = null;
@@ -386,7 +426,9 @@ async function openView(l, kind) {
         closeView(l); }); // stopped from the browser's own bar
     l.eyes = setInterval(() => watch(l), 1000);
 }
-function closeView(l) {
+function closeView(l, quiet = false) {
+    if (l.view && !quiet)
+        sound('view-off');
     clearInterval(l.eyes);
     l.view?.getTracks().forEach((t) => t.stop());
     l.view = null;

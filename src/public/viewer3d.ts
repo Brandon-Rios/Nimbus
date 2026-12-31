@@ -4,7 +4,7 @@
 import { closestHtml } from './dom.js';
 
 export type ModelFile = { id: string; name: string; size?: number; version?: number; doc?: number | null };
-type Opts = { versions?: ModelFile[]; onNote?: (note: { text: string; image: Blob }) => void; onSnapshot?: (images: { name: string; blob: Blob }[]) => void; compact?: boolean };
+type Opts = { versions?: ModelFile[]; onNote?: (note: { text: string; image: Blob }) => void; onSnapshot?: (images: { name: string; blob: Blob }[]) => void; compact?: boolean; inline?: boolean; onEnd?: () => void };
 const V = '/vendor/three/';
 const load = (p: string): Promise<any> => import(V + p);
 export const is3d = (name: string) => /\.(glb|gltf|obj|stl|ply|fbx)$/i.test(name || '');
@@ -95,13 +95,14 @@ const LIGHTS: Record<string, { name: string; env: number; sun: number; at: [numb
   side: { name: 'Side light', env: 0.1, sun: 4, at: [6, 1, 0], bg: 0x1a1c21 },
   flat: { name: 'White', env: 1.6, sun: 0.3, at: [0, 5, 5], bg: 0xf2f3f5 },
 };
-const VIEWS: Record<string, [number, number, number]> = { front: [0, 0.12, 1], right: [1, 0.12, 0], back: [0, 0.12, -1], left: [-1, 0.12, 0], top: [0.001, 1, 0.001], corner: [0.8, 0.55, 1] };
+const VIEWS: Record<string, [number, number, number]> = { front: [0, 0, 1], right: [1, 0, 0], back: [0, 0, -1], left: [-1, 0, 0], top: [0, 1, 0.0001], bottom: [0, -1, 0.0001], corner: [0.8, 0.55, 1] };
 
 async function makeScene(renderer: any) {
   const { T } = await libs(), { RoomEnvironment } = await load('environments/RoomEnvironment.js');
   const scene = new T.Scene(), pm = new T.PMREMGenerator(renderer), env = pm.fromScene(new RoomEnvironment(), 0.04).texture; pm.dispose();
   scene.environment = env; const sun = new T.DirectionalLight(0xffffff, 1.2); scene.add(sun);
-  const light = (k: string) => { const l = LIGHTS[k] || LIGHTS.studio; scene.environmentIntensity = l.env; sun.intensity = l.sun; sun.position.set(...l.at); scene.background = new T.Color(l.bg); };
+  // turn: the light goes around the model by this many degrees, from where the set-up puts it.
+  const light = (k: string, turn = 0) => { const l = LIGHTS[k] || LIGHTS.studio; scene.environmentIntensity = l.env; sun.intensity = l.sun; sun.position.set(...l.at).applyAxisAngle(new T.Vector3(0, 1, 0), (turn * Math.PI) / 180); scene.environmentRotation.y = (turn * Math.PI) / 180; scene.background = new T.Color(l.bg); };
   light('studio');
   return { scene, light, env };
 }
@@ -136,16 +137,17 @@ function uvTexture(T: any) {
 
 export async function mountViewer(el: HTMLElement, file: ModelFile, opts: Opts = {}): Promise<() => void> {
   const stop = new AbortController(); let dead = false; const undo: (() => void)[] = [];
-  const dispose = () => { if (dead) return; dead = true; stop.abort(); for (const f of undo.reverse()) try { f(); } catch { /* already gone */ } };
+  const dispose = () => { if (dead) return; dead = true; stop.abort(); for (const f of undo.reverse()) try { f(); } catch { /* already gone */ } opts.onEnd?.(); };
   const others = (opts.versions || []).filter((v) => v.id !== file.id && is3d(v.name));
-  el.innerHTML = `<div class="v3d${opts.compact ? ' compact' : ''}"><div class="v3d-bar" role="toolbar" aria-label="3D view">
+  el.innerHTML = `<div class="v3d${opts.compact ? ' compact' : ''}${opts.inline ? ' inline' : ''}"><div class="v3d-bar" role="toolbar" aria-label="3D view">
       <select data-v3="view" aria-label="Camera angle"><option value="">Angle</option>${Object.keys(VIEWS).map((k) => `<option value="${k}">${k[0].toUpperCase() + k.slice(1)}</option>`).join('')}</select>
       <select data-v3="shade" aria-label="Surface"><option value="full">Textured</option><option value="clay">Clay</option><option value="wire">Wireframe</option><option value="normal">Normals</option><option value="uv">UV checker</option></select>
       <select data-v3="light" aria-label="Lighting">${Object.entries(LIGHTS).map(([k, l]) => `<option value="${k}">${l.name}</option>`).join('')}</select>
+      <label class="v3d-sun" title="Move the light around the model">Light <input type="range" data-v3="sun" min="-180" max="180" step="1" value="0" aria-label="Light direction"></label>
       <button type="button" data-v3="scale" aria-pressed="false" title="Show a 1.8 m person and a 1 m grid">Scale</button>
-      <button type="button" data-v3="spin" aria-pressed="false">Turn</button>
+      <button type="button" data-v3="spin" aria-pressed="false" title="Let the model turn slowly by itself">Auto-spin</button>
       ${others.length ? `<select data-v3="compare" aria-label="Compare with another version"><option value="">Compare</option>${others.map((v) => `<option value="${esc(v.id)}">v${v.version || '?'}</option>`).join('')}</select>` : ''}
-      ${opts.onNote ? '<button type="button" data-v3="note" aria-pressed="false" title="Click a spot on the model and tell the bot what to change">Note</button>' : ''}
+      ${opts.onNote ? '<button type="button" data-v3="note" aria-pressed="false" title="Click a spot on the model and tell the bot what to change there">Mark a spot</button>' : ''}
       ${opts.onSnapshot ? '<button type="button" data-v3="shots" title="Send pictures from four fixed angles to the chat">4 angles</button>' : ''}
       <span class="v3d-anim" hidden><button type="button" data-v3="play" aria-pressed="true">Pause</button><select data-v3="clip" aria-label="Animation"></select><input type="range" data-v3="time" min="0" max="1" step="0.001" value="0" aria-label="Animation position"></span>
     </div><div class="v3d-stage" tabindex="0" aria-label="3D model ${esc(file.name)}. Drag to turn, scroll to zoom, right-drag to move."><div class="v3d-wait" role="status">Loading model…</div></div>
@@ -163,7 +165,7 @@ export async function mountViewer(el: HTMLElement, file: ModelFile, opts: Opts =
   const { scene, light, env } = await makeScene(renderer); undo.push(() => env.dispose());
   const cam = new T.PerspectiveCamera(40, 1, 0.01, 1000), ctl = new OrbitControls(cam, renderer.domElement); ctl.enableDamping = true; undo.push(() => ctl.dispose());
   type Side = { f: ModelFile; root: any; clips: any[]; mixer: any; box: any; stats: Stats; mats: Map<any, any> };
-  const sides: Side[] = []; let helper: any = null, action: any = null, playing = true, marker: any = null, picked: any = null, seq = 0, dirty = true;
+  const sides: Side[] = []; let helper: any = null, before: { at: any; look: any; near: number; far: number } | null = null, action: any = null, playing = true, marker: any = null, picked: any = null, seq = 0, dirty = true;
   const temp: any[] = []; undo.push(() => { for (const s of sides) { for (const [o, m] of s.mats) o.material = m; free(s.root); } temp.forEach((m) => m.dispose()); if (helper) free(helper); if (marker) free(marker); });
   const uv = uvTexture(T); undo.push(() => uv.dispose());
 
@@ -220,32 +222,45 @@ export async function mountViewer(el: HTMLElement, file: ModelFile, opts: Opts =
     sides.forEach((s, i) => { for (const o of sides) o.root.visible = o === s; const x = Math.floor((w / n) * i), cw = Math.floor(w / n); renderer.setViewport(x, 0, cw, h); renderer.setScissor(x, 0, cw, h); cam.aspect = cw / h; cam.updateProjectionMatrix(); renderer.render(scene, cam); });
     for (const s of sides) s.root.visible = true;
   }
+  // In a chat: it turns slowly until you touch it, rests while scrolled away, and the wheel or a swipe up and down keeps
+  // scrolling the chat until you have clicked into the view.
+  let seen = true;
+  if (opts.inline) {
+    ctl.enableZoom = false; renderer.domElement.style.touchAction = 'pan-y'; ctl.autoRotateSpeed = 1.4; ctl.autoRotate = !matchMedia('(prefers-reduced-motion: reduce)').matches; find('[data-v3="spin"]').setAttribute('aria-pressed', String(ctl.autoRotate));
+    stage.addEventListener('pointerdown', () => { ctl.enableZoom = true; ctl.autoRotate = false; find('[data-v3="spin"]').setAttribute('aria-pressed', 'false'); }, true);
+    stage.addEventListener('pointerleave', () => { ctl.enableZoom = false; });
+    const eye = new IntersectionObserver((l) => { seen = l[l.length - 1].isIntersecting; if (seen) dirty = true; }); eye.observe(stage); undo.push(() => eye.disconnect());
+  }
   const clock = new T.Clock(); let raf = 0;
   const tick = () => {
     if (dead) return; if (!el.isConnected || !stage.isConnected) return dispose(); raf = requestAnimationFrame(tick);
     const dt = clock.getDelta(), moved = ctl.update(dt);
     if (playing && action) { for (const s of sides) s.mixer?.update(dt); const t = find('[data-v3="time"]'); if (document.activeElement !== t) t.value = String(action.time / (action.getClip().duration || 1)); dirty = true; }
-    if (moved || dirty || ctl.autoRotate) { dirty = false; render(); }
+    if (seen && (moved || dirty || ctl.autoRotate)) { dirty = false; render(); }
   };
   undo.push(() => cancelAnimationFrame(raf));
   const ro = new ResizeObserver(resize); ro.observe(stage); undo.push(() => ro.disconnect());
 
   async function shots(size = 768): Promise<{ name: string; blob: Blob }[]> {
-    const out: { name: string; blob: Blob }[] = [], base = file.name.replace(/\.[^.]+$/, ''), c = new T.PerspectiveCamera(35, 1, 0.01, 1000), ratio = renderer.getPixelRatio(), hid = [helper, marker].filter((x) => x?.visible);
+    const taken: { name: string; pic: HTMLCanvasElement }[] = [], base = file.name.replace(/\.[^.]+$/, ''), c = new T.PerspectiveCamera(35, 1, 0.01, 1000), ratio = renderer.getPixelRatio(), hid = [helper, marker].filter((x) => x?.visible);
     hid.forEach((x) => { x.visible = false; }); renderer.setPixelRatio(1); renderer.setSize(size, size, false); renderer.setViewport(0, 0, size, size); renderer.setScissor(0, 0, size, size); if (sides[1]) sides[1].root.visible = false;
-    try { for (const k of ['corner', 'front', 'right', 'back']) { frame(T, c, sides[0].box, VIEWS[k]); renderer.render(scene, c); out.push({ name: `${base}-${k}.png`, blob: await toBlob(renderer.domElement) }); } }
-    finally { hid.forEach((x) => { x.visible = true; }); if (sides[1]) sides[1].root.visible = true; renderer.setPixelRatio(ratio); resize(); }
-    return out;
+    try { for (const k of ['corner', 'front', 'right', 'back']) { frame(T, c, sides[0].box, VIEWS[k]); renderer.render(scene, c); const pic = document.createElement('canvas'); pic.width = pic.height = size; pic.getContext('2d')!.drawImage(renderer.domElement, 0, 0); taken.push({ name: `${base}-${k}.png`, pic }); } }
+    finally { hid.forEach((x) => { x.visible = true; }); if (sides[1]) sides[1].root.visible = true; renderer.setPixelRatio(ratio); resize(); render(); }
+    // All drawn in one go and the view put back before the screen updates, so nobody sees it jump.
+    return Promise.all(taken.map(async (t) => ({ name: t.name, blob: await toBlob(t.pic) })));
   }
   const press = (k: string, on: boolean) => find(`[data-v3="${k}"]`)?.setAttribute('aria-pressed', String(on));
+  const spin = (on: boolean) => { ctl.autoRotate = on; press('spin', on); };
+  ctl.addEventListener('start', () => { find('[data-v3="view"]').value = ''; }); // dragged: no longer that angle
   let noting = false; const noteForm = find('.v3d-note') as HTMLFormElement;
   const note = (on: boolean) => { noting = on; press('note', on); stage.classList.toggle('noting', on); if (!on) { noteForm.hidden = true; if (marker) marker.visible = false; dirty = true; } };
 
   el.addEventListener('change', async (e) => {
     const t = e.target as HTMLSelectElement, k = t.dataset?.v3; if (!k || !sides[0]) return;
-    if (k === 'view' && VIEWS[t.value]) { cam.aspect = stage.clientWidth / sides.length / stage.clientHeight; frame(T, cam, whole(), VIEWS[t.value], ctl.target); t.value = ''; dirty = true; }
+    // Stop the spin and what is left of a drag first, or the model turns away from the angle you picked.
+    if (k === 'view' && VIEWS[t.value]) { spin(false); before = null; if (helper) { helper.visible = false; press('scale', false); } ctl.enableDamping = false; ctl.update(); ctl.enableDamping = true; cam.aspect = stage.clientWidth / sides.length / stage.clientHeight; frame(T, cam, whole(), VIEWS[t.value], ctl.target); dirty = true; }
     if (k === 'shade') shade(t.value);
-    if (k === 'light') { light(t.value); dirty = true; }
+    if (k === 'light') { light(t.value, Number(find('[data-v3="sun"]').value)); dirty = true; }
     if (k === 'clip') clip(Number(t.value));
     if (k === 'compare') {
       const mine = ++seq, old = sides[1]; if (old) { sides.length = 1; for (const [o, m] of old.mats) o.material = m; scene.remove(old.root); free(old.root); }
@@ -256,14 +271,18 @@ export async function mountViewer(el: HTMLElement, file: ModelFile, opts: Opts =
       cam.aspect = stage.clientWidth / sides.length / stage.clientHeight; frame(T, cam, whole(), VIEWS.corner, ctl.target); drawStats(); dirty = true;
     }
   });
-  el.addEventListener('input', (e) => { const t = e.target as HTMLInputElement; if (t.dataset?.v3 === 'time' && action) { const at = Number(t.value) * action.getClip().duration; for (const s of sides) if (s.mixer) s.mixer.setTime(at); playing = false; press('play', false); find('[data-v3="play"]').textContent = 'Play'; dirty = true; } });
+  el.addEventListener('input', (e) => { const t = e.target as HTMLInputElement; if (t.dataset?.v3 === 'sun') { light(find('[data-v3="light"]').value, Number(t.value)); dirty = true; return; } if (t.dataset?.v3 === 'time' && action) { const at = Number(t.value) * action.getClip().duration; for (const s of sides) if (s.mixer) s.mixer.setTime(at); playing = false; press('play', false); find('[data-v3="play"]').textContent = 'Play'; dirty = true; } });
   el.addEventListener('click', async (e) => {
     const b = closestHtml(e.target, 'button[data-v3]') as HTMLButtonElement | null; if (!b || !sides[0]) return; const k = b.dataset.v3;
-    if (k === 'spin') { ctl.autoRotate = !ctl.autoRotate; press('spin', ctl.autoRotate); dirty = true; }
+    if (k === 'spin') { spin(!ctl.autoRotate); if (ctl.autoRotate) find('[data-v3="view"]').value = ''; dirty = true; }
     if (k === 'play') { playing = !playing; press('play', playing); b.textContent = playing ? 'Pause' : 'Play'; if (action) action.paused = false; }
     if (k === 'scale') {
       if (!helper) { helper = new T.Group(); const box = whole(), s = box.getSize(new T.Vector3()), span = Math.max(4, Math.ceil(Math.max(s.x, s.z) * 1.5)), p = person(T); p.position.set(box.max.x + 0.5, box.min.y, box.getCenter(new T.Vector3()).z); const g = new T.GridHelper(span, Math.min(200, span), 0x5b6675, 0x3a414c); g.position.y = box.min.y; helper.add(p, g); helper.visible = false; scene.add(helper); }
-      helper.visible = !helper.visible; press('scale', helper.visible); if (helper.visible) frame(T, cam, whole().union(new T.Box3().setFromObject(helper.children[0])), VIEWS.corner, ctl.target); dirty = true;
+      helper.visible = !helper.visible; press('scale', helper.visible);
+      // On: step back so the person fits. Off: return to the view you had, or a small model stays a dot in the distance.
+      if (helper.visible) { find('[data-v3="view"]').value = ''; before = { at: cam.position.clone(), look: ctl.target.clone(), near: cam.near, far: cam.far }; frame(T, cam, whole().union(new T.Box3().setFromObject(helper.children[0])), VIEWS.corner, ctl.target); }
+      else if (before) { cam.position.copy(before.at); ctl.target.copy(before.look); cam.near = before.near; cam.far = before.far; cam.updateProjectionMatrix(); cam.lookAt(before.look); before = null; }
+      dirty = true;
     }
     if (k === 'note') note(!noting);
     if (k === 'note-x') note(false);
@@ -343,6 +362,38 @@ async function fill(el: HTMLElement) {
 const CUBE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8 20 7.2v9.6l-8 4.4-8-4.4V7.2z"/><path d="M4 7.2l8 4.4 8-4.4M12 11.6v9.6"/></svg>';
 export { CUBE };
 export const thumbSlot = (f: ModelFile) => `<span class="m3d-thumb" data-m3d="${esc(f.id)}" data-m3d-name="${esc(f.name)}" data-m3d-size="${f.size || 0}">${CUBE}</span>`;
+// ---------- models in a chat ----------
+// The card shows the model's picture, then the live view by itself once it is on screen. Browsers allow only a few 3D views
+// at a time, so the ones used longest ago go back to their picture; a click brings any of them to life again.
+type ChatOpts = Pick<Opts, 'onNote'>;
+const cards = new Map<string, { el: HTMLElement; stop: () => void; at: number }>(), closed = new Set<string>();
+const small = () => matchMedia('(max-width: 700px), (pointer: coarse)').matches;
+export const chatModel = (f: ModelFile, key: string) => `<div class="m3d-chat" data-m3d-chat="${esc(key)}" data-id="${esc(f.id)}" data-name="${esc(f.name)}" data-size="${f.size || 0}" data-version="${f.version || ''}"><button type="button" class="m3d-start" data-m3d-start aria-label="Show ${esc(f.name)} in 3D">${thumbSlot(f)}<span class="m3d-go">${CUBE} View in 3D</span></button></div>`;
+let chatOpts: ChatOpts = {};
+const asCard = (c: HTMLElement): ModelFile => ({ id: c.dataset.id!, name: c.dataset.name!, size: Number(c.dataset.size) || 0, version: Number(c.dataset.version) || undefined });
+function rest(key: string) { const c = cards.get(key); if (!c) return; cards.delete(key); c.stop(); if (c.el.isConnected) { closed.add(key); c.el.outerHTML = chatModel(asCard(c.el), key); } }
+async function start(el: HTMLElement) {
+  const key = el.dataset.m3dChat!; if (cards.has(key)) return;
+  const me = { el, stop: () => {}, at: Date.now() }; cards.set(key, me); closed.delete(key);
+  for (const [k, c] of cards) if (!c.el.isConnected) { cards.delete(k); c.stop(); }
+  while (cards.size > (small() ? 1 : 3)) rest([...cards].filter(([k]) => k !== key).sort((a, b) => a[1].at - b[1].at)[0][0]);
+  const stop = await mountViewer(el, asCard(el), { inline: true, onNote: chatOpts.onNote, onEnd: () => { if (cards.get(key) === me) cards.delete(key); } }); if (cards.get(key) === me) me.stop = stop; else stop();
+}
+const chatEye = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((list) => { for (const it of list) {
+  const el = it.target as HTMLElement, key = el.dataset.m3dChat!; if (!it.isIntersecting || !el.isConnected) continue; chatEye!.unobserve(el);
+  if (!closed.has(key) && Number(el.dataset.size) <= (small() ? 15 : 60) * 1048576) start(el); // big ones wait for a click
+} }, { threshold: 0.35 });
+export function watchChatModels(opts: ChatOpts) {
+  chatOpts = opts;
+  document.addEventListener('click', (e) => { const b = closestHtml(e.target, '[data-m3d-start]'), c = b && closestHtml(b, '[data-m3d-chat]'); if (c) { e.preventDefault(); start(c); } });
+  document.addEventListener('pointerdown', (e) => { const c = closestHtml(e.target, '[data-m3d-chat]'), on = c && cards.get(c.dataset.m3dChat!); if (on) on.at = Date.now(); }, true);
+  const scan = (n: ParentNode) => n.querySelectorAll<HTMLElement>('[data-m3d-chat]:not([data-on])').forEach((x) => {
+    // The chat was drawn again: the view you were turning moves over as it is.
+    const on = cards.get(x.dataset.m3dChat!); if (on && on.el !== x && !on.el.isConnected) { x.replaceWith(on.el); return; }
+    x.dataset.on = '1'; chatEye?.observe(x);
+  });
+  scan(document); new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n instanceof Element && n.parentNode) scan(n.parentNode); }).observe(document.body, { childList: true, subtree: true });
+}
 // Any slot added anywhere on the page fills itself.
 export function watchThumbs() {
   const scan = (n: ParentNode) => n.querySelectorAll<HTMLElement>('[data-m3d]:not([data-m3d-on])').forEach((x) => { x.dataset.m3dOn = '1'; near?.observe(x); });

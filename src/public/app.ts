@@ -10,8 +10,9 @@ import { dashboard } from './dashboard.js';
 // Nimbus web app. Browser entry point.
 import { attachAutocorrect } from './autocorrect.js';
 import { THEMES, resolveTheme, applyThemeVars } from './themes.js';
-import { startVoice, voiceMessage } from './voice.js';
-import { startLive } from './live.js';
+import { startVoice, voiceMessage, voiceThread } from './voice.js';
+import { startLive, liveThread, livePc } from './live.js';
+import { initSounds, sound, soundsPane } from './sounds.js';
 import { LANGS, LANG_NAMES, uiLang, setUiLang, startI18n, setI18nNames } from './i18n.js';
 import { initPages, usagePage, statusPage, updatesPage, updateCard, whatsNew, searchPage, tour, friendly, setConnected, queueSend } from './pages.js';
 import { codeBack, initCode, codeSidebar, codeProject, codeThreadOpened, toggleCodePane, toggleBotTile, syncBotBtns, onCodeChanged, renderChanges, codeStepHtml, codeProjectModal, runInTerminal, botWorkspaceUpdate, CODE_ICON, CM, setCodeMode, codeModeSide, newCodeThread, codeDraftMain, codeDraftSend, deleteCodeProject } from './codeui.js';
@@ -22,7 +23,7 @@ import { initCodeReview } from './codereview.js';
 import { initAiTools, autoApprovePage, dreamPage, skillsPage, youPage, connectorsPage, memoryButton, cameraModal, voiceMode } from './aitools.js';
 import { renderLibrary } from './library.js';
 import { renderGallery, IMG_ICON } from './gallery.js';
-import { is3d, is3dSource, mountViewer, thumbSlot, watchThumbs, CUBE } from './viewer3d.js';
+import { is3d, is3dSource, mountViewer, thumbSlot, watchThumbs, watchChatModels, chatModel, CUBE } from './viewer3d.js';
 import { renderStudio, studioChanged } from './studio.js';
 import { renderAssets, assetsChanged, scanMoved, ASSET_ICON } from './assets.js';
 import { renderStorage, storageChanged } from './storage.js';
@@ -333,6 +334,7 @@ initJournal({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast,
 initWidgets({ api, esc, toast, bot, ICON });
 initImgFocus({ api, esc, toast });
 watchThumbs();
+watchChatModels({ onNote: (n) => noteOnModel(n) });
 // "Convert with Blender on my PC" on a .blend or USD file, in the side pane and in Files.
 document.addEventListener('click', async (e) => {
   const b = closestHtml(e.target, '[data-studio-convert]') as HTMLButtonElement | null; if (!b || b.disabled) return;
@@ -1187,12 +1189,17 @@ function renderFiles(m) {
         <a class="btn pill small primary" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">Open</a></div></div>`
     : isImage(f)
     ? `<span class="file-img-wrap"><a class="file-img" href="${fileUrl(f)}" target="_blank" rel="noopener" data-imf-open="${m.id}:${f.id}" title="Open to view, mark up or ask for changes"><img src="${fileUrl(f)}" alt="${esc(f.name)}" loading="lazy"></a>${m.author === 'user' ? `<button type="button" class="file-del" data-file-del="${m.id}:${f.id}" title="Delete this image" aria-label="Delete ${esc(f.name)}">${ICON.close}</button>` : ''}</span>`
-    : is3d(f.name) || is3dSource(f.name) ? `<div class="file-card m3d-card"><a href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}" aria-label="Open ${esc(f.name)}">${thumbSlot(f)}</a>
+    : is3d(f.name) ? `<div class="file-card m3d-live">${chatModel(f, `${m.id}:${f.id}`)}
+        <div class="fc-row">${CUBE}<span>${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small><a class="btn pill small" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">Open</a></div></div>`
+    : is3dSource(f.name) ? `<div class="file-card m3d-card"><a href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}" aria-label="Open ${esc(f.name)}">${thumbSlot(f)}</a>
         <div class="fc-row">${CUBE}<span>${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small><a class="btn pill small" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">Open</a></div></div>`
     : f.preview ? `<div class="file-card"><a href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}"><img src="${fileUrl(f.preview)}" alt="Preview of ${esc(f.name)}" loading="lazy"></a>
         <div class="fc-row">${ICON.file}<span>${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small><a class="btn pill small" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">Open</a></div></div>`
         : `<a class="file-chip" href="${fileUrl(f)}" data-view="${f.id}" data-doc="${f.doc || ''}">${ICON.file}<span>${esc(f.name)}</span><small>${f.version > 1 ? `v${f.version} · ` : ''}${fmtSize(f.size)}</small></a>`).join('')}</div>`;
 }
+const modelComposer = () => { const c = $('#msg'); if (!c) toast('Open a chat first, then add your note'); return c as HTMLTextAreaElement | null; };
+// A spot clicked on a 3D model, with what to change there: it joins the message you are writing.
+function noteOnModel({ text, image }) { const c = modelComposer(); if (!c) return; c.value = (c.value.trim() ? c.value.trimEnd() + '\n\n' : '') + text; autosize(c); addFiles([new File([image], 'note-on-model.png', { type: 'image/png' })]); c.focus(); toast('Added to your message'); }
 const isHtml = (f) => /\.html?$/i.test(f.name) || f.type === 'text/html';
 function fmtSize(n) { return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
 
@@ -1594,6 +1601,7 @@ window.nimbusShare = (share) => {
 
 // ---------- dictation ----------
 // The mic turns the message box into a dictation bar with a live waveform; words appear at the cursor as you talk.
+initSounds();
 initDictation({ api, toast, announce, autosize, buzz, icons: ICON, key: threadKey });
 
 // ---------- attachments ----------
@@ -2131,6 +2139,17 @@ function connect() {
     else if (m.thread === threadKey() && m.author !== 'user' && m.kind === 'text') announce(`${bot(m.author)?.name || 'Reply'}: ${String(m.body || '').replace(/[#*`>_]/g, '')}`);
     soon();
   });
+  // Sounds. "once" keeps several tabs or panes from all playing the same one.
+  es.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (['approval', 'stepin'].includes(m.kind) && m.author !== 'user') sound('ask', { once: 'ask' + m.id }); });
+  es.addEventListener('run_end', (e) => {
+    const d = JSON.parse(e.data); if (!d.asked || d.how === 'stopped' || [liveThread(), voiceThread()].includes(d.thread)) return; // a call has its own sounds
+    const here = d.thread === threadKey() && document.visibilityState === 'visible';
+    setTimeout(() => sound(d.how === 'error' ? 'failed' : here ? 'reply' : 'done', { once: 'run' + d.run }), here ? 0 : 150); // the window that shows the chat goes first
+  });
+  es.addEventListener('pc_use', (e) => {
+    const d = JSON.parse(e.data), name = !d.on ? 'pc-done' : d.kind === 'use' ? 'pc-use' : 'pc-look'; livePc(d);
+    if (d.thread === liveThread() || d.thread === threadKey()) sound(name, { once: `pc${d.run}${name}` });
+  });
   es.addEventListener('message_delete', (e) => {
     const { id } = JSON.parse(e.data);
     if (S.loadingThread) liveBuf.set(id, { id, deleted: true });
@@ -2172,7 +2191,7 @@ function connect() {
   es.addEventListener('assets_scan', (e) => { storageChanged(); scanMoved(JSON.parse(e.data)); });
   es.addEventListener('studio_changed', () => { studioChanged(); assetsChanged(); });
   es.addEventListener('studio_job', (e) => {
-    if (EMBED) return; const j = JSON.parse(e.data), text = j.status === 'done' ? `${j.title}: ${j.note || 'done'}` : j.status === 'error' ? `${j.title} failed: ${j.note}` : ''; if (!text) return;
+    if (EMBED) return; const j = JSON.parse(e.data), text = j.status === 'done' ? `${j.title}: ${j.note || 'done'}` : j.status === 'error' ? `${j.title} failed: ${j.note}` : ''; if (!text) return; sound(j.status === 'done' ? 'made' : 'failed', { once: 'job' + j.id });
     if (document.visibilityState === 'visible') toast(text.slice(0, 160), { type: j.status === 'done' ? 'ok' : 'bad', action: 'Open', onAction: () => openHome('studio') });
     else if ('Notification' in window && Notification.permission === 'granted') { const n = new Notification('3D Studio', { body: text, icon: '/icon-192.png', tag: 'studio-' + j.id }); n.onclick = () => { window.focus(); openHome('studio'); }; }
   });
@@ -3010,7 +3029,7 @@ document.addEventListener('submit', async (e) => {
   if (S.planFirst && text && S.current?.type === 'bot') { text = PLAN_TAG + text; S.planFirst = false; $('.plan-tg')?.classList.remove('on'); }
   const sendBtn = $('.composer .send');
   sendBtn?.classList.remove('launch'); void sendBtn?.offsetWidth; sendBtn?.classList.add('launch');
-  buzz(10);
+  buzz(10); sound('send');
   (ta as HTMLInputElement).value = ''; autosize(ta); $('#slash-hint')?.remove(); sessionDraft.delete(threadKey()); attachments = []; drawAttachments();
   try { await api(`/api/threads/${encodeURIComponent(threadKey())}/messages`, { method: 'POST', body: { text, files, ...(steer ? { steer: true } : {}) } }); kept.forEach((a) => a.preview && URL.revokeObjectURL(a.preview)); }
   catch (err) { if (err.offline) { queueSend(threadKey(), text, files); return; } (ta as HTMLInputElement).value = text; attachments = kept; drawAttachments(); sendError(err.message); }
@@ -3126,10 +3145,9 @@ async function drawViewer() {
     }
   }
   if (kind === 'model') {
-    const box = $('.viewer-3d', el), composer = () => { const c = $('#msg'); if (!c) toast('Open a chat first, then add your note'); return c as HTMLTextAreaElement | null; };
-    await mountViewer(box as HTMLElement, { ...f, version: f.version }, { versions: d?.versions || [],
-      onNote: ({ text, image }) => { const c = composer(); if (!c) return; c.value = (c.value.trim() ? c.value.trimEnd() + '\n\n' : '') + text; autosize(c); addFiles([new File([image], 'note-on-model.png', { type: 'image/png' })]); c.focus(); toast('Added to your message'); },
-      onSnapshot: (pics) => { if (composer()) addFiles(pics.map((p) => new File([p.blob], p.name, { type: 'image/png' }))); } });
+    const box = $('.viewer-3d', el);
+    await mountViewer(box as HTMLElement, { ...f, version: f.version }, { versions: d?.versions || [], onNote: noteOnModel,
+      onSnapshot: (pics) => { if (modelComposer()) addFiles(pics.map((p) => new File([p.blob], p.name, { type: 'image/png' }))); } });
   }
   if (kind === 'text') {
     const t = await fetch(fileUrl(f)).then((r) => r.text()).catch(() => '');
@@ -3887,7 +3905,7 @@ new MutationObserver(() => applyAsideFilter()).observe(document.getElementById('
 // ---------- Settings: one window, every setting in it ----------
 const SET_NAV: [string, [string, string, string, () => unknown][]][] = [
   ['Nimbus', [['features', 'Features', ICON.check, () => featuresPage()]]],
-  ['Personal', [['language', 'Language', ICON.globe, () => languageModal()], ['dictation', 'Dictation', ICON.mic, () => dictationModal()], ['notify', 'Notifications', ICON.bell, () => notifyPane()], ['shortcuts', 'Keyboard shortcuts', ICON.keyboard, () => shortcutsModal()], ['appearance', 'Appearance', ICON.gear, () => appearanceModal()]]],
+  ['Personal', [['language', 'Language', ICON.globe, () => languageModal()], ['dictation', 'Dictation', ICON.mic, () => dictationModal()], ['notify', 'Notifications', ICON.bell, () => notifyPane()], ['sounds', 'Sounds', ICON.bell, () => soundsPane({ modal, ICON })], ['shortcuts', 'Keyboard shortcuts', ICON.keyboard, () => shortcutsModal()], ['appearance', 'Appearance', ICON.gear, () => appearanceModal()]]],
   ['Accounts', [['claude', 'Claude account', ICON.plug, () => claudeModal()], ['usage', 'Usage', ICON.clock, () => usageModal()], ['localmodel', 'Local model host', ICON.monitor, () => localModelModal()], ['openai', 'ChatGPT plan', ICON.plug, () => providerModal('openai')], ['gemini', 'Google plan (Gemini)', ICON.plug, () => providerModal('gemini')], ['git', 'Git, Linear and Jira', ICON.plug, () => gitAccountsModal()], ['mfa', 'Two-factor sign-in', ICON.lock, () => mfaModal()]]],
   ['Bots', [['chats', 'Chats and limits', ICON.clock, () => serverModal('chats')], ['computers', 'Bot computers', ICON.monitor, () => serverModal('computers')], ['pc', 'Your PC', ICON.monitor, () => serverModal('pc')], ['autoapprove', 'Auto-approve', ICON.check, () => autoApprovePage()], ['dream', 'Self-review', ICON.book, () => dreamPage()], ['skills', 'Skills', ICON.box, () => skillsPage()], ['you', 'About you', ICON.book, () => youPage()], ['connectors', 'Custom connectors', ICON.plug, () => connectorsPage()]]],
   ['Automation', [['watchdog', 'Watchdog', ICON.monitor, () => watchdogPage()], ['routing', 'Model routing', ICON.plug, () => routingPage()], ['journal', 'Change journal', ICON.clock, () => journalPage()], ['playbooks', 'Playbooks', ICON.check, () => playbooksPage()], ['handoffs', 'Hand-offs', ICON.plug, () => chainsPage()], ['facts', 'Team memory', ICON.book, () => factsPage()], ['budgets', 'Budgets', ICON.clock, () => budgetsPage()]]],

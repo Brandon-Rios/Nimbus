@@ -1,4 +1,5 @@
 // Generated from src/public/voice.ts by npm run build. Edit the TypeScript source.
+import { sound } from './sounds.js';
 import { closestHtml } from './dom.js';
 import { critter } from './characters.js';
 // Voice mode: a hands-free spoken conversation with a bot, like the Claude app's voice chat.
@@ -78,6 +79,7 @@ export async function startVoice(opts) {
             stopVoice();
         if (b.dataset.v === 'mute') {
             V.muted = !V.muted;
+            sound(V.muted ? 'mute' : 'unmute');
             b.classList.toggle('off', V.muted);
             setState(V.state);
         }
@@ -114,6 +116,7 @@ export function stopVoice() {
         return;
     const v = V;
     V = null;
+    sound('call-end');
     clearTimeout(v.thinkTimer);
     v.audio?.pause();
     v.node.disconnect();
@@ -203,6 +206,7 @@ async function endClip() {
     }
 }
 // Called by the app for every new chat message.
+export const voiceThread = () => V?.thread || '';
 export function voiceMessage(m) {
     if (!V || m.thread !== V.thread || m.author === 'user' || m.kind !== 'text' || !m.body?.trim())
         return;

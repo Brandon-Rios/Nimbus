@@ -4,7 +4,7 @@
 
 Open a bot from **Conversations** or the sidebar and type. While it works, the **live trace** shows each step: files it reads, commands it runs, pages it opens. The label at the top says what it's doing right now, and the reply appears as it is written. (ChatGPT, Gemini and local model bots still show theirs once it's finished.)
 
-- **3D work** ends with a **Result** under the reply: the last picture the bot took in the app, with other angles if it took them. Click one to look through every picture from that job.
+- **3D work** ends with a **Result** under the reply: the last picture the bot took in the app, with other angles if it took them. Click one to look through every picture from that job. A finished model is there too, as a [3D view you can turn](3d-studio.md#look-at-a-3d-model).
 - **New chat** starts fresh. The bot keeps its memory.
 - **Threads** keep separate topics apart in one bot.
 - **Attach files** with the paperclip, by pasting, or by dropping them on the chat. You can attach up to 10 files of up to 20 MB each.
@@ -58,6 +58,17 @@ Press the **wave** button in a bot's chat and just talk. Nimbus keeps listening 
 Risky steps still wait for you to press **Approve**. Saying "yes" isn't enough. What you both say is saved in the chat.
 
 A small, fast model does the talking (Claude Haiku, or your own model for Local bots), and the bot's own model does the work. Your voice is turned into text on your Nimbus server. The text and any pictures go to the model. Live mode uses some of your Claude plan, more with 👁 on. Headphones help if the bot keeps hearing itself.
+
+## Sounds
+
+Nimbus plays short, soft sounds that belong together: rising when something starts or turns on, falling when it ends or turns off.
+
+- **Live calls**: calling, starting, ending or losing a call, mute, camera and screen, a task handed over or finished, and a soft pulse while the bot thinks. You also hear when a bot looks at your PC, takes control of it, and is done with it. The call shows the same in words.
+- **Finished replies**: a light note in the chat you have open, a fuller one when another chat finishes, and one for pictures, videos and models from the 3D Studio queue. Automations stay silent.
+- **Needs you**: a bot waits for you, or something you asked for failed.
+- **Small touches**: sending a message, and dictation going on and off.
+
+Turn each group on or off, set the volume and try every sound under **Settings → Sounds**. It's set for each device. Browsers stay silent until you've clicked or typed on the page once.
 
 ## Usage strip
 

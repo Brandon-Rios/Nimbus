@@ -1,3 +1,4 @@
+import { sound } from './sounds.js';
 import { closestHtml } from './dom.js';
 import { critter } from './characters.js';
 // Voice mode: a hands-free spoken conversation with a bot, like the Claude app's voice chat.
@@ -65,7 +66,7 @@ export async function startVoice(opts) {
   el.addEventListener('click', (e) => {
     const b = closestHtml(e.target, '[data-v]'); if (!b) return;
     if (b.dataset.v === 'end') stopVoice();
-    if (b.dataset.v === 'mute') { V.muted = !V.muted; b.classList.toggle('off', V.muted); setState(V.state); }
+    if (b.dataset.v === 'mute') { V.muted = !V.muted; sound(V.muted ? 'mute' : 'unmute'); b.classList.toggle('off', V.muted); setState(V.state); }
   });
   node.onaudioprocess = (e) => onAudio(e.inputBuffer.getChannelData(0));
   src.connect(node); node.connect(ctx.destination);
@@ -92,7 +93,7 @@ export async function startVoice(opts) {
 
 export function stopVoice() {
   if (!V) return;
-  const v = V; V = null;
+  const v = V; V = null; sound('call-end');
   clearTimeout(v.thinkTimer);
   v.audio?.pause();
   v.node.disconnect(); v.stream.getTracks().forEach((t) => t.stop()); v.ctx.close();
@@ -158,6 +159,7 @@ async function endClip() {
 }
 
 // Called by the app for every new chat message.
+export const voiceThread = () => V?.thread || '';
 export function voiceMessage(m) {
   if (!V || m.thread !== V.thread || m.author === 'user' || m.kind !== 'text' || !m.body?.trim()) return;
   if (V.state !== 'thinking' && V.state !== 'speaking') return; // you're already talking again

@@ -24,6 +24,7 @@ import * as CompSetup from './computersetup.js';
 import os from 'node:os';
 import { redact } from './redact.js';
 import { addClient, broadcast, watch, appId } from './events.js';
+import { usingPc, kindOf } from './pcuse.js';
 import { createSync } from './statesync.js';
 import { liveReplies } from './livereply.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -540,7 +541,8 @@ route('POST', '/api/hook/pc', async (req, res) => {
             return json(res, 400, { error: e.message });
         }
     }
-    const r = await PC.sendJob(pc.id, { bot: botName, cmd, args: a });
+    const over = usingPc(run, kindOf(cmd)); // the user hears and sees it
+    const r = await PC.sendJob(pc.id, { bot: botName, cmd, args: a }).finally(over);
     if (r.ok && r.data && (cmd === 'read' || cmd === 'screenshot')) {
         r.saved = PC.saveForBot(run.bot_id, cmd === 'screenshot' ? `screen-${Date.now()}.${r.ext || 'jpg'}` : path.win32.basename(String(args.path || 'file')), r.data);
         delete r.data;

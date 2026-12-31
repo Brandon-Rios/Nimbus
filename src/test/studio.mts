@@ -236,6 +236,11 @@ async function main() {
     await test('materials and textures are saved as their own kinds', async () => {
       const m = txt(await call(w, 'nimbus_save_asset', { kind: 'material', name: 'Wood' })), t = txt(await call(w, 'nimbus_save_asset', { kind: 'texture', name: 'Bark' })); wood = idOf(m); eq((await good('GET', '/api/studio/assets/' + wood)).kind, 'material', m); const x = await good('GET', '/api/studio/assets/' + idOf(t)); eq(x.kind, 'texture', t); eq(x.file.name, 'T_Bark.png');
     });
+    await test('a bot can put a model in the chat as a 3D view', async () => {
+      const show = (args: object) => req('POST', '/api/hook/studio', { cmd: 'show', args }, w.h), last = () => db.prepare("SELECT body, files FROM messages WHERE run_id=? AND files<>'[]' ORDER BY id DESC LIMIT 1").get(w.id) as any;
+      const r = await show({ id: model, caption: 'The barrel' }); eq(r.status, 200, JSON.stringify(r.json)); eq(last().body, 'The barrel'); eq(JSON.parse(last().files)[0].name, 'SM_OakBarrel.glb');
+      eq((await show({ file: shot })).status, 400, 'nor has a picture'); eq((await show({ file: '/etc/passwd' })).status, 400, 'only its own files');
+    });
     await test('saving again as a new version keeps one asset', async () => { const n = (await lib()).all, t = txt(await call(w, 'nimbus_save_asset', { kind: 'model', name: 'Oak barrel', objects: ['Barrel'], asset_id: model })); eq(idOf(t), model, t); eq((await lib()).all, n); eq((await good('GET', '/api/filedocs/' + (await good('GET', '/api/studio/assets/' + model)).doc)).versions.length, 2); });
     await test('what can’t be saved says why', async () => { const no = async (v: object) => txt(await call(w, 'nimbus_save_asset', v)); ok(/no object called Missing/.test(await no({ kind: 'model', name: 'Missing' })), 'missing'); ok(/what kind/.test(await no({ kind: 'video', name: 'x' })), 'kind'); ok(/a name/.test(await no({ kind: 'model' })), 'name'); });
     await test('another bot finds it and brings it into Blender', async () => {

@@ -1,6 +1,7 @@
 // Generated from src/public/dictation-ui.ts by npm run build. Edit the TypeScript source.
 // The dictation bar in the message box: cancel, a waveform that follows the microphone, the time, and accept. Words
 // appear at the cursor while you talk. Listening is dictation.js; turning it into text as you go is dictation-live.js.
+import { sound } from './sounds.js';
 import { startRecording, startMeter, cancelRecording, browserDictation, canBrowserDictate, micError, toWav, base64 } from './dictation.js';
 import { LiveText, placeText } from './dictation-live.js';
 let X = null; // { api, toast, announce, autosize, buzz, icons, key }
@@ -51,6 +52,7 @@ export async function toggleDictation() {
             await listenInBrowser(d);
         if (D !== d)
             return;
+        sound('mic-on');
         setPhase(d, 'listening');
         d.started = d.stepAt = performance.now();
         setNote('');
@@ -110,6 +112,7 @@ export async function finishDictation(quiet = false) {
     if (d.phase === 'starting')
         return cancelDictation();
     X.buzz(10);
+    sound('mic-off');
     setPhase(d, 'finishing');
     cancelAnimationFrame(d.frame);
     cancelRecording();
@@ -172,8 +175,10 @@ export function cancelDictation(quiet = false) {
     d.browser?.abort();
     show(d, '');
     close(d);
-    if (!quiet)
+    if (!quiet) {
+        sound('mic-off');
         X.announce('Dictation cancelled');
+    }
 }
 // Leaving the chat: the microphone goes off, and the words so far stay in that chat's box.
 export function leaveDictation() {

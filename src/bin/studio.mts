@@ -8,6 +8,7 @@ const HELP = `Usage: node studio.mjs <command> [args]
   assets [words] [--kind model|material|texture|image|video|audio|light]   search the user's saved assets
   asset <id>                            copy an asset into ./studio/
   add <file> --source "…" --license "…" [--kind K] [--url U] [--tags "a, b"] [--prompt "…"]   put a finished file on the Assets page
+  show <asset id or model file> [--caption "…"]     put a 3D model in this chat as a live view the user can turn (GLB is best)
   make image|video "<prompt>" [--image <file or asset id>] [--seed N] [--at 2030-01-31T22:00]     WanGP on the user's PC
   make model --image <file or asset id> [--name SM_Chair]    a textured 3D model from a picture of one object
   make texture --mesh <file or asset id> --image <file or asset id>
@@ -27,6 +28,7 @@ const file = (f?: string) => (f && !/^#?\d+$/.test(f) ? path.resolve(f) : f), ne
 let args: Record<string, unknown> = { ...opt };
 switch (cmd) {
   case 'check': case 'add': need(1); args.file = path.resolve(a[0]); break;
+  case 'show': need(1); args = /^#?\d+$/.test(a[0]) ? { ...args, id: a[0].replace(/^#/, '') } : { ...args, file: path.resolve(a[0]) }; break;
   case 'assets': case 'find': args.q = a.join(' '); break;
   case 'asset': case 'job': case 'cancel': case 'get': need(1); args.id = a[0].replace(/^#/, ''); break;
   case 'make': need(1); args = { ...args, kind: a[0], prompt: a.slice(1).join(' '), image: file(opt.image), mesh: file(opt.mesh) }; break;

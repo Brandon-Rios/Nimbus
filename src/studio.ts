@@ -7,11 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { db, q, botDir, DATA_DIR, getSetting, setSetting } from './db.js';
 import { broadcast } from './events.js';
+import { usingPc } from './pcuse.js';
 import { featureOn, onFeature } from './features.js';
-import { UPLOADS, readUpload, uploadPath, saveUpload, saveUploadFile, addVersion, getDoc, safeName } from './files.js';
+import { UPLOADS, readUpload, uploadPath, saveUpload, saveUploadFile, addVersion, getDoc, safeName, botFileLimit } from './files.js';
+import { finishedModel } from './chatmodels.js';
 import { addMessage, runBot, stopRun, afterRun } from './runner.js';
 import { createThread } from './threads.js';
-import { inspect, check, report, cleanRules, packGltf, isModel, CONVERT_RE, DEFAULT_RULES, type Rules } from './models3d.js';
+import { inspect, check, report, cleanRules, packGltf, isModel, MODEL_RE, CONVERT_RE, DEFAULT_RULES, type Rules } from './models3d.js';
 import * as PC from './pc.js';
 import * as Apps from './pcapps.js';
 import { KINDS as ASSET_KINDS, MAP_LABELS, MAP_NAMES, PC_FOLDER, saveScript, useScript, listScript, answer } from './assettools.js';
@@ -22,7 +24,7 @@ import { registerAssetSetup } from './assetsetup.js';
 import { registerShots } from './shots.js';
 import { openBlend } from './openblend.js';
 import { getFromUnreal, linked as unrealLinked, linkUnreal, registerUnreal, sendToUnreal } from './unreal.js';
-import { STUDIO_APPS, studioApp, studioAsk, studioHeavy } from './studioapps.js';
+import { STUDIO_APPS, studioApp, studioAsk, studioHeavy, studioReads } from './studioapps.js';
 import { isCraft } from './craftapps.js';
 
 db.exec(`
@@ -360,18 +362,21 @@ function saveFiles(at: Apps.At, a: Save, stem: string, got: Got[]) {
   const parts = more.map((m) => ({ doc: store(called(m), m.file, author, false, a.kind), label: labelOf(m) }));
   return keep(called(main), main.file, { kind: a.kind, source: studioApp(at.app)!.name, prompt: a.description, tags: a.tags, license: LICENSE, project: projectOf(at.run.thread), parts }, author);
 }
+// A finished model shows under the bot's reply as a 3D view (chatmodels.ts). Tells the bot so.
+const inChat = (run: number, x: { kind: string; file: { id: string; name: string }; parts?: { id: string; name: string }[] }) =>
+  x.kind === 'model' && [x.file, ...(x.parts || [])].some((f) => finishedModel(run, f)) ? ['It appears under your reply in this chat as a live 3D view the user can turn, zoom and relight.'] : [];
 Apps.assetHooks.call = async (at, name, a) => {
   if (name === 'nimbus_find_assets') { syncMade(); return assets(text(a.query, 200), ASSET_KINDS.includes(a.kind) ? a.kind : '', 40).map(line).join('\n') || 'Nothing found.'; }
   if (name === 'nimbus_save_asset') {
     const kind = String(a.kind), blender = at.app === 'blender'; if (!text(a.name, 100)) throw err('Give it a name'); if (!(blender ? ['model', 'material', 'texture'] : ASSET_KINDS).includes(kind)) throw err('Say what kind it is');
     const want: Save = { ...a, kind, name: text(a.name, 100) }; let r: Awaited<ReturnType<typeof saveFromBlender>>;
     if (blender) r = await saveFromBlender(at, want);
-    else if (at.app === 'unreal' && /^\/Game\//.test(text(a.file, 400))) return `Saved to Assets: ${line(await getFromUnreal(text(a.file, 400).split('.')[0], `bot:${at.run.bot_id}`, { ...(a.tags ? { tags: text(a.tags, 300) } : {}), ...(a.description ? { prompt: text(a.description, 4000) } : {}), project: projectOf(at.run.thread) }) as any)}`;
+    else if (at.app === 'unreal' && /^\/Game\//.test(text(a.file, 400))) { const x = await getFromUnreal(text(a.file, 400).split('.')[0], `bot:${at.run.bot_id}`, { ...(a.tags ? { tags: text(a.tags, 300) } : {}), ...(a.description ? { prompt: text(a.description, 4000) } : {}), project: projectOf(at.run.thread) }) as any; return [`Saved to Assets: ${line(x)}`, ...inChat(at.run.id, x)].join('\n'); }
     else {
       const p = text(a.file, 1000), ext = path.win32.extname(p).toLowerCase(); if (!/^\.(glb|gltf|obj|fbx|stl|ply|blend|usd[acz]?|uasset|sbsar|spp|hip\w*|m[ab]|png|jpe?g|webp|gif|tga|tiff?|bmp|exr|hdr|psd|mp4|webm|mov|wav|mp3|flac|ogg|mat|mtl|mtlx|3mf|sbs|tres|unitypackage|svg|pdf|docx|xlsx|pptx|dxf|dwg|mid)$/.test(ext)) throw err('That kind of file can’t be saved as an asset');
       const got = await Apps.pcReadBig(at.pc, p, at.bot); try { r = { asset: saveFiles(at, want, fileStem(want.name), [{ ext, file: got.file }]), notes: [] }; } finally { fs.rmSync(got.file, { force: true }); }
     }
-    const c = r.asset.checked; return [`Saved to Assets: ${line(r.asset)}`, ...r.notes, c && !c.ok ? 'Checks: ' + c.findings.filter((f) => f.level === 'fail').map((f) => f.text).join(' ') : ''].filter(Boolean).join('\n');
+    const c = r.asset.checked; return [`Saved to Assets: ${line(r.asset)}`, ...inChat(at.run.id, r.asset), ...r.notes, c && !c.ok ? 'Checks: ' + c.findings.filter((f) => f.level === 'fail').map((f) => f.text).join(' ') : ''].filter(Boolean).join('\n');
   }
   if (at.app === 'unreal' && !a.format && (await unrealLinked())) { const r = await sendToUnreal(String(a.id).replace(/^#/, '')); return [`It is in the open project at ${r.asset} (${r.meshes ? `${r.meshes} mesh${r.meshes === 1 ? '' : 'es'}, ` : ''}${r.materials} material${r.materials === 1 ? '' : 's'}, ${r.textures} texture${r.textures === 1 ? '' : 's'}).`, ...r.notes].join(' '); }
   const x = needAsset(String(a.id).replace(/^#/, '')), blender = at.app === 'blender', all = [x.file, ...x.parts], ext = String(a.format || '').toLowerCase().replace(/^\.?/, '.');
@@ -672,7 +677,8 @@ export function registerStudio(route, { json, body, hookRun }) {
     const run = runOf(req); if (!run) return json(res, 403, { error: 'That run isn’t active' }); let b; try { b = await body(req, 40e6); } catch { return json(res, 400, { error: 'Unreadable message' }); }
     if (!b?.message || typeof b.message !== 'object') return json(res, 400, { error: 'No message' });
     const stop = new AbortController(); res.on('close', () => { if (!res.writableFinished) stop.abort(); });
-    const replies = await Apps.relay(run, String(b.app), b.message, stop.signal); if (!res.destroyed) json(res, 200, { replies });
+    const m = b.message, over = usingPc(run, m.method !== 'tools/call' ? null : studioReads(`mcp__${b.app}__${m.params?.name || ''}`, m.params?.arguments ?? {}) ? 'look' : 'use');
+    const replies = await Apps.relay(run, String(b.app), m, stop.signal).finally(over); if (!res.destroyed) json(res, 200, { replies });
   });
   route('POST', '/api/hook/studio', async (req, res) => {
     const run = runOf(req); if (!run) return json(res, 403, { error: 'That run isn’t active' });
@@ -696,7 +702,16 @@ async function botCmd(run, { cmd, args }) {
     case 'profiles': return { text: profiles().map((p) => rulesText(p.id) + (p.isDefault ? ' (default)' : '')).join('\n') };
     case 'assets': return { text: assets(text(a.q, 200), text(a.kind, 20), 40).map(line).join('\n') || 'Nothing found.' };
     case 'asset': { const x = needAsset(a.id), dir = path.join(botDir(run.bot_id), 'studio'); fs.mkdirSync(dir, { recursive: true }); fs.chmodSync(dir, 0o2770); const to = path.join(dir, safeName(x.file.name)); if (fs.lstatSync(to, { throwIfNoEntry: false })?.isSymbolicLink()) throw err('That name is a link in your folder'); fs.copyFileSync(pathOf(x), to); fs.chmodSync(to, 0o660); return { text: `${line(x)}\nSaved to ${to}${x.prompt ? '\nPrompt: ' + x.prompt : ''}` }; }
-    case 'add': { const f = botFile(run, a.file); if (!text(a.source, 80) || !text(a.license, 200)) throw err('Say where it came from and its licence: --source "…" --license "…"'); return { text: 'Added ' + line(keep(path.basename(f), f, { source: a.source, license: a.license, prompt: a.prompt, model: a.model, seed: a.seed, url: a.url, tags: a.tags, kind: ASSET_KINDS.includes(a.kind) ? a.kind : undefined, project: projectOf(run.thread) }, `bot:${run.bot_id}`)) }; }
+    case 'add': { const f = botFile(run, a.file); if (!text(a.source, 80) || !text(a.license, 200)) throw err('Say where it came from and its licence: --source "…" --license "…"'); const x = keep(path.basename(f), f, { source: a.source, license: a.license, prompt: a.prompt, model: a.model, seed: a.seed, url: a.url, tags: a.tags, kind: ASSET_KINDS.includes(a.kind) ? a.kind : undefined, project: projectOf(run.thread) }, `bot:${run.bot_id}`); return { text: ['Added ' + line(x), ...inChat(run.id, x as any)].join('\n') }; }
+    case 'show': {
+      const ids = a.id != null, x = ids ? needAsset(a.id) : null, file = x ? [x.file, ...x.parts].map((f) => readUpload(f.id)).find((f) => f && !f.missing && MODEL_RE.test(f.name)) : null;
+      if (ids && !file) throw err('That asset has no file the 3D view can open. Save or export it as GLB first.');
+      const real = ids ? '' : botFile(run, a.file); if (!ids && !MODEL_RE.test(real)) throw err('The 3D view opens GLB, glTF, OBJ, STL, PLY and FBX. Export it as GLB first.');
+      if (!ids && fs.statSync(real).size > botFileLimit(real)) throw err('That file is too big for the chat', 413);
+      const f = file || addVersion(run.thread, saveUploadFile(path.basename(real), real), `bot:${run.bot_id}`);
+      addMessage(run.thread, run.bot_id, 'text', text(a.caption, 500), run.id, [f]); broadcast('docs_changed', { thread: run.thread });
+      return { text: `${f.name} is in the chat as a live 3D view the user can turn, zoom and relight.` };
+    }
     case 'make': mayUse('wangp'); return { text: 'Queued ' + jobLine(make({ ...a, image: image(a.image), mesh: image(a.mesh) }, who)) + '\nThe result is posted in this chat when it is done; don’t wait for it.' };
     case 'queue': { mayUse(String(a.app)); return { text: 'Queued ' + jobLine(queueCall(a, who)) }; }
     case 'jobs': return { text: jobs(25).map(jobLine).join('\n') || 'The queue is empty.' };
