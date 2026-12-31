@@ -66,11 +66,14 @@ bash nimbus-install.sh</code></pre>
 <section class="wrap demo" id="demo">
   <h2>See a team open a coffee shop</h2>
   <div class="player">
-  <video controls preload="none" playsinline poster="img/og.jpg" width="1920" height="1080" src="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4">
+  <video controls preload="none" playsinline poster="img/og.jpg" width="1920" height="1080">
+    <source src="nimbus-demo.mp4" type="video/mp4">
+    <source src="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4" type="video/mp4">
     <a href="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4">Watch the demo video</a>
   </video>
   <button type="button" id="play" aria-label="Play the demo video" hidden><svg viewBox="0 0 12 12" width="60" height="60" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M3 1h2v1h2v1h1v1h1v1h1v2H9v1H8v1H7v1H5v1H3z"/></svg></button>
   </div>
+  <p id="vfail" role="status" hidden>The video couldn't load here. <a href="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4" target="_blank" rel="noopener">Open it in a new tab</a>.</p>
   <p class="fine">1:42, with sound. This is the real app with a made-up shop. Bot replies are simulated and it's sped up.</p>
 </section>
 
@@ -167,8 +170,17 @@ bash nimbus-install.sh</code></pre>
   // The browser's own play button is small, and clicking the picture does nothing before the video loads.
   const video = document.querySelector('video'), play = document.getElementById('play');
   play.hidden = false;
-  play.onclick = () => { video.play(); video.focus(); };
-  video.onplay = () => { play.hidden = true; };
+  const vfail = document.getElementById('vfail');
+  play.onclick = () => {
+    video.play().catch(() => {});
+    video.focus();
+    // The page tries its own copy first, then the CDN. If neither loads, offer a plain link.
+    const check = setInterval(() => {
+      if (video.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) vfail.hidden = false;
+      if (!vfail.hidden || play.hidden) clearInterval(check);
+    }, 500);
+  };
+  video.onplaying = () => { play.hidden = true; vfail.hidden = true; };
 
   const copy = document.getElementById('copy');
   copy.onclick = async () => {

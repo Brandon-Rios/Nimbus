@@ -1,11 +1,11 @@
 name: Website
 
-# Publishes the site/ folder, and nothing else, to GitHub Pages.
+# Publishes the site/ folder and the demo video, and nothing else, to GitHub Pages.
 # Needs Settings > Pages > Source set to "GitHub Actions" once.
 on:
   push:
     branches: [main]
-    paths: [site/**, .github/workflows/pages.yml]
+    paths: [site/**, docs/demo/nimbus-demo.mp4, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: cp docs/demo/nimbus-demo.mp4 site/
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
