@@ -3,13 +3,16 @@
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { createControl, type Ask } from '../deskcontrol.js';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url))), PORT = Number(process.env.NIMBUS_TEST_PORT) || 8861, BASE = `http://127.0.0.1:${PORT}`, PW = 'computers-test-pw';
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-computers-')), HOME = path.join(TMP, 'home'), TOKEN = 'helper-token-1234567890';
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-computers-')), HOME = path.join(TMP, 'home'), TOKEN = 'helper-token-1234567890', HOOK = 'hook-secret-for-tests-123456';
 let pass = 0; const failed: string[] = [], sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function test(name: string, fn: () => unknown) { try { await fn(); pass++; console.log('  ok  ', name); } catch (e: any) { failed.push(name); console.log('  FAIL', name, '-', e.message); } }
 const eq = (a: unknown, b: unknown, what = '') => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what} expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }, ok = (v: unknown, what: string) => { if (!v) throw new Error(what); };
@@ -40,7 +43,7 @@ const helper = http.createServer((req, res) => {
 await new Promise<void>((r) => helper.listen(0, '127.0.0.1', r)); const HELPER = `http://127.0.0.1:${(helper.address() as AddressInfo).port}`;
 
 let cookie = '', log = '';
-const server = spawn(process.execPath, ['--no-warnings', 'server.js'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME, PORT: String(PORT), NIMBUS_HTTPS_PORT: String(PORT + 1), NIMBUS_DESKTOP_PORT: String(PORT + 2), NIMBUS_DATA: path.join(TMP, 'data'), NIMBUS_PASSWORD: PW, CLAUDE_BIN: '/bin/false', NIMBUS_CLAUDE_PROXY_PORT: '0', NIMBUS_UPDATE_CHECK: 'off' } });
+const server = spawn(process.execPath, ['--no-warnings', 'server.js'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME, PORT: String(PORT), NIMBUS_HTTPS_PORT: String(PORT + 1), NIMBUS_DESKTOP_PORT: String(PORT + 2), NIMBUS_DATA: path.join(TMP, 'data'), NIMBUS_PASSWORD: PW, NIMBUS_HOOK_TOKEN: HOOK, CLAUDE_BIN: '/bin/false', NIMBUS_CLAUDE_PROXY_PORT: '0', NIMBUS_UPDATE_CHECK: 'off' } });
 for (const s of [server.stdout, server.stderr]) s.on('data', (d) => { log += d; });
 for (let i = 0; !/Nimbus HTTPS/.test(log); i++) { if (i > 150) throw new Error('server start\n' + log); await sleep(100); }
 async function req(method: string, p: string, body?: unknown, headers: Record<string, string> = {}, signedIn = true) {
@@ -95,6 +98,43 @@ try {
   await test('typing to the bot wakes its computer', async () => {
     const made = await req('POST', '/api/bots', { name: 'Desk', computer: true }); eq([made.status, made.json.id], [200, 1], JSON.stringify(made.json)); awake = false; await req('POST', '/api/threads/bot%3A1/warm', { draft: 'a' }); await sleep(300); ok(!awake, 'one letter is too soon');
     await req('POST', '/api/threads/bot%3A1/warm', { draft: 'open the site' }); for (let i = 0; i < 20 && !awake; i++) await sleep(50); ok(awake, 'still asleep'); wokenAt = 0;
+  });
+  // A task of bot 1, and what runs inside it: the real approval hook and the real step-in script.
+  const db = new DatabaseSync(execFileSync('find', [TMP, '-name', 'nimbus.db'], { encoding: 'utf8' }).trim()); db.exec('PRAGMA busy_timeout=3000');
+  const task = (bot: number) => Number(db.prepare("INSERT INTO runs (bot_id, thread, status, started_at) VALUES (?,?,'running',unixepoch())").run(bot, 'bot:' + bot).lastInsertRowid);
+  const run = task(1), inTask = (id: number) => ({ PATH: process.env.PATH, NIMBUS_URL: BASE, NIMBUS_RUN_ID: String(id), NIMBUS_HOOK_TOKEN: `${id}.${crypto.createHmac('sha256', HOOK).update(String(id)).digest('hex')}` });
+  function start(file: string, args: string[], id = run, input = '') {
+    const c = spawn(process.execPath, [path.join(ROOT, file), ...args], { env: inTask(id) }), o = { out: '', over: false, kill: () => c.kill(), done: null as unknown as Promise<string> };
+    c.stdout.on('data', (d) => { o.out += d; }); c.stderr.on('data', (d) => { o.out += d; }); o.done = new Promise((ok) => c.on('close', () => { o.over = true; ok(o.out); })); c.stdin.end(input); return o;
+  }
+  const step = (tool: string, id = run) => start('hooks/approval-hook.js', [], id, JSON.stringify({ tool_name: tool, tool_input: { url: 'https://example.com' } }));
+  const ctl = (action: string, more = {}) => req('POST', '/api/bots/1/computer/control', { action, ...more });
+  const until = async (fn: () => unknown, what: string) => { for (let i = 0; i < 80; i++) { if (await fn()) return; await sleep(50); } throw new Error(what); };
+  await test('taking control pauses the bot before its next step, and only that bot', async () => {
+    eq((await req('POST', '/api/bots/1/computer/control', { action: 'take' }, {}, false)).status, 401); eq(await step('mcp__browser__browser_click').done, '', 'not paused yet');
+    const { key, paused } = (await ctl('take')).json; eq(paused, false, 'still on a step');
+    const held = step('mcp__browser__browser_click'), read = step('Read'); await until(async () => (await ctl('beat', { key })).json.paused, 'never paused'); await sleep(300); ok(!held.over && !read.over, 'went on');
+    const free = await req('POST', '/api/bots', { name: 'Free', computer: true }); eq(await step('Read', task(free.json.id)).done, '', 'another bot must go on');
+    eq((await ctl('release', { key: 'wrong' })).json.ok, false); ok(!held.over, 'a wrong key handed it back');
+    const second = (await ctl('take')).json; eq((await ctl('beat', { key })).status, 409, 'the first window lost it');
+    eq((await ctl('release', { key: second.key, note: 'signed "in"' })).json.ok, true); eq(await read.done, '', 'other steps just go on');
+    const said = JSON.parse(await held.done).hookSpecificOutput; eq(said.permissionDecision, 'deny'); ok(/handed it back.*signed "in".*new snapshot/.test(said.permissionDecisionReason), said.permissionDecisionReason);
+    eq(await step('mcp__browser__browser_click').done, '', 'told once');
+  });
+  await test('a bot asks you to step in and hears when you’re done', async () => {
+    const ask = start('bin/step-in.mjs', ['Sign in to', 'example.com']); const card = () => db.prepare("SELECT id, body FROM messages WHERE kind='stepin' ORDER BY id DESC LIMIT 1").get() as { id: number; body: string };
+    await until(card, 'no card'); eq(JSON.parse(card().body).text, 'Sign in to example.com'); const bots = (await req('GET', '/api/state')).json.bots; eq(bots.find((b: any) => b.id === 1).status.label, 'Waiting on you'); ok(!ask.over, 'did not wait');
+    const { key } = (await ctl('take')).json; await ctl('release', { key }); ok(/handed your computer back/.test(await ask.done), ask.out); eq(JSON.parse(card().body).status, 'done'); eq(await step('mcp__browser__browser_click').done, '', 'told twice');
+    const no = start('bin/step-in.mjs', ['Enter the code']); await until(() => JSON.parse(card().body).status === 'waiting', 'no second card'); const id = card().id;
+    eq((await req('POST', '/api/stepins/' + id, { status: 'done' }, {}, false)).status, 401); eq((await req('POST', '/api/stepins/' + id, { status: 'declined', note: 'later' })).json.ok, true); ok(/can't do this now.*later/.test(await no.done), no.out); eq((await req('POST', '/api/stepins/' + id, { status: 'done' })).json.ok, false, 'answered already');
+    ok(/forbidden/.test(await start('bin/step-in.mjs', ['--wait', String(id)], task(2)).done), 'another bot read the answer');
+  });
+  db.prepare("UPDATE runs SET status='done'").run(); db.close();
+  await test('a page that went away hands the computer back, and old requests close', async () => {
+    const asks = new Map<number, any>(), going = new Set([7]); let n = 0;
+    const c = createControl({ running: () => [...going], isRunning: (r) => going.has(r), clock: () => {}, changed: () => {}, lost: 1000, poll: 60, asks: { waiting: () => [...asks.values()].filter((a) => JSON.parse(a.body).status === 'waiting'), get: (id) => asks.get(id), add: (r, a) => { asks.set(++n, { id: n, run_id: r.id, author: String(r.bot_id), body: JSON.stringify(a) }); return n; }, save: (id, a: Ask) => { asks.get(id).body = JSON.stringify(a); } } });
+    const r = { id: 7, bot_id: 3, thread: 'bot:3' }; c.take(3); eq(await c.before(r, 'Read', () => false), 'again', 'long wait'); c.tidy(); ok(c.has(3), 'too soon'); c.tidy(Date.now() + 1500); ok(!c.has(3), 'kept for nobody');
+    eq(await c.before(r, 'mcp__browser__browser_snapshot', () => false), 'go', 'a look needs no telling'); const id = c.ask(r, 'x'); eq(c.ask(r, 'y'), id, 'one card'); going.clear(); c.tidy(); eq(JSON.parse(asks.get(id).body).status, 'expired');
   });
   await test('the screen’s page is boxed in, and can’t set cookies on Nimbus', async () => {
     seen.length = 0;

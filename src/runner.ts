@@ -111,7 +111,7 @@ function remoteRun(bot, dir, runId, args, prompt, env) {
     try {
       const memFile = path.join(dir, 'MEMORY.md');
       const files = { 'CLAUDE.md': fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), 'MEMORY.md': fs.readFileSync(memFile, 'utf8'),
-        'ask-bot.mjs': fs.readFileSync(ASK_BOT, 'utf8') }; // lets this bot message its teammates
+        'ask-bot.mjs': fs.readFileSync(ASK_BOT, 'utf8'), 'step-in.mjs': fs.readFileSync(path.join(path.dirname(ASK_BOT), 'step-in.mjs'), 'utf8') }; // lets this bot message its teammates
       // Attachments live on the Nimbus server; copy the ones this prompt mentions to the bot's computer
       // and point the prompt at the copies (~/work/uploads/<id>/<name>).
       const uploads = {};

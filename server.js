@@ -19,6 +19,7 @@ import https from 'node:https';
 import net from 'node:net';
 import { createScreens } from './desktops.js';
 import { createPics } from './deskpics.js';
+import { createControl } from './deskcontrol.js';
 import * as CompSetup from './computersetup.js';
 import os from 'node:os';
 import { redact } from './redact.js';
@@ -130,9 +131,10 @@ function tailMemory(botId, n = 3) {
 function botViews(bots) {
     const today = new Map(q("SELECT bot_id, COUNT(*) AS runs, COALESCE(SUM(cost_usd),0) AS cost, COALESCE(SUM(ended_at-started_at),0) AS secs FROM runs WHERE started_at >= unixepoch('now','localtime','start of day','utc') GROUP BY bot_id").all().map((r) => [r.bot_id, r]));
     const pending = new Set(q("SELECT DISTINCT bot_id FROM approvals WHERE status='pending'").all().map((r) => r.bot_id));
+    const needed = new Set(waitingAsks().map((r) => Number(r.author)));
     return bots.map((b) => {
         const t = today.get(b.id);
-        return { ...b, status: pending.has(b.id) ? { state: 'waiting', label: 'Waiting on you' } : botStatus.get(b.id) || { state: 'idle', label: 'Idle' },
+        return { ...b, ...(control.has(b.id) ? { controlled: true } : {}), status: pending.has(b.id) || needed.has(b.id) ? { state: 'waiting', label: 'Waiting on you' } : botStatus.get(b.id) || { state: 'idle', label: 'Idle' },
             today: { runs: t?.runs || 0, cost: t?.cost || 0, secs: t?.secs || 0 } };
     });
 }
@@ -150,11 +152,17 @@ function state(req) {
     const byBot = q("SELECT bot_id, COUNT(*) AS runs, COALESCE(SUM(cost_usd),0) AS cost FROM runs WHERE started_at >= unixepoch() - 7*86400 GROUP BY bot_id ORDER BY cost DESC").all();
     const last = {};
     for (const m of q(`SELECT m.thread, m.author, m.kind, m.body, m.created_at FROM messages m
-      JOIN (SELECT thread, MAX(id) AS id FROM messages WHERE kind IN ('text','error','approval') GROUP BY thread) x ON x.id = m.id`).all()) {
+      JOIN (SELECT thread, MAX(id) AS id FROM messages WHERE kind IN ('text','error','approval','stepin') GROUP BY thread) x ON x.id = m.id`).all()) {
         let text = m.body;
         if (m.kind === 'approval') {
             try {
                 text = 'Needs approval: ' + JSON.parse(m.body).tool;
+            }
+            catch { }
+        }
+        if (m.kind === 'stepin') {
+            try {
+                text = 'Needs you: ' + JSON.parse(m.body).text;
             }
             catch { }
         }
@@ -1212,6 +1220,42 @@ route('GET', '/api/bots/:id/computer/picture', async (req, res, p, url) => {
     res.writeHead(200, { 'content-type': 'image/webp', 'content-length': pic.data.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "sandbox; default-src 'none'", 'x-picture-at': String(Math.round(pic.at)), 'x-picture-live': pic.live ? '1' : '0' });
     res.end(pic.data);
 });
+// Taking control of a bot's computer, and handing it back (deskcontrol.ts).
+db.exec("CREATE INDEX IF NOT EXISTS messages_stepin ON messages(id) WHERE kind='stepin'");
+const waitingAsks = () => q(`SELECT id, run_id, author, body FROM messages WHERE kind='stepin' AND body LIKE '{"status":"waiting"%'`).all();
+const control = createControl({
+    running: (bot) => q("SELECT id FROM runs WHERE bot_id=? AND status='running'").all(bot).map((r) => r.id), isRunning: (run) => q('SELECT status FROM runs WHERE id=?').get(run)?.status === 'running',
+    clock: markTraceWaiting, changed: () => broadcast('state_changed', {}),
+    asks: { waiting: waitingAsks, get: (id) => q("SELECT id, run_id, author, body FROM messages WHERE id=? AND kind='stepin'").get(id),
+        add: (run, a) => { const m = addMessage(run.thread, run.bot_id, 'stepin', a, run.id); broadcast('state_changed', {}); return m.id; }, save: (id, a) => { updateMessage(id, a); broadcast('state_changed', {}); } },
+});
+setInterval(() => { try {
+    control.tidy();
+}
+catch (e) {
+    console.error('computer control', e.message);
+} }, 15_000).unref();
+route('POST', '/api/bots/:id/computer/control', async (req, res, p) => {
+    if (!loggedIn(req))
+        return json(res, 403, { error: 'Take control from the Nimbus app or browser.' });
+    const bot = Number(p.id), { action, key = '', note = '' } = await body(req);
+    if (action === 'release')
+        return json(res, 200, { ok: control.release(bot, String(key), note) }); // also with the feature just turned off
+    if (!computersOn() || !q('SELECT computer FROM bots WHERE id=?').get(bot)?.computer)
+        return json(res, 400, { error: 'This bot doesn’t have its own computer.' });
+    if (action === 'take')
+        return json(res, 200, control.take(bot));
+    const v = action === 'beat' && control.beat(bot, String(key));
+    json(res, v ? 200 : 409, v || { error: 'You no longer have control of this computer.' });
+});
+route('POST', '/api/stepins/:id', async (req, res, p) => {
+    if (!loggedIn(req))
+        return json(res, 403, { error: 'Answer this from the Nimbus app or browser.' });
+    const { status, note = '' } = await body(req);
+    if (!['done', 'declined'].includes(status))
+        return json(res, 400, { error: 'Bad answer' });
+    json(res, 200, { ok: control.settle(Number(p.id), status, note) });
+});
 // Setting up a machine for bot computers: the command to paste, and how far it is (computersetup.ts).
 route('POST', '/api/computers/setup', async (req, res) => {
     if (!loggedIn(req))
@@ -2099,6 +2143,11 @@ route('POST', '/api/hook/pretool', async (req, res) => {
     const run = row && { ...row, cwd: typeof cwd === 'string' && cwd.startsWith('/') ? cwd : null }; // where a sourced .env is looked for
     if (!run)
         return json(res, 200, { decision: 'deny', reason: 'Nimbus: this task is no longer running.' });
+    const held = await control.before(run, String(tool), () => res.destroyed);
+    if (held === 'again')
+        return void res.destroy();
+    if (held !== 'go')
+        return json(res, 200, { decision: 'deny', reason: held.deny });
     const d = await gate.decide(parseBot(q('SELECT * FROM bots WHERE id=?').get(run.bot_id)), run, tool, input);
     Apps.noteGate(run.id, tool, input, d); // the relay lets a risky call through only when this did
     if (d.decision === 'allow')
@@ -2106,6 +2155,24 @@ route('POST', '/api/hook/pretool', async (req, res) => {
     if (d.decision === 'deny')
         record(run.id, 'guard_deny', { bot: run.bot_id, thread: run.thread, tool, input, reason: d.reason });
     json(res, 200, d);
+});
+// A bot on its own computer asks the user to step in, e.g. to sign in (bin/step-in.mjs), and waits for them.
+route('POST', '/api/hook/stepin', async (req, res) => {
+    const run = hookRun(req) != null && q('SELECT id, bot_id, thread FROM runs WHERE id=?').get(hookRun(req));
+    if (!run)
+        return json(res, 403, { error: 'forbidden' });
+    const { text } = await body(req);
+    if (!String(text || '').trim())
+        return json(res, 400, { error: 'Say what the user should do.' });
+    if (!computersOn() || !q('SELECT computer FROM bots WHERE id=?').get(run.bot_id)?.computer)
+        return json(res, 400, { error: 'Only a bot with its own computer can ask this. Say in your reply what you need.' });
+    json(res, 200, { id: control.ask(run, String(text)), status: 'waiting' });
+});
+route('GET', '/api/hook/stepin/:id', async (req, res, p) => {
+    const run = hookRun(req), id = Number(p.id);
+    if (run == null || !q("SELECT 1 FROM messages WHERE id=? AND kind='stepin' AND author=(SELECT CAST(bot_id AS TEXT) FROM runs WHERE id=?)").get(id, run))
+        return json(res, 403, { error: 'forbidden' });
+    json(res, 200, await control.answer(id, run, () => res.destroyed));
 });
 // Bot-to-bot messages (bin/ask-bot.mjs). The asking bot's run id gives who is asking and the
 // chain of bots already waiting, so a bot can't message one that is waiting on it (that would deadlock).

@@ -1,9 +1,9 @@
 // A bot's computer beside the chat. A still of its screen shows at once, and the live view fades in over it when it has
 // connected. The view is always drawn for a normal-sized screen and scaled to the panel: the desktop fits itself to
 // whoever is looking, and a narrow panel must not make the bot work on a tiny one.
-type Bot = { id: number; name: string; computer?: number; status: { state: string; label: string } };
+type Bot = { id: number; name: string; computer?: number; controlled?: boolean; status: { state: string; label: string } };
 type Ctx = { api: any; esc: (s: unknown) => string; ICON: Record<string, string>; avatar: (b: Bot, size: number) => string; timeAgo: (t: number) => string; whenNext: (t: number) => string;
-  bot: (id: number) => Bot | undefined; current: () => Bot | null; routines: (id: number) => { prompt: string; next?: number; enabled?: number }[]; canOpenItself: () => boolean; closeOthers: () => void; files: (b: Bot) => void; httpsUrl: (b: Bot) => Promise<string> };
+  bot: (id: number) => Bot | undefined; current: () => Bot | null; routines: (id: number) => { prompt: string; next?: number; enabled?: number }[]; canOpenItself: () => boolean; closeOthers: () => void; files: (b: Bot) => void; steps: () => { label: string; state: string }[]; toast: (text: string) => void; httpsUrl: (b: Bot) => Promise<string> };
 type Shot = { url: string; at: number; live: boolean };
 const W = 1280, H = 800, KEEP = 2 * 60_000, AWAY = 5 * 60_000;
 const BOX = 'allow-scripts allow-forms allow-pointer-lock allow-modals allow-downloads';
@@ -15,6 +15,8 @@ let shown = 0; // the bot the panel is showing, 0 when closed
 let seq = 0, keepTimer: any = 0, awayTimer: any = 0, liveTimer: any = 0, stillTimer: any = 0;
 let view: { bot: number; frame: HTMLIFrameElement | null; live: boolean; src: string } | null = null;
 const shots = new Map<number, Shot>();
+// You have the mouse and the bot waits. The key is this page's; another device taking over makes it worthless.
+let mine: { bot: number; key: string; paused: boolean; working: boolean } | null = null, beatTimer: any = 0, taking = false;
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => pane!.querySelector<T>(s)!;
 // Bots whose panel you closed: it stays closed until you open it again yourself.
 const closed = (): number[] => { try { const v = JSON.parse(localStorage.compClosed || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
@@ -25,7 +27,7 @@ export function initComputerPane(ctx: Ctx) {
   addEventListener('message', (e) => { if (view?.frame && e.source === view.frame.contentWindow && e.data?.nimbusScreen === 'live') goLive(); });
   document.addEventListener('visibilitychange', () => {
     clearTimeout(awayTimer);
-    if (document.hidden) awayTimer = setTimeout(drop, AWAY); // a forgotten tab shouldn't keep the computer awake
+    if (document.hidden) awayTimer = setTimeout(() => { if (!mine) drop(); }, AWAY); // a forgotten tab shouldn't keep the computer awake
     else if (shown && !view) connect(shown);
   });
 }
@@ -38,7 +40,8 @@ function build() {
       <a class="icon-btn" data-cp="tab" target="_blank" rel="noopener" title="Open in new tab" aria-label="Open in new tab" hidden>${OUT}</a>
       <button class="icon-btn cp2-size" data-cp="full" aria-pressed="false" title="Full size" aria-label="Full size">${BIG}</button>
       <button class="icon-btn" data-cp="close" title="Close" aria-label="Close">${X.ICON.close}</button></header>
-    <div class="cp2-stage"><img class="cp2-still" alt="" hidden><div class="cp2-live"></div><div class="cp2-pill" role="status" hidden></div></div>
+    <div class="cp2-stage"><img class="cp2-still" alt="" hidden><div class="cp2-live"></div><button class="cp2-shield" data-cp="shield" tabindex="-1" aria-hidden="true" hidden></button><div class="cp2-pill" role="status" hidden></div></div>
+    <div class="cp2-bar"></div><div class="cp2-now"></div>
     <div class="cp2-more"></div>`;
   document.querySelector('.app')!.append(pane);
   pane.addEventListener('click', (e) => {
@@ -47,9 +50,13 @@ function build() {
     if (t.dataset.cp === 'close') closeComputer(true);
     else if (t.dataset.cp === 'full') setFull(!pane!.classList.contains('full'));
     else if (t.dataset.cp === 'retry') connect(shown);
+    else if (t.dataset.cp === 'take' && b) takeControl(b);
+    else if (t.dataset.cp === 'back') handBack($<HTMLInputElement>('.cp2-note')?.value || '');
+    else if (t.dataset.cp === 'shield') { const k = pane!.querySelector<HTMLElement>('[data-cp=take]'); k?.classList.remove('nudge'); void k?.offsetWidth; k?.classList.add('nudge'); }
     else if (t.dataset.cp === 'files' && b) X.files(b);
   });
-  pane.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); if (pane!.classList.contains('full')) setFull(false); else closeComputer(true); } });
+  pane.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.target as HTMLElement).matches('.cp2-note')) { e.preventDefault(); return void handBack((e.target as HTMLInputElement).value); }
+    if (e.key === 'Escape') { e.stopPropagation(); if (pane!.classList.contains('full')) setFull(false); else closeComputer(true); } });
   new ResizeObserver(fit).observe($('.cp2-stage'));
 }
 function setFull(on: boolean) {
@@ -70,9 +77,53 @@ function pill(text: string, retry = false) {
 function status() {
   const b = X.bot(shown); if (!b) return;
   const el = $('.cp2-st'), at = shots.get(shown), working = b.status.state === 'working', live = view?.bot === shown && view.live;
+  bar(b, working); now();
   const text = live ? (working ? 'Live · working' : 'Live') : at && !at.live ? `Asleep · seen ${X.timeAgo(Math.round(at.at / 1000)).replace(/\d\w+/, '$& ago')}` : '';
   if (el.textContent !== text) el.textContent = text;
   el.classList.toggle('on', !!live);
+}
+
+// ---------- who has the mouse ----------
+function bar(b: Bot, working: boolean) {
+  const has = mine?.bot === b.id, el = $('.cp2-bar'), other = !has && !!b.controlled, k = has ? `you:${!mine!.working || mine!.paused}` : other ? 'other' : taking ? 'taking' : `free:${b.status.state}`, asked = b.status.state === 'waiting';
+  $('.cp2-stage').classList.toggle('mine', has); $('.cp2-shield').hidden = has || !working;
+  if (el.dataset.k === k && el.dataset.bot === String(b.id)) return; // don't redraw while you type a note
+  const note = pane!.querySelector<HTMLInputElement>('.cp2-note')?.value || ''; el.dataset.k = k; el.dataset.bot = String(b.id); const name = X.esc(b.name);
+  el.innerHTML = has ? `<div class="cp2-said" role="status"><b>You have control</b><span>${!mine!.working ? `${name} won’t start until you hand it back.` : mine!.paused ? `${name} is paused.` : `${name} is finishing its current step…`}</span></div>
+      <div class="cp2-give"><input class="cp2-note" maxlength="300" placeholder="Tell ${name} what you did (optional)" aria-label="Note for ${name}" value="${X.esc(note)}"><button class="btn primary" data-cp="back">Hand back</button></div>`
+    : `<div class="cp2-said"><span>${other ? 'You took control in another window.' : asked ? `${name} is waiting for you.` : working ? `${name} is using this computer.` : 'You can use the screen yourself.'}</span></div><button class="btn ${working || asked ? 'primary' : ''}" data-cp="take" ${taking ? 'disabled' : ''}>${other ? 'Take control here' : 'Take control'}</button>`;
+}
+export async function takeControl(b: Bot) {
+  if (taking || mine?.bot === b.id) return; taking = true; status();
+  try { const v = await X.api(`/api/bots/${b.id}/computer/control`, { method: 'POST', body: { action: 'take' } }); if (mine) letGo(mine); mine = { bot: b.id, ...v }; beatSoon(); }
+  catch (e) { X.toast((e as Error).message); }
+  finally { taking = false; }
+  if (shown !== b.id && mine?.bot === b.id) return handBack(); // the panel was closed meanwhile
+  status(); view?.frame?.focus();
+}
+// Quickly until the bot has stopped, then now and then, so Nimbus knows you're still here.
+function beatSoon() {
+  clearTimeout(beatTimer); const m = mine; if (!m) return;
+  beatTimer = setTimeout(async () => {
+    try {
+      const r = await fetch(`/api/bots/${m.bot}/computer/control`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'beat', key: m.key }) });
+      if (mine !== m) return;
+      if (r.status === 409) { mine = null; X.toast(`${X.bot(m.bot)?.name || 'The bot'} has its computer back.`); return status(); }
+      if (r.ok) Object.assign(m, await r.json());
+    } catch { /* offline for a moment */ }
+    status(); beatSoon();
+  }, m.working && !m.paused ? 1200 : 20_000);
+}
+const letGo = (m: { bot: number; key: string }, note = '') => X.api(`/api/bots/${m.bot}/computer/control`, { method: 'POST', body: { action: 'release', key: m.key, note } });
+async function handBack(note = '') {
+  const m = mine; if (!m) return; mine = null; clearTimeout(beatTimer); const b = X.bot(m.bot); if (b) b.controlled = false; if (shown) status();
+  try { await letGo(m, note); } catch (e) { mine = m; beatSoon(); if (shown) status(); X.toast(`Couldn’t hand it back: ${(e as Error).message}`); }
+}
+// What the bot is doing, from its task in this chat.
+function now() {
+  const el = $('.cp2-now'), b = X.current(), steps = b?.id === shown && b.status.state !== 'idle' ? X.steps() : [];
+  const html = steps.map((s) => `<div class="cp2-step ${X.esc(s.state)}"><i aria-hidden="true"></i><span>${X.esc(s.label)}</span></div>`).join('');
+  if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html && `<h4>Now</h4>${html}`; }
 }
 
 // ---------- the still ----------
@@ -131,7 +182,7 @@ async function more(id: number) {
   const draw = (files: string) => { if (shown === id) el.innerHTML = `<section><h4>Latest files<button class="linkish" data-cp="files">All files</button></h4>${files}</section>${rs ? `<section><h4>Routines</h4>${rs}</section>` : ''}`; };
   if (el.dataset.bot !== String(id)) { el.dataset.bot = String(id); }
   if (!(view?.bot === id && view.live)) return draw('<div class="muted">Shown when the computer is awake.</div>');
-  const own = new Set(['CLAUDE.md', 'MEMORY.md', 'ask-bot.mjs']);
+  const own = new Set(['CLAUDE.md', 'MEMORY.md', 'ask-bot.mjs', 'step-in.mjs']);
   const got = await Promise.all(['Downloads', 'work'].map((dir) => X.api(`/api/bots/${id}/files?dir=${dir}`).then((r: any) => r.items.filter((f: any) => !f.dir && !own.has(f.name)).map((f: any) => ({ ...f, path: `${dir}/${f.name}` })), () => [])));
   const files = got.flat().sort((a: any, z: any) => z.mtime - a.mtime).slice(0, 4);
   draw(files.map((f: any) => `<a class="cp2-row" href="/api/bots/${id}/file?path=${encodeURIComponent(f.path)}" download>${X.ICON.file}<span>${X.esc(f.name)}</span><small>${X.esc(X.timeAgo(f.mtime))}</small></a>`).join('') || '<div class="muted">Files it downloads or makes show up here.</div>');
@@ -141,6 +192,7 @@ async function more(id: number) {
 export function openComputer(b: Bot, byItself = false) {
   build(); clearTimeout(keepTimer); if (!byItself) setClosed(b.id, false);
   if (shown === b.id) return;
+  if (mine && mine.bot !== b.id) handBack();
   X.closeOthers(); const from = shown; shown = b.id;
   pane!.inert = false; pane!.classList.remove('ready'); pane!.classList.add('open'); if (from && from !== b.id) $('.cp2-more').replaceChildren();
   $('.cp2-who').innerHTML = `${X.avatar(b, 22)}<b>${X.esc(b.name)}</b>`; pane!.setAttribute('aria-label', `${b.name}’s computer`);
@@ -151,7 +203,7 @@ export function openComputer(b: Bot, byItself = false) {
 }
 // The live view stays connected a little while, so opening it again is instant.
 export function closeComputer(byYou = false) {
-  if (!shown || !pane) return; const id = shown; if (byYou) setClosed(id, true);
+  if (!shown || !pane) return; const id = shown; handBack(); if (byYou) setClosed(id, true);
   still(id); shown = 0; setFull(false); pane.classList.remove('open'); pane.classList.toggle('ready', !!view); pane.inert = true;
   clearInterval(stillTimer); clearTimeout(keepTimer); keepTimer = setTimeout(() => { if (!shown) drop(); }, KEEP);
 }

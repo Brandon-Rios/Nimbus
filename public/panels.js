@@ -1531,7 +1531,7 @@ async function computerModal(b) {
         const parts = r.dir ? r.dir.split('/') : [];
         const crumbs = [`<button class="link" data-dir="">Home</button>`, ...parts.map((p, i) => `<button class="link" data-dir="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</button>`)].join(' / ');
         const hidden = new Set(['browser-profile', 'ssl', 'Templates', 'Public']);
-        const nimbusFiles = new Set(['CLAUDE.md', 'MEMORY.md', 'ask-bot.mjs']); // Nimbus's own files in ~/work
+        const nimbusFiles = new Set(['CLAUDE.md', 'MEMORY.md', 'ask-bot.mjs', 'step-in.mjs']); // Nimbus's own files in ~/work
         const items = r.items.filter((it) => (r.dir ? !(r.dir === 'work' && nimbusFiles.has(it.name)) : !hidden.has(it.name)));
         body.innerHTML = `<div class="files-bar"><span>${crumbs}</span><span class="grow"></span>
         ${['Downloads', 'work', 'Desktop'].map((d) => `<button class="btn small ${r.dir === d ? 'primary' : ''}" data-dir="${d}">${d === 'work' ? 'Bot’s work' : d}</button>`).join('')}

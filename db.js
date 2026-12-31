@@ -143,6 +143,16 @@ function threadsSection() {
   project "<name>" [--instructions "..."] [--shared "bot,bot"] [--move] | move "<project>"` : ''}.
 `;
 }
+// Only for bots on their own computer, whose screen the user can take over.
+function computerSection() {
+    return `## Your computer
+- The user can watch your screen and take control of it. Your next step then waits, and you are told when it's yours again.
+- When a site needs the user's password, a sign-in code, a CAPTCHA or payment details, never ask for them in chat and never guess.
+  Leave the page open where they are needed and run (Bash tool, timeout 600000): node /config/work/step-in.mjs "<what to do, in one sentence>"
+  The user does it on your screen, and the command tells you when they are done. Their sign-in stays in your browser.
+
+`;
+}
 function teamSection(bot, remote) {
     // Bots on their own computer get a copy of the script in their work folder (see remoteRun in runner.js).
     const ask = remote ? '/config/work/ask-bot.mjs' : ASK_BOT;
@@ -284,7 +294,7 @@ ${aboutUserSection()}
 - Keep command and log output short (head, tail, grep, a line limit). Long output stays in your context and is paid for on every later step.
 ${getSetting('reply_lang') ? `- Always reply to the user in ${getSetting('reply_lang')}, even if they write in another language (code, commands and file names stay as they are).\n` : ''}
 ${remote ? '' : filesSection()}${remote ? '' : threadsSection()}${remote ? '' : widgetsSection()}${pcSection(bot, remote)}${studioSection(bot, remote)}
-## Your team
+${remote ? computerSection() : ''}## Your team
 ${teamSection(bot, remote)}
 ${homelabSection(facts, remote)}
 

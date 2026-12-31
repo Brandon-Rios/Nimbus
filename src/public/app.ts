@@ -30,7 +30,7 @@ import { renderHelp, HELP_ICON } from './help.js';
 import { initImgFocus, openImageFocus } from './imgfocus.js';
 import { chaptersOf, rowsOf, tally, runStudio, studioLabel, resultOf } from './steps.js';
 import { initDocEditor, DOC, closeDoc, openDoc, reloadDoc } from './docedit.js';
-import { initComputerPane, openComputer, closeComputer, toggleComputer, prepareComputer, computerChat, computerStep, computerStatus } from './comppane.js';
+import { initComputerPane, openComputer, closeComputer, toggleComputer, prepareComputer, computerChat, computerStep, computerStatus, takeControl } from './comppane.js';
 import { activityLogModal, appearanceModal, botPluginsModal, ccPluginsModal, claudeModal, computerModal, providerModal, decide, localModelModal, languageModal, marketModal, mfaModal, rejectModal, serverModal, usageModal } from './panels.js';
 import { initWidgets, openWidgets, closeWidgets } from './widgets.js';
 import { initFeatures, feat, actOn, slashOn, applyFeatures, featuresPage, offToast } from './features.js';
@@ -343,7 +343,8 @@ document.addEventListener('click', async (e) => {
 initComputerPane({ api, esc, ICON, avatar, timeAgo, whenNext, bot, current: () => (S.current?.type === 'bot' && bot(S.current.id)) || null,
   routines: (id) => S.data.routines.filter((r) => r.bot_id === id).map((r) => ({ ...r, next: S.data.upNext.find((u) => u.id === r.id)?.next })),
   canOpenItself: () => !EMBED && !CM.on && !$('#docpane.open') && !$('#info.open') && !$('#aside.open') && !$('.modal') && document.body.className.indexOf('drive-open') < 0,
-  closeOthers: () => { closeDoc(); closeInfo(); $('#aside').classList.remove('open'); }, files: (b) => computerModal(b),
+  closeOthers: () => { closeDoc(); closeInfo(); $('#aside').classList.remove('open'); }, files: (b) => computerModal(b), toast: (t) => toast(t),
+  steps: () => { const m = S.messages.findLast((x) => x.kind === 'trace'), t = m && JSON.parse(m.body || 'null'); if (t?.status !== 'running') return []; return (t.steps || []).slice(-4).map((s) => ({ state: s.state, label: ['running', 'waiting'].includes(s.state) ? nowTense(friendlyStep(s)) : friendlyStep(s) })); },
   httpsUrl: async (b) => { if (!S.httpsPort) S.httpsPort = (await api('/api/https-port').catch(() => ({}))).port; return `https://${location.hostname}:${S.httpsPort || 8443}/#bot:${b.id}`; } });
 initDrive({ renderLibrary, api, esc, toast, renderSide: () => renderSide(), modal, closeModal, askConfirm, openThread: (k) => openThread(k), openViewer: (f, d) => openViewer(f, d) });
 initCodeIde({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), refreshState: () => refreshState() });
@@ -1643,6 +1644,7 @@ function renderMessage(m, prev) {
   if (m.kind === 'trace') return renderTrace(m, prev);
   if (m.kind === 'changes') return renderChanges(m);
   if (m.kind === 'approval') return renderApproval(m, b, prev);
+  if (m.kind === 'stepin') return renderStepIn(m, b, prev);
   if (m.kind === 'docuse') {
     let u: { docs?: any } = {}; try { u = JSON.parse(m.body); } catch {}
     const names = { read: 'Read doc', edit: 'Edit doc', comment: 'Comment on doc', image: 'Add picture to doc' };
@@ -1659,7 +1661,7 @@ function renderMessage(m, prev) {
 // the step running ("Running tests", "Reading docs.js"), or between steps, what it is doing with the results.
 // Before the first step, the label follows the time since the start (the only part the 1-second tick changes).
 const NOW_VERB: [RegExp, string][] = [[/^Looked up /, 'Looking up '], [/^Took /, 'Taking '], [/^Moved /, 'Moving '], [/^Worked in /, 'Working in '], [/^Imported /, 'Importing '], [/^Exported /, 'Exporting '], [/^Saved /, 'Saving '], [/^Rendered /, 'Rendering '], [/^Downloaded /, 'Downloading '], [/^Generated /, 'Generating '], [/^Read /, 'Reading '], [/^Wrote /, 'Writing '], [/^Edited /, 'Editing '], [/^Searched /, 'Searching '], [/^Looked (at|for) /, 'Looking $1 '],
-  [/^Opened /, 'Opening '], [/^Updated /, 'Updating '], [/^Started /, 'Starting '], [/^Loaded /, 'Loading '], [/^Stopped /, 'Stopping '], [/^Used /, 'Using '],
+  [/^Opened /, 'Opening '], [/^Clicked /, 'Clicking '], [/^Typed in /, 'Typing in '], [/^Looked at /, 'Looking at '], [/^Waited for /, 'Waiting for '], [/^Uploaded /, 'Uploading '], [/^Updated /, 'Updating '], [/^Started /, 'Starting '], [/^Loaded /, 'Loading '], [/^Stopped /, 'Stopping '], [/^Used /, 'Using '],
   [/^Asked /, 'Asking '], [/^Sent /, 'Sending '], [/^Worked on /, 'Working on '], [/^Organized /, 'Organizing '], [/^Changed /, 'Changing '],
   [/^Checked /, 'Checking '], [/^Ran /, 'Running '], [/^Installed or updated /, 'Installing or updating '], [/^Called /, 'Calling '],
   [/^Connected to /, 'Connecting to '], [/^Managed /, 'Managing '], [/^Drafted /, 'Drafting '], [/^Added /, 'Adding '], [/^Removed /, 'Removing '], [/^Listed /, 'Listing ']];
@@ -1709,6 +1711,15 @@ function bashLine(t) {
   return m ? `<span class="step-tool">${m[1]}(</span>${highlight(m[2], 'sh')}<span class="step-tool">)</span>` : highlight(t || '', 'sh');
 }
 
+// What a bot does in its browser. What it types isn't shown: it can be private.
+function browserStep(act: string, arg: string) {
+  const what = (arg.match(/"element":"([^"]{1,60})/) || [])[1], host = (arg.match(/https?:\/\/([^/\s"]+)/) || [])[1];
+  if (/^(navigate|navigate_page|new_page)$/.test(act)) return `Opened ${host || 'a page'}`;
+  if (/^(click|hover|drag)$/.test(act)) return `Clicked ${what || 'on the page'}`;
+  if (/^(type|fill|fill_form|press_key|select_option)$/.test(act)) return `Typed in ${what || 'the page'}`;
+  if (/^(snapshot|take_snapshot|take_screenshot|tabs|list_pages)$/.test(act)) return 'Looked at the page';
+  return act === 'wait_for' ? 'Waited for the page' : act === 'file_upload' ? 'Uploaded a file' : '';
+}
 function friendlyStep(st) {
   const in3d = studioLabel(st); if (in3d) return in3d;
   const tool = st.tool || String(st.text).split('(')[0], arg = String(st.text).slice(tool.length + 1).replace(/\)…?$/, '');
@@ -1727,6 +1738,7 @@ function friendlyStep(st) {
     case 'Skill': return `Used a skill${arg ? ': ' + arg.slice(0, 40) : ''}`;
     case 'Bash': {
       const c = arg.replace(/^cd [^&;]+(&&|;)\s*/, '').trim(), cPath = (c.match(/\/[\w.\-/]+|\b[\w\-]+\.(js|mjs|py|css|html|md|json|sh|ts|txt|yml|yaml|conf|log)\b/) || [])[0];
+      if (/step-in\.mjs/.test(c)) return 'Asked you to step in';
       if (/ask-bot\.mjs/.test(c)) { const who = (c.match(/ask-bot\.mjs"?\s+(?:--no-wait\s+)?"([^"]+)"/) || [])[1]; const n = who && (who.startsWith('#') ? bot(Number(who.slice(1)))?.name : who); return `Asked ${n || 'another bot'}`; }
       if (/send-file\.mjs/.test(c)) return 'Sent you a file';
       if (/doc\.mjs/.test(c)) return 'Worked on a live document';
@@ -1745,6 +1757,7 @@ function friendlyStep(st) {
       return 'Ran a command';
     }
   }
+  if (/^mcp__(browser|devtools|playwright)__/.test(tool)) { const say = browserStep(tool.replace(/^.*__(browser_)?/, ''), arg); if (say) return say; }
   if (tool.startsWith('mcp__')) { const parts = tool.split('__'), act = parts.pop(), srv = parts.pop().replace(/^claude_ai_/, '').replace(/_/g, ' ');
     return MCP_SAY[act] || `${srv}: ${act.replace(/_/g, ' ')}`; }
   return st.text;
@@ -1757,7 +1770,7 @@ function renderTrace(m, prev) {
   const interrupted = t.status === 'interrupted';
   const dur = interrupted && !t.ended ? '' : fmtDur(secs);
   const waiting = running && t.steps.some((s) => s.state === 'waiting');
-  const label = running ? (waiting ? 'Waiting for your approval' : t.source === 'auto-compact' || t.compacting ? '<span class="shimmer">Compacting the chat…</span>' : (() => { const ls = liveStatus(t); return `<span class="shimmer" ${ls.timed ? 'data-phrase' : ''} title="What the bot is doing now">${esc(ls.text)}</span>`; })()) :
+  const label = running ? (waiting ? 'Waiting for you' : t.source === 'auto-compact' || t.compacting ? '<span class="shimmer">Compacting the chat…</span>' : (() => { const ls = liveStatus(t); return `<span class="shimmer" ${ls.timed ? 'data-phrase' : ''} title="What the bot is doing now">${esc(ls.text)}</span>`; })()) :
     t.status === 'done' ? `${t.steps.length} step${t.steps.length === 1 ? '' : 's'}` : t.status === 'stopped' ? 'Stopped' : interrupted ? (t.interruptedByRestart ? 'Interrupted by restart' : 'Interrupted') : 'Run failed';
   // A run with a few steps stays one line; a longer one opens while it works and folds when it's done. Your own click wins.
   const code = !!codeProject(threadKey()), app = runStudio(t.steps), chapters = chaptersOf(t.steps), { retried, problems } = tally(chapters);
@@ -1872,6 +1885,15 @@ function renderNote(m) {
   const item = hit && items.find((i) => i[1].toLowerCase() === hit[1].trim().toLowerCase());
   if (item) { text = body.replace(hit[0], '').trim(); btn = `<button class="btn small" data-ex-open="${item[0]}">Open ${esc(item[1])}</button>`; }
   return `<div class="note note-card ${sev}" data-mid="${m.id}"><span class="note-ico" aria-hidden="true">${sev === 'warn' ? '!' : sev === 'ok' ? '✓' : 'i'}</span><span class="note-text">${esc(text.replace(/^[✅❌⚠️]+\s*/u, ''))}${renderFiles(m)}</span>${btn}</div>`;
+}
+// The bot asks you to do something on its computer's screen, such as signing in (deskcontrol.ts).
+function renderStepIn(m, b, prev) {
+  const a = JSON.parse(m.body), open = a.status === 'waiting', done = { done: 'You stepped in', declined: 'Skipped', expired: 'No longer needed' }[a.status];
+  return `<div class="msg bot" data-mid="${m.id}">${speakerLabel(m, prev)}<div class="approval stepin ${open ? '' : `decided ${a.status}`}">
+    <div class="label">${open ? ICON.monitor : ''} ${open ? 'Needs you on its computer' : done}</div>
+    <div>${esc(a.text)}</div>${a.note ? `<div class="muted">Your note: ${esc(a.note)}</div>` : ''}
+    ${open ? `<div class="row"><button class="btn primary" data-stepin-take="${b.id || ''}">Take control</button><button class="btn" data-stepin="${m.id}" data-as="done">It’s done</button><button class="btn" data-stepin="${m.id}" data-as="declined">Can’t now</button></div>` : ''}
+  </div></div>`;
 }
 function renderApproval(m, b, prev) {
   const a = JSON.parse(m.body);
@@ -2081,7 +2103,7 @@ function connect() {
     const m = JSON.parse(e.data);
     voiceMessage(m);
     // The finished reply takes the place of the one being written.
-    const written = m.run_id && m.kind !== 'trace' && m.kind !== 'approval' && m.author !== 'user' && LIVE.delete(m.run_id);
+    const written = m.run_id && m.kind !== 'trace' && m.kind !== 'approval' && m.kind !== 'stepin' && m.author !== 'user' && LIVE.delete(m.run_id);
     if (written) document.querySelector(`#thread [data-live="${m.run_id}"]`)?.remove();
     if (S.loadingThread && m.thread === threadKey()) { liveBuf.set(m.id, m); return soon(); }
     if (m.thread === threadKey() && m.author !== 'user' && isArtifactMsg(m) && !S.messages.some((x) => x.id === m.id)) artifactAdded();
@@ -2100,6 +2122,10 @@ function connect() {
       drawLive();
       if (nearBottom || m.author === 'user') th.scrollTop = th.scrollHeight;
       botWorkspaceUpdate();
+    }
+    if (m.kind === 'stepin') {
+      const who = bot(m.author)?.name || 'A bot'; notify(m); announce(`${who} needs you on its computer`, true);
+      if (m.thread !== threadKey() && !EMBED) toast(`${who} needs you on its computer`, { action: 'Open', onAction: () => openThread(m.thread), ms: 12000, type: 'info' });
     }
     if (m.kind === 'approval' && m.author !== 'user') { notify(m); announce(`${bot(m.author)?.name || 'A bot'} needs your approval`, true); }
     else if (m.thread === threadKey() && m.author !== 'user' && m.kind === 'text') announce(`${bot(m.author)?.name || 'Reply'}: ${String(m.body || '').replace(/[#*`>_]/g, '')}`);
@@ -2236,7 +2262,7 @@ function notify(m) {
   if (EMBED) return; // the main window notifies
   if (!('Notification' in window) || Notification.permission !== 'granted' || document.visibilityState === 'visible') return;
   const a = JSON.parse(m.body);
-  const n = new Notification(`${bot(m.author)?.name || 'A bot'} needs approval`, { body: describeTool(a.tool, a.input), icon: '/icon-192.png', tag: 'approval-' + a.approvalId });
+  const step = m.kind === 'stepin', n = new Notification(`${bot(m.author)?.name || 'A bot'} needs ${step ? 'you on its computer' : 'approval'}`, { body: step ? a.text : describeTool(a.tool, a.input), icon: '/icon-192.png', tag: step ? 'stepin-' + m.id : 'approval-' + a.approvalId });
   n.onclick = () => { window.focus(); openThread(m.thread); };
 }
 
@@ -2749,6 +2775,8 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.continue) { await api(`/api/threads/${encodeURIComponent(threadKey())}/messages`, { method: 'POST', body: { text: t.textContent === 'Try again' ? 'That failed. Please try again.' : 'Continue.' } }); return; }
   if (t.dataset.speak) return speak(t);
   if (t.dataset.hit) return openThread(t.dataset.hitThread).then(() => flashMessage(Number(t.dataset.hit)));
+  if (t.dataset.stepinTake) { const sb = bot(t.dataset.stepinTake); if (sb) { openComputer(sb); return takeControl(sb); } return; }
+  if (t.dataset.stepin) { await api(`/api/stepins/${t.dataset.stepin}`, { method: 'POST', body: { status: t.dataset.as } }); return; }
   if (t.dataset.approve || t.dataset.reject) buzz(12);
   if (t.dataset.approve) return decide(t.dataset.approve, 'approve', { remember: (document.querySelector(`[data-remember="${t.dataset.approve}"]`) as HTMLInputElement)?.value || '' });
   if (t.dataset.reject) return rejectModal(t.dataset.reject);

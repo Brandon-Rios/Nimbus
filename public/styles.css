@@ -608,6 +608,20 @@ select option { background: var(--panel); color: var(--text); }
 .cp2-live { position: absolute; inset: 0; opacity: 0; pointer-events: none; transition: opacity .15s; } .cp2-live.on { opacity: 1; pointer-events: auto; }
 .cp2-live iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; background: #000; }
 .cp2-pill { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: calc(100% - 28px); display: flex; align-items: center; gap: 10px; padding: 7px 14px; border-radius: 18px; background: rgba(17,17,19,.86); color: #f2f2f4; font-size: 12.5px; }
+.cp2-stage.mine { box-shadow: 0 0 0 2px var(--accent), 0 0 0 7px color-mix(in srgb, var(--accent) 22%, transparent); }
+.cp2-shield { position: absolute; inset: 0; width: 100%; height: 100%; background: transparent; border: 0; cursor: default; } .cp2-shield[hidden] { display: none; }
+.cp2-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; min-height: 60px; padding: 12px 16px; font-size: 13px; } .cp2-bar .btn { margin-left: auto; }
+.cp2-said { display: flex; flex-wrap: wrap; gap: 2px 8px; min-width: 0; } .cp2-said span { color: var(--muted); }
+.cp2-give { display: flex; gap: 8px; flex: 1 1 100%; } .cp2-note { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--side); color: var(--text); font-size: 13px; }
+.comppane.full .cp2-stage.mine { box-shadow: inset 0 0 0 2px var(--accent); } .comppane.full .cp2-give { flex: 0 1 520px; margin-left: auto; } .comppane.full .cp2-now { display: none; }
+.nudge { animation: cp2-nudge .4s; } @keyframes cp2-nudge { 30% { transform: scale(1.07); } 60% { transform: scale(.98); } }
+.cp2-now { padding: 0 16px; font-size: 13px; } .cp2-now h4 { margin: 4px 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.cp2-step { display: flex; align-items: center; gap: 10px; min-height: 28px; color: var(--muted); } .cp2-step span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp2-step i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); } .cp2-step.done i { background: var(--ok); } .cp2-step.error i { background: var(--bad); } .cp2-step.waiting i { background: var(--warn); }
+.cp2-step.running, .cp2-step.waiting { color: var(--text); } .cp2-step.running i { background: var(--accent); animation: cp2-now 1.2s ease-in-out infinite; } @keyframes cp2-now { 50% { opacity: .35; } }
+.approval.stepin:not(.decided) { border-color: var(--accent); } .approval.stepin:not(.decided) .label { color: var(--accent); } .approval.stepin .label svg { width: 15px; height: 15px; }
+@media (prefers-reduced-motion: reduce) { .nudge, .cp2-step.running i { animation: none; } }
+@media (pointer: coarse) { .cp2-note { font-size: 16px; height: 42px; } }
 .cp2-more { padding: 18px 16px 20px; display: flex; flex-direction: column; gap: 20px; font-size: 13px; }
 .cp2-more h4 { margin: 0 0 6px; display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--muted); } .cp2-more h4 .linkish { font-weight: 500; }
 .cp2-row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 8px; margin: 0 -8px; border-radius: 9px; color: var(--text); text-decoration: none; } a.cp2-row:hover { background: var(--hover); }
