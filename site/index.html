@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nimbus: your own AI team, on your own computer</title>
+<meta name="description" content="Nimbus is a free, open source app that runs a team of AI bots on your own computer or server. They hand work to each other, run on a schedule, and you can follow every step.">
+<meta property="og:title" content="Nimbus">
+<meta property="og:description" content="Your own AI team, on your own computer. Free and open source.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://brandon-rios.github.io/Nimbus/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#080c28">
+<link rel="icon" href="img/icon-32.png">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+<link rel="preload" href="fonts/jersey10.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap">
+  <a class="brand" href="#main"><img src="img/icon-192.png" width="40" height="40" alt="">Nimbus</a>
+  <nav aria-label="Main">
+    <a href="#features">Features</a>
+    <a href="#get">Download</a>
+    <a href="https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/index.md">Guide</a>
+    <a href="https://github.com/Brandon-Rios/Nimbus">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <svg class="stars" aria-hidden="true" width="100%" height="100%"><defs><pattern id="st" width="420" height="340" patternUnits="userSpaceOnUse"><g fill="#fff"><path opacity=".9" d="M34 48h4v4h-4zM301 92h4v4h-4zM188 214h4v4h-4z"/><path opacity=".5" d="M120 22h4v4h-4zM246 40h6v6h-6zM388 170h4v4h-4zM70 150h6v6h-6zM330 268h4v4h-4zM22 292h4v4h-4z"/><path opacity=".3" d="M160 110h4v4h-4zM214 150h4v4h-4zM362 30h4v4h-4zM276 196h4v4h-4zM112 258h6v6h-6zM404 310h4v4h-4z"/></g></pattern></defs><rect width="100%" height="100%" fill="url(#st)"/></svg>
+  <div class="wrap hero-copy">
+    <h1>Your own AI team, on your own computer</h1>
+    <p>Give each bot a job. They research, write, code and hand work to each other while you watch every step, or while you're asleep.</p>
+    <div class="cta">
+      <a class="btn" id="dl" href="#get">Download Nimbus</a>
+      <a class="btn quiet" href="#demo">Watch the demo</a>
+    </div>
+    <p class="fine">Free and open source. Windows, Linux and Android.</p>
+    <div class="install" id="install">
+      <div class="bar"><h2>Install on Linux</h2><button type="button" id="copy">Copy</button></div>
+      <p>Nimbus needs to be installed before you can use it. Run these two commands in a terminal, as the user who will own your workspace:</p>
+      <pre tabindex="0" aria-label="Install commands"><code id="cmd">curl -fsSL https://raw.githubusercontent.com/Brandon-Rios/nimbus/main/install.sh -o nimbus-install.sh
+bash nimbus-install.sh</code></pre>
+      <p class="fine">Made for Debian and Ubuntu. Arch and Fedora are supported but less tested. On Windows, <a href="#get">download the installer</a> instead.</p>
+    </div>
+  </div>
+  <div class="horizon">
+    <svg class="clouds" aria-hidden="true" viewBox="0 0 1440 240" preserveAspectRatio="xMidYMax slice" shape-rendering="crispEdges">
+      <path fill="#3a4080" d="M0 120h60v-30h60v-30h120v30h60v30h90v30h120v-30h60v-30h150v30h60v30h150v-30h60v-60h60v-30h150v30h60v60h90v30h90v120H0z"/>
+      <linearGradient id="cl" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#4d5396"/><stop offset="1" stop-color="#27306f"/></linearGradient><path fill="url(#cl)" d="M0 180h90v-30h150v30h120v30h120v-30h90v-30h210v30h90v30h180v-30h60v-30h180v30h150v60H0z"/>
+    </svg>
+    <ul class="bots wrap">
+      <li style="--c:#ff9038"><img src="img/scout.svg" alt=""><b>Scout</b><span>researches</span></li>
+      <li style="--c:#ffbfd9"><img src="img/quill.svg" alt=""><b>Quill</b><span>writes</span></li>
+      <li style="--c:#ffe091"><img src="img/patch.svg" alt=""><b>Patch</b><span>codes</span></li>
+      <li style="--c:#ffab9d"><img src="img/pixel.svg" alt=""><b>Pixel</b><span>designs</span></li>
+      <li style="--c:#b3c3ff"><img src="img/ledger.svg" alt=""><b>Ledger</b><span>keeps count</span></li>
+      <li style="--c:#d4efff"><img src="img/beacon.svg" alt=""><b>Beacon</b><span>keeps watch</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="wrap demo" id="demo">
+  <h2>See a team open a coffee shop</h2>
+  <div class="player">
+  <video controls preload="none" playsinline poster="img/og.jpg" width="1920" height="1080" src="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4">
+    <a href="https://cdn.jsdelivr.net/gh/Brandon-Rios/Nimbus@main/docs/demo/nimbus-demo.mp4">Watch the demo video</a>
+  </video>
+  <button type="button" id="play" aria-label="Play the demo video" hidden><svg viewBox="0 0 12 12" width="60" height="60" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M3 1h2v1h2v1h1v1h1v1h1v2H9v1H8v1H7v1H5v1H3z"/></svg></button>
+  </div>
+  <p class="fine">1:42, with sound. This is the real app with a made-up shop. Bot replies are simulated and it's sped up.</p>
+</section>
+
+<section class="wrap features" id="features">
+  <article>
+    <div class="say"><img src="img/quill.svg" alt="" width="72" height="72">
+      <h2>They pass work along</h2>
+      <p>Put bots in a group chat and they @mention each other when it's someone else's turn. Research becomes an announcement, and the announcement becomes a poster, with no copying and pasting in between.</p>
+      <p>For something bigger, start a mission. The team splits one goal into tasks and shows you the plan first.</p>
+    </div>
+    <img class="shot" src="img/handoff.jpg" width="1240" height="820" loading="lazy" alt="A group chat in Nimbus. Quill finishes the announcement and hands over to Pixel, who makes the poster.">
+  </article>
+  <article>
+    <div class="say"><img src="img/beacon.svg" alt="" width="72" height="72">
+      <h2>Risky moves wait for you</h2>
+      <p>Sending, paying, deleting, pushing code: a bot stops and asks before it goes ahead. Approve it at your desk or from your phone.</p>
+      <p class="note">Approvals work for bots on Claude or a local model. ChatGPT and Gemini bots don't ask. Turn on the sandbox for Gemini bots to keep them in their own folder. Approval rules are a safety net, so review them for each bot.</p>
+    </div>
+    <img class="shot" src="img/approval.jpg" width="1320" height="820" loading="lazy" alt="Nimbus asking for approval before a bot runs git push origin main, with Approve and Reject buttons.">
+  </article>
+  <article>
+    <div class="say"><img src="img/patch.svg" alt="" width="72" height="72">
+      <h2>Code you can check first</h2>
+      <p>Each coding chat works on its own Git branch. Read the diff, run the tests, try the app in a preview and undo any turn before you merge.</p>
+      <p>It connects to GitHub, GitLab, Forgejo, Gitea, Bitbucket and Azure DevOps.</p>
+    </div>
+    <img class="shot" src="img/review.jpg" width="1200" height="842" loading="lazy" alt="A code review in Nimbus marked Ready for your decision, with every automated check passing.">
+  </article>
+</section>
+
+<section class="wrap models">
+  <img src="img/ledger.svg" alt="" width="96" height="96">
+  <h2>Use the AI you already have</h2>
+  <p>Choose an account for each bot, and switch in the middle of a chat if you like.</p>
+  <div class="two">
+    <div><h3>Your existing plan</h3><ul class="chips"><li>Claude</li><li>ChatGPT</li><li>Google Gemini</li></ul><p>Sign in with the plan you pay for. Nimbus doesn't charge anything on top.</p></div>
+    <div><h3>Your own hardware</h3><ul class="chips"><li>Ollama</li><li>LM Studio</li><li>llama.cpp</li><li>vLLM</li></ul><p>Run bots on a model in your home or office. Turn on “Local models only” and no bot uses a cloud model. With it off, bots switch to your Claude account if your model goes down.</p></div>
+  </div>
+</section>
+
+<section class="wrap phone">
+  <div>
+    <h2>It keeps going when you leave</h2>
+    <p>Set a routine once and it runs on schedule, even with the app closed. A morning news summary, a nightly stock count, an hourly check that your site is up.</p>
+    <p>Check in from your phone over your own private network or VPN, using the Android app or any browser.</p>
+    <p class="note">The computer running Nimbus has to stay on, and phone access needs Server mode. For work around the clock, put it on a home server.</p>
+  </div>
+  <img class="shot" src="img/phone.jpg" width="800" height="1212" loading="lazy" alt="Nimbus on a phone, showing a chat with the bot Beacon.">
+</section>
+
+<section class="get" id="get">
+  <div class="wrap">
+    <h2>Get Nimbus</h2>
+    <div class="cards">
+      <div><h3>Windows</h3><p>Runs everything on your PC, or connects to a Nimbus server.</p>
+        <a class="btn" href="https://github.com/Brandon-Rios/Nimbus/releases/latest/download/NimbusSetup.exe">Download for Windows</a>
+        <p class="fine">Preview, 64-bit. The installer isn't signed yet, so Windows may warn you.</p></div>
+      <div><h3>Linux</h3><p>Use the <a href="#install">quick install commands</a>, or install a package below and run <code>sudo nimbus setup</code>. Pick one, not both.</p>
+        <ul class="files">
+          <li>Debian, Ubuntu <span><a href="https://github.com/Brandon-Rios/Nimbus/releases/latest/download/nimbus_amd64.deb">x86_64</a> <a href="https://github.com/Brandon-Rios/Nimbus/releases/latest/download/nimbus_arm64.deb">arm64</a></span></li>
+          <li>Fedora, openSUSE <span><a href="https://github.com/Brandon-Rios/Nimbus/releases/latest/download/nimbus.x86_64.rpm">x86_64</a> <a href="https://github.com/Brandon-Rios/Nimbus/releases/latest/download/nimbus.aarch64.rpm">arm64</a></span></li>
+          <li>Arch <span><a href="https://github.com/Brandon-Rios/Nimbus/releases/latest/download/nimbus.x86_64.pkg.tar.zst">x86_64</a></span></li>
+        </ul>
+        <p class="fine"><a href="https://github.com/Brandon-Rios/Nimbus#linux-packages">Linux install steps</a></p></div>
+      <div><h3>Android</h3><p>Connects to a Nimbus server you already run. Android 10 or newer.</p>
+        <a class="btn" href="https://github.com/Brandon-Rios/Nimbus/releases/latest/download/Nimbus.apk">Download the APK</a>
+        <p class="fine">Preview. On an iPhone, open your server's address in Safari and add it to your Home Screen.</p></div>
+    </div>
+    <p class="after">You'll also need a Claude, ChatGPT or Gemini plan, or a local model. Checksums are on the <a href="https://github.com/Brandon-Rios/Nimbus/releases/latest">release page</a>.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><b>Nimbus</b> is free under the MIT license.</p>
+    <nav aria-label="Footer">
+      <a href="https://github.com/Brandon-Rios/Nimbus">Source code</a>
+      <a href="https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/index.md">User guide</a>
+      <a href="https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/security.md">Security</a>
+      <a href="https://github.com/Brandon-Rios/Nimbus/issues">Report a problem</a>
+    </nav>
+  </div>
+</footer>
+<script>
+// Point the main button at the right download. Without this it goes to the download section.
+{
+  const ua = navigator.userAgent, dl = document.getElementById('dl');
+  const base = 'https://github.com/Brandon-Rios/Nimbus/releases/latest/download/';
+  if (/Android/.test(ua)) dl.textContent = 'Get Nimbus';
+  else if (/Windows/.test(ua)) { dl.textContent = 'Download for Windows'; dl.href = base + 'NimbusSetup.exe'; }
+  else if (/Linux/.test(ua)) { dl.textContent = 'Install on Linux'; dl.href = '#install'; }
+
+  // The browser's own play button is small, and clicking the picture does nothing before the video loads.
+  const video = document.querySelector('video'), play = document.getElementById('play');
+  play.hidden = false;
+  play.onclick = () => { video.play(); video.focus(); };
+  video.onplay = () => { play.hidden = true; };
+
+  const copy = document.getElementById('copy');
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(document.getElementById('cmd').textContent); copy.textContent = 'Copied'; }
+    catch { getSelection().selectAllChildren(document.getElementById('cmd')); copy.textContent = 'Press Ctrl+C'; }
+    setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+  };
+}
+</script>
+</body>
+</html>

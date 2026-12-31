@@ -8,3 +8,5 @@
 /test/fixtures/*.mjs linguist-generated=true
 # Keep the demo video out of the Linux packages.
 /docs/demo export-ignore
+# The website is published on its own.
+/site export-ignore
