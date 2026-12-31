@@ -10,15 +10,14 @@ Nimbus for Linux, Windows and Android.
 
 ## What's new
 
-- **Live mode:** talk with a bot like on a call, with your camera or screen, while it works in the background.
-- **3D Studio:** a 3D model viewer, plus Blender, Unreal, WanGP and ArtCraft apps on your own PC, with a queue and pipelines.
-- **Assets:** one page for everything bots make, and a folder or shared drive that Nimbus scans and tags.
-- **Your PC:** link a Windows PC and choose which bots may use it. The PC asks you before a bot opens a folder, runs a command or uses the screen.
-- **Windows app:** its settings are now on Nimbus's own pages.
-- **Dictation:** see the text while you talk, and add your own words.
-- **Code:** more Git sites, Linear and Jira, and a phone layout with app preview.
-- **Chats:** replies carry on after a restart, and you can switch AI account in the middle of a chat.
-- **Settings → Features:** turn off what you don't use.
+- **3D models in the chat:** a model shows as a live 3D view right in the message, with lighting and angles. Models a bot finishes appear under its reply by themselves.
+- **Better 3D view:** an angle now stops the spin and stays, Bottom is new, and turning Scale off returns to the view you had.
+- **Sounds:** soft sounds for live calls, finished replies and alerts, and for when a bot looks at or uses your PC. Choose them and the volume in Settings → Sounds.
+- **Bot computers beside the chat:** the bot's screen opens in a side panel with its latest steps and files. Take control pauses the bot until you hand it back, and a bot that needs a password or a code asks you to step in.
+- **Easier bot computer setup:** Settings → Bot computers gives one command to paste on any Linux machine with Docker. Screens now also work behind a reverse proxy.
+- **Updates:** Settings → Updates shows the Windows app and the Nimbus server separately, each with its own version and buttons. The Windows app no longer gets stuck when a new version doesn't open.
+
+**Already using bot computers?** Run the new setup command from Settings → Bot computers on their machine to update its helper. The instant picture of the screen needs it.
 
 ## Install
 
