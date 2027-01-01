@@ -59,8 +59,8 @@ Get-Checked "$modelUrl/ajax-adapter-f32.gguf"    (Join-Path $Folder 'ajax-adapte
 Get-Checked "$modelUrl/mmproj-ajax-f16.gguf"     (Join-Path $Folder 'mmproj-ajax-f16.gguf')     'c8cdf77cfff9640da21570a7cd9a520eba6385d38f4fd825a3b1a9c6dde16ec9'
 Get-Checked "$modelUrl/ajax-base-Q4_K_M.gguf"    (Join-Path $Folder 'ajax-base-Q4_K_M.gguf')    '0484bdb9ce47c5ffc3f2bdee86c1a7a6a91ae3b31a1563baf73d707160b63723'
 
-# Ajax's own chat template, with one change: it accepts system messages in the middle of a chat. Claude Code, which
-# runs Nimbus's bots, sends those, and the original template answers every such request with an error 500.
+# Ajax's own chat template, with two changes: it accepts system messages in the middle of a chat, and the results of
+# Claude Code's tool search. Claude Code, which runs Nimbus's bots, sends both, and the original answers them with an error 500.
 $template = @'
 {%- set image_count = namespace(value=0) %}
 {%- set video_count = namespace(value=0) %}
@@ -93,6 +93,8 @@ $template = @'
                 {{- '<|vision_start|><|video_pad|><|vision_end|>' }}
             {%- elif 'text' in item %}
                 {{- item.text }}
+            {%- elif item.type == 'tool_reference' %}
+                {{- 'The tool ' ~ item.name ~ ' is ready. Call it now.\n' }}
             {%- else %}
                 {{- raise_exception('Unexpected item type in content.') }}
             {%- endif %}

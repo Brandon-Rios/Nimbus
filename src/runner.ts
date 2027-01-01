@@ -11,6 +11,7 @@ export { findMentions };
 import { createStreamReader, toolText, summarizeTool } from './stream.js';
 import { buildCommand, createProviderReader, PROVIDERS, codexImages, missionSupports } from './providers.js';
 import { saveUpload, addVersion, uploadPath, readUpload } from './files.js';
+import { commandFirst } from './slash.js';
 import { activeLocalUrl, localKey, contextEnv, hostSearches } from './localhost.js';
 import { localGuard, localOnlyEnv, HOST_DOWN, Refused } from './localonly.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -115,7 +116,7 @@ function remoteRun(bot, dir, runId, args, prompt, env, withSkills = true) {
       const memFile = path.join(dir, 'MEMORY.md');
       const files = { 'CLAUDE.md': fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), 'MEMORY.md': fs.readFileSync(memFile, 'utf8'),
         'ask-bot.mjs': fs.readFileSync(ASK_BOT, 'utf8'), 'step-in.mjs': fs.readFileSync(path.join(path.dirname(ASK_BOT), 'step-in.mjs'), 'utf8'),
-        'send-file.mjs': fs.readFileSync(path.join(path.dirname(ASK_BOT), 'share-file.mjs'), 'utf8') }; // message teammates, ask the user, send files
+        ...Object.fromEntries(['send-file.mjs', 'nimbus-finish.mjs'].map((n) => [n, fs.readFileSync(path.join(path.dirname(ASK_BOT), 'share-file.mjs'), 'utf8')])) }; // message teammates, ask the user, send files. The Stop hook has a copy of its own: a small model once emptied the one it was told about
       // Attachments live on the Nimbus server; copy the ones this prompt mentions to the bot's computer
       // and point the prompt at the copies (~/work/uploads/<id>/<name>).
       const uploads = {};
@@ -529,9 +530,11 @@ export function editQueued(msgId, text) {
 const LOCAL_URL = `http://127.0.0.1:${process.env.PORT || 8787}`;
 const hookEnvOf = (runId) => ({ NIMBUS_RUN_ID: String(runId), NIMBUS_HOOK_TOKEN: runToken(runId) });
 // The parts of Claude Code's command line that a normal start and an early one share.
-function claudeArgs(bot, { hookPath = HOOK, showLive = true, streamIn = true } = {}) {
+function claudeArgs(bot, { hookPath = HOOK, showLive = true, streamIn = true, sendPages = false } = {}) {
   const settings = {
-    hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node "${hookPath}"`, timeout: 86400 }] }] },
+    hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: `node "${hookPath}"`, timeout: 86400 }] }],
+      // A web page it made on its own computer and didn't send yet goes to the chat when it is done (share-file.mts).
+      ...(sendPages ? { Stop: [{ hooks: [{ type: 'command', command: 'node /config/work/nimbus-finish.mjs --finished', timeout: 60 }] }] } : {}) },
     ...pluginsOff(),
     ...(localOnly() ? { skipWebFetchPreflight: true } : {}) // that check asks Anthropic about every site a bot opens
   };
@@ -692,6 +695,9 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
     // Voice mode: the reply is spoken aloud, so keep it short and plain; 'fast' runs it on Haiku.
     if (voice) fullPrompt += '\n\n(Voice conversation: the user is speaking out loud and will hear your reply read aloud. Reply in one to three short, natural spoken sentences. No markdown, lists, tables, code or links unless they ask. You can still use tools when needed.)';
     const remote = !ct && computersOn() && !!bot.computer;
+    if (!prov && !isRoom && !mission && !compacting && !resume?.session && isUserSource(source)) fullPrompt = await commandFirst(botId, prompt, fullPrompt, { remote, code: !!ct });
+    // A smaller model forgets this part of its instructions, so it gets it again when the user asks to see or get something.
+    if (remote && bot.provider === 'local' && !mission && !compacting && /\b(show|see|send|give|share|view|open|download|preview)\b/i.test(prompt)) fullPrompt += '\n\n(The user can’t open files on your computer. To show or give them a page, picture or document you have, run this ready-made script, never change it: node /config/work/send-file.mjs <file> "<caption>")';
     const pc = prov ? buildCommand(prov, { prompt: fullPrompt, cwd, model: bot.model || '', missionMode: mission ? mode : '', networkOff: netOff, resume: session, images: [...new Set([...attachmentPaths(prompt), ...attachmentPaths(fullPrompt).reverse()])].filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
     const hookPath = remote ? '/opt/nimbus/approval-hook.js' : HOOK;
     if (mission && preference==='economy') bot.effort='low';
@@ -699,7 +705,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
     const streamIn = !pc && !remote && !compacting;
     // The reply as it is written (nobody waits for a quiet check, and compacting writes none).
     const showLive = !quiet && !compacting;
-    const args = claudeArgs(bot, { hookPath, showLive, streamIn });
+    const args = claudeArgs(bot, { hookPath, showLive, streamIn, sendPages: remote && !mission && !quiet && !compacting });
     if (mission && mode === 'off') args.push('--tools', '', '--strict-mcp-config');
     if (mission && mode === 'observe') args.push('--tools','Read,Glob,Grep','--strict-mcp-config');
     const mcp = mission && ['observe','off'].includes(mode) ? {} : mcpServers(botId, remote);

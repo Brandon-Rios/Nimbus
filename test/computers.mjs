@@ -314,6 +314,18 @@ try {
         fs.truncateSync(path.join(site, 'big.bin'), 51 * 1024 * 1024);
         ok(/up to 50 MB/.test(await start('bin/share-file.mjs', [path.join(site, 'big.bin')]).done), 'size');
     });
+    await test('a page the bot made but didn’t send is sent when it is done, once, and not one it only downloaded', async () => {
+        const dir = path.join(TMP, 'desk', 'made'), log = path.join(dir, 'chat.jsonl');
+        fs.mkdirSync(dir, { recursive: true });
+        for (const f of ['old', 'index', 'about', 'got', 'sent', 'heredoc'])
+            fs.writeFileSync(path.join(dir, f + '.html'), f);
+        const said = (content) => ({ type: 'user', message: { content } }), did = (name, input) => ({ type: 'assistant', cwd: dir, message: { content: [{ type: 'tool_use', name, input }] } }), result = said([{ type: 'tool_result', content: 'ok' }]);
+        const finish = async (...lines) => { fs.writeFileSync(log, lines.map((l) => JSON.stringify(l)).join('\n')); const was = Number(db.prepare('SELECT max(id) AS n FROM messages').get().n); await start('bin/share-file.mjs', ['--finished'], run, JSON.stringify({ transcript_path: log })).done; return db.prepare("SELECT files FROM messages WHERE id>? AND files LIKE '%html%' ORDER BY id").all(was).map((m) => JSON.parse(String(m.files))[0].name); };
+        const write = (f) => did('Write', { file_path: path.join(dir, f) }), bash = (command) => did('Bash', { command });
+        eq(await finish(said('first'), write('old.html'), said('make a site'), write('about.html'), result, write('index.html'), result, bash('curl -o got.html https://x.test; cat got.html'), bash("cat > heredoc.html <<'E'\nhi\nE"), write('sent.html'), bash('node /config/work/send-file.mjs sent.html "Here"'), write('gone.html')), ['index.html', 'about.html', 'heredoc.html']);
+        eq(await finish(said('hi'), bash('ls')), [], 'nothing made');
+        eq(await finish(said('a'), write('sent.html'), bash('node send-file.mjs sent.html'), did('Edit', { file_path: path.join(dir, 'sent.html') })), ['sent.html'], 'changed after sending');
+    });
     db.prepare("UPDATE runs SET status='done'").run();
     db.close();
     await test('a page that went away hands the computer back, and old requests close', async () => {
@@ -416,6 +428,14 @@ try {
         eq(got[0]['skills/menu/SKILL.md'], 'own menu');
         eq([got[1]['skills/menu/SKILL.md'], got[1]['skills/design-on/SKILL.md']], ['plugin menu', 'on']);
         ok(!JSON.stringify(got).includes('TOP-SECRET'), 'a link leaked a file');
+        const ask = async (text) => { const n = ran.length; await req('POST', '/api/threads/bot%3A1/messages', { text }); for (let i = 0; i < 100 && ran.length === n; i++)
+            await sleep(50); return ran[n]; };
+        const first = await ask('/menu for a bar'), hook = JSON.parse(first.args[first.args.indexOf('--settings') + 1]).hooks.Stop[0].hooks[0].command;
+        ok(first.prompt.startsWith('/menu for a bar'), first.prompt);
+        ok((await ask('/on:design-on a bar')).prompt.startsWith('/on:design-on a bar'), 'a plugin’s skill');
+        ok(first.files[path.basename(hook.split(' ')[1])]?.includes('--finished'), hook);
+        const other = (await ask('/tmp is full')).prompt;
+        ok(other.endsWith('/tmp is full'), other);
         eq((await go()).dirs, dirs, 'the same skills keep their place');
         ok(/left out, too big: huge/.test(log), 'says what it left out');
         await req('PUT', '/api/features/connectors', { on: false, yes: true });

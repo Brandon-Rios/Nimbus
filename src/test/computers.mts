@@ -30,7 +30,7 @@ const desk = http.createServer((req, res) => {
 });
 desk.on('upgrade', (req, s) => { s.on('error', () => {}); if (!live()) return void s.end('HTTP/1.1 404 Not Found\r\n\r\n'); s.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'); s.on('data', (d) => s.write('echo:' + d)); });
 await new Promise<void>((r) => desk.listen(0, '127.0.0.1', r)); const deskPort = (desk.address() as AddressInfo).port;
-const ran: { args: string[]; env: Record<string, string>; uploads: Record<string, string> }[] = []; // what the helper was told to run
+const ran: { prompt: string; files: Record<string, string>; args: string[]; env: Record<string, string>; uploads: Record<string, string> }[] = []; // what the helper was told to run
 const helper = http.createServer((req, res) => {
   const send = (code: number, o: unknown) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (req.headers.authorization !== 'Bearer ' + TOKEN) return send(401, { error: 'bad token' });
@@ -152,6 +152,14 @@ try {
     const plain = (await req('POST', '/api/bots', { name: 'Plain' })).json.id; ok(/own computer/.test(await start('bin/share-file.mjs', [path.join(site, 'app.js')], task(plain)).done), 'a bot on the server sent any file');
     fs.writeFileSync(path.join(site, 'big.bin'), ''); fs.truncateSync(path.join(site, 'big.bin'), 51 * 1024 * 1024); ok(/up to 50 MB/.test(await start('bin/share-file.mjs', [path.join(site, 'big.bin')]).done), 'size');
   });
+  await test('a page the bot made but didn’t send is sent when it is done, once, and not one it only downloaded', async () => {
+    const dir = path.join(TMP, 'desk', 'made'), log = path.join(dir, 'chat.jsonl'); fs.mkdirSync(dir, { recursive: true }); for (const f of ['old', 'index', 'about', 'got', 'sent', 'heredoc']) fs.writeFileSync(path.join(dir, f + '.html'), f);
+    const said = (content: unknown) => ({ type: 'user', message: { content } }), did = (name: string, input: unknown) => ({ type: 'assistant', cwd: dir, message: { content: [{ type: 'tool_use', name, input }] } }), result = said([{ type: 'tool_result', content: 'ok' }]);
+    const finish = async (...lines: unknown[]) => { fs.writeFileSync(log, lines.map((l) => JSON.stringify(l)).join('\n')); const was = Number(db.prepare('SELECT max(id) AS n FROM messages').get()!.n); await start('bin/share-file.mjs', ['--finished'], run, JSON.stringify({ transcript_path: log })).done; return db.prepare("SELECT files FROM messages WHERE id>? AND files LIKE '%html%' ORDER BY id").all(was).map((m) => JSON.parse(String(m.files))[0].name); };
+    const write = (f: string) => did('Write', { file_path: path.join(dir, f) }), bash = (command: string) => did('Bash', { command });
+    eq(await finish(said('first'), write('old.html'), said('make a site'), write('about.html'), result, write('index.html'), result, bash('curl -o got.html https://x.test; cat got.html'), bash("cat > heredoc.html <<'E'\nhi\nE"), write('sent.html'), bash('node /config/work/send-file.mjs sent.html "Here"'), write('gone.html')), ['index.html', 'about.html', 'heredoc.html']);
+    eq(await finish(said('hi'), bash('ls')), [], 'nothing made'); eq(await finish(said('a'), write('sent.html'), bash('node send-file.mjs sent.html'), did('Edit', { file_path: path.join(dir, 'sent.html') })), ['sent.html'], 'changed after sending');
+  });
   db.prepare("UPDATE runs SET status='done'").run(); db.close();
   await test('a page that went away hands the computer back, and old requests close', async () => {
     const asks = new Map<number, any>(), going = new Set([7]); let n = 0;
@@ -195,6 +203,9 @@ try {
     const file = path.join(TMP, 'skills.zip'), open = (b64: string): Record<string, string> => { fs.writeFileSync(file, Buffer.from(b64, 'base64')); return JSON.parse(execFileSync('python3', ['-I', '-c', 'import json,sys,zipfile\nz=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None\nprint(json.dumps({n: z.read(n).decode() for n in z.namelist()}))', file], { encoding: 'utf8' })); };
     const got = Object.values(uploads).map(open), named = (g: Record<string, string>) => JSON.parse(g['.claude-plugin/plugin.json']).name; eq(got.map(named), ['nimbus', 'on'], 'each plugin keeps its name');
     eq(Object.keys(got[0]).sort(), ['.claude-plugin/plugin.json', 'skills/menu/SKILL.md', 'skills/menu/ref/é.md']); eq(got[0]['skills/menu/SKILL.md'], 'own menu'); eq([got[1]['skills/menu/SKILL.md'], got[1]['skills/design-on/SKILL.md']], ['plugin menu', 'on']); ok(!JSON.stringify(got).includes('TOP-SECRET'), 'a link leaked a file');
+    const ask = async (text: string) => { const n = ran.length; await req('POST', '/api/threads/bot%3A1/messages', { text }); for (let i = 0; i < 100 && ran.length === n; i++) await sleep(50); return ran[n]; };
+    const first = await ask('/menu for a bar'), hook = JSON.parse(first.args[first.args.indexOf('--settings') + 1]).hooks.Stop[0].hooks[0].command; ok(first.prompt.startsWith('/menu for a bar'), first.prompt); ok((await ask('/on:design-on a bar')).prompt.startsWith('/on:design-on a bar'), 'a plugin’s skill');
+    ok(first.files[path.basename(hook.split(' ')[1])]?.includes('--finished'), hook); const other = (await ask('/tmp is full')).prompt; ok(other.endsWith('/tmp is full'), other);
     eq((await go()).dirs, dirs, 'the same skills keep their place'); ok(/left out, too big: huge/.test(log), 'says what it left out');
     await req('PUT', '/api/features/connectors', { on: false, yes: true }); eq((await go()).dirs, dirs.slice(0, 1), 'plugins stay out while Connectors is off'); await req('PUT', '/api/features/connectors', { on: true, yes: true });
   });

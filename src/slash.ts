@@ -9,6 +9,7 @@ import { botDir } from './db.js';
 import { pluginCatalog } from './ccplugins.js';
 import { loadTools } from './apitools.js';
 import { featureOn, onFeature } from './features.js';
+import { pluginSkills } from './skillpack.js';
 
 const HOME_CLAUDE = path.join(os.homedir(), '.claude');
 const ls = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } };
@@ -25,7 +26,7 @@ function scan(dir, prefix, source, out) {
   for (const s of ls(path.join(dir, 'skills'))) {
     if (!s.isDirectory() || s.name === 'synced') continue;
     const md = path.join(dir, 'skills', s.name, 'SKILL.md');
-    if (fs.existsSync(md)) out.push({ cmd: '/' + prefix + s.name, desc: describe(md), source });
+    if (fs.existsSync(md)) out.push({ cmd: '/' + prefix + s.name, desc: describe(md), source, skill: true });
   }
 }
 let cached = { at: 0, list: [] };
@@ -49,6 +50,18 @@ async function shared() {
   } catch {}
   cached = { at: Date.now(), list: out };
   return out;
+}
+// A message that is a command, with Nimbus's notes moved behind it: Claude Code only knows a command at the very start, and a
+// smaller model doesn't work out what it meant. On a bot's own computer only the skills Nimbus sends there exist.
+export async function commandFirst(botId, prompt, full, { remote = false, code = false } = {}) {
+  const cmd = /^\/[\w-]+(?::[\w-]+)?(?=\s|$)/.exec(prompt.trim())?.[0], at = cmd ? full.lastIndexOf(prompt) : -1;
+  if (at < 0) return full;
+  const [plugin, skill] = cmd.slice(1).split(':');
+  const known = remote && skill ? featureOn('connectors') && pluginSkills().some((p) => p.name === plugin && p.dirs.some((d) => fs.existsSync(path.join(d, skill, 'SKILL.md'))))
+    : (await botCommands(botId)).some((c) => c.cmd === cmd && !c.api && (!remote || c.skill) && !(code && c.source === 'this bot'));
+  if (!known) return full;
+  const notes = [full.slice(0, at), full.slice(at + prompt.length)].map((x) => x.trim()).filter(Boolean).join('\n\n');
+  return prompt.trim() + (notes ? '\n\n' + notes : '');
 }
 export async function botCommands(botId) {
   const out = [];
