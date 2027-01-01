@@ -153,6 +153,10 @@ function computerSection() {
 - When a site needs the user's password, a sign-in code, a CAPTCHA or payment details, never ask for them in chat and never guess.
   Leave the page open where they are needed and run (Bash tool, timeout 600000): node /config/work/step-in.mjs "<what to do, in one sentence>"
   The user does it on your screen, and the command tells you when they are done. Their sign-in stays in your browser.
+- The user can't open files on your computer. When you make something for them (a web page, document, picture), finish by running:
+  node /config/work/send-file.mjs <file> "<one-line caption>"
+  It appears in the chat. A web page (.html) shows as a live preview, with the styles, scripts and pictures from its own folder included.
+  Send it again after you change it.
 
 `;
 }

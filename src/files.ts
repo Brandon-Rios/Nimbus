@@ -53,14 +53,14 @@ const LEGACY = { doc: 'docx', xls: 'xlsx', ppt: 'pptx', rtf: 'docx' };
 export const isOffice = (name) => OFFICE.test(name);
 
 // Streams a raw request body to disk (no base64 in memory). Rejects with { status, message }.
-export function saveUploadStream(req, name, extra: { type?: string;owner?:string;generated?:boolean;[key:string]:unknown } = {}) {
+export function saveUploadStream(req, name, extra: { type?: string;owner?:string;generated?:boolean;[key:string]:unknown } = {}, max = MAX_UPLOAD) {
   return new Promise((resolve, reject) => {
     const f = { id: crypto.randomBytes(12).toString('hex'), name: safeName(name), type: extra.type || typeFor(name), size: 0, ...extra };
     const dir = path.join(UPLOADS, f.id); fs.mkdirSync(dir, { recursive: true });
     const out = fs.createWriteStream(uploadPath(f));
     let failed = false;
     const fail = (status, message) => { if (failed) return; failed = true; out.destroy(); fs.rm(dir, { recursive: true, force: true }, () => {}); reject({ status, message }); };
-    req.on('data', (c) => { f.size += c.length; if (f.size > MAX_UPLOAD) { fail(413, 'Files can be up to ' + Math.round(MAX_UPLOAD / 1048576) + ' MB'); req.destroy(); } });
+    req.on('data', (c) => { f.size += c.length; if (f.size > max) { fail(413, 'Files can be up to ' + Math.round(max / 1048576) + ' MB'); req.destroy(); } });
     req.on('aborted', () => fail(400, 'Upload stopped'));
     req.on('error', () => fail(400, 'Upload stopped'));
     out.on('error', (e) => fail(507, 'code' in e && e.code === 'ENOSPC' ? 'The server is out of space' : 'Couldn’t save the file'));

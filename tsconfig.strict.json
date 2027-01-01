@@ -47,6 +47,7 @@
     "src/bin/netbridge.mts",
     "src/bin/nimbus.mts",
     "src/bin/send-file.mts",
+    "src/bin/share-file.mts",
     "src/bin/skill.mts",
     "src/test/provider-models.mts",
     "src/test/fixtures/fake-codex.mts"

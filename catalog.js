@@ -25,7 +25,7 @@ export const PLUGINS = [
         server: (s) => ({ type: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: { Authorization: `Bearer ${s.GITHUB_TOKEN}` } })
     },
     {
-        id: 'browser', name: 'Browser', category: 'Productivity', kind: 'mcp', icon: '◎', color: '#2d9cdb', desc: 'Open websites, search, click, type and take screenshots (Playwright). Watch it live in the chat’s Browser pane.',
+        id: 'browser', name: 'Browser', category: 'Productivity', kind: 'mcp', icon: '◎', color: '#2d9cdb', desc: 'Open websites, search, click, type and take screenshots (Playwright). Watch it live in the chat’s Browser pane, or in Computer if the bot has its own.',
         fields: [], server: () => ({ command: process.execPath, args: [path.join(HERE, 'bin', 'browser-mcp.mjs')] })
     },
     {

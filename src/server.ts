@@ -479,13 +479,26 @@ route('POST', '/api/hook/send-file', async (req, res) => {
   const ext = path.extname(real).slice(1).toLowerCase();
   // Each file joins the chat's Files (same name = next version).
   const f = addVersion(run.thread, saveUploadFile(path.basename(real), real, { type: FILE_MIME[ext] || typeFor(real) }), `bot:${run.bot_id}`);
-  if (OFFICE_RE.test(real) || ext === 'pdf') {
-    const png = await renderPreview(real).catch(() => null);
+  await showFile(run, f, real, caption); json(res, 200, { ok: true, name: f.name, size: f.size, preview: !!f.preview });
+});
+async function showFile(run, f, file, caption) {
+  if (OFFICE_RE.test(f.name) || /\.pdf$/i.test(f.name)) {
+    const png = await renderPreview(file).catch(() => null);
     if (png) { const pv = saveUpload(f.name.replace(/\.[^.]+$/, '') + '-preview.png', png, { type: 'image/png' }); f.preview = { id: pv.id, name: pv.name }; fs.writeFileSync(path.join(UPLOADS, f.id, 'meta.json'), JSON.stringify(f)); }
   }
   addMessage(run.thread, run.bot_id, 'text', String(caption || '').slice(0, 2000), run.id, [f]);
   broadcast('docs_changed', { thread: run.thread });
-  json(res, 200, { ok: true, name: f.name, size: f.size, preview: !!f.preview });
+}
+// The same from a bot's own computer (bin/share-file.mjs): its files aren't on this server, so the file is the request body.
+route('POST', '/api/hook/share-file', async (req, res, p, url) => {
+  const run = hookRun(req) != null && q("SELECT * FROM runs WHERE id=? AND status='running'").get(hookRun(req));
+  if (!run) return json(res, 403, { error: 'forbidden' });
+  if (!computersOn() || !q('SELECT computer FROM bots WHERE id=?').get(run.bot_id)?.computer) return json(res, 400, { error: 'Only for a bot with its own computer.' });
+  try {
+    const f: any = await saveUploadStream(req, url.searchParams.get('name') || 'file', {}, 50 * 1024 * 1024);
+    await showFile(run, addVersion(run.thread, f, `bot:${run.bot_id}`), uploadPath(f), url.searchParams.get('caption'));
+    json(res, 200, { ok: true, name: f.name, size: f.size });
+  } catch (e) { json(res, e.status || 500, { error: e.message || 'Couldn’t save the file' }); }
 });
 
 // Any bot can have an image made on the ChatGPT plan (bin/make-image.mjs, imagegen.js). The image is saved
@@ -1974,7 +1987,7 @@ function checkAuth(req, res, url) {
   if ((url.pathname.startsWith('/api/hook/') && hookAuth(req)) || OPEN_PATHS.has(url.pathname) || (PC_ONLY.test(url.pathname) && pcAuth(req)) || adminAuth(req) || loggedIn(req)) {
     // Mutating API calls must be JSON: blocks form-based cross-site requests.
     // Raw file uploads to Files carry a custom header instead, which a cross-site form can't send.
-    const rawUpload = (['/api/drive/upload', '/api/uploads/raw', '/api/studio/store/file'].includes(url.pathname) || PC_BLOB.test(url.pathname)) && req.headers['x-nimbus-upload'] === '1';
+    const rawUpload = (['/api/drive/upload', '/api/uploads/raw', '/api/studio/store/file'].includes(url.pathname) || PC_BLOB.test(url.pathname)) && req.headers['x-nimbus-upload'] === '1' || url.pathname === '/api/hook/share-file' && hookAuth(req);
     if (req.method !== 'GET' && url.pathname.startsWith('/api/') && !rawUpload && String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
       json(res, 415, { error: 'JSON required' }); return false;
     }

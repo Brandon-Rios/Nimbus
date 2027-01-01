@@ -7,6 +7,8 @@
 - **Markdown a bot writes** in its workspace joins that chat's files when its turn ends. Writing the same file again adds a version, and unchanged files are skipped.
 - **Word files** (.docx, .odt, .rtf) preview in the side pane. If the server can't make a PDF preview, Nimbus shows the document as a web page instead. **Edit** lets you type on the page; saving adds a new Word version that keeps the previous version's styles. Complex layout, such as text boxes or tracked changes, may be simplified. Full Office editing needs the optional ONLYOFFICE server.
 
+- **Web pages** a bot sends show in the chat as a live preview; press **Open** to use the page. Bots with their own computer can send files too. A page's styles, scripts and pictures go along when they are in the same folder as the page.
+
 ## Live documents
 
 **Files → Documents** holds pages a bot writes while you watch, and you can edit them too. Old links to the Documents page open this section.

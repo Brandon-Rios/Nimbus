@@ -278,6 +278,42 @@ try {
         eq((await req('POST', '/api/stepins/' + id, { status: 'done' })).json.ok, false, 'answered already');
         ok(/forbidden/.test(await start('bin/step-in.mjs', ['--wait', String(id)], task(2)).done), 'another bot read the answer');
     });
+    await test('a bot sends a web page from its computer, whole, without files from elsewhere', async () => {
+        const site = path.join(TMP, 'desk', 'site'), last = () => db.prepare("SELECT body, files FROM messages WHERE files LIKE '%index.html%' ORDER BY id DESC LIMIT 1").get();
+        fs.mkdirSync(path.join(site, 'img'), { recursive: true });
+        fs.mkdirSync(path.join(site, '.keys'));
+        const put = (f, t) => fs.writeFileSync(path.join(site, f), t);
+        put('../key.css', 'TOP-SECRET');
+        put('.keys/a.css', 'TOP-SECRET');
+        fs.symlinkSync('../key.css', path.join(site, 'link.css'));
+        put('img/cup é.png', 'CUP');
+        put('base.css', 'b{color:red}');
+        put('app.js', 'go("é")');
+        put('styles.css', '@import "base.css"; body{background:url(img/cup%20é.png)} i{background:url("https://x.test/a.png")}');
+        put('index.html', `<head><link rel="stylesheet" href="styles.css?v=2"><link rel=stylesheet href=../key.css><link rel="stylesheet" href="link.css"><link rel="stylesheet" href="/.keys/a.css"><link rel="stylesheet" href="https://fonts.test/f.css"></head><a href="styles.css">a</a><img alt=x src='/img/cup é.png'><script defer src="app.js"></script>`);
+        const out = await start('bin/share-file.mjs', [path.join(site, 'index.html'), 'Your', 'site']).done;
+        ok(/^Sent index.html/.test(out) && /Not in the page.*key.css.*link.css.*a.css/.test(out), out);
+        eq(last().body, 'Your site');
+        const f = JSON.parse(last().files)[0], got = await req('GET', `/api/files/${f.id}/index.html?sandbox`), page = String(got.json), un = (b) => Buffer.from(b, 'base64').toString();
+        ok(/^sandbox /.test(got.headers.get('content-security-policy')), 'not boxed in');
+        const packed = [...page.matchAll(/data:([^;]+)[^,]*;base64,([^"]+)"/g)].map((m) => [m[1], un(m[2])]);
+        eq(packed.map((p) => p[0]), ['text/css', 'image/png', 'text/javascript']);
+        eq([packed[1][1], packed[2][1]], ['CUP', 'go("é")']);
+        const css = packed[0][1];
+        ok(css.includes(Buffer.from('b{color:red}').toString('base64')) && css.includes('url(data:image/png;base64,' + Buffer.from('CUP').toString('base64') + ')') && css.includes('https://x.test/a.png'), css);
+        ok(page.includes('<script defer src="data:') && page.includes('<a href="styles.css">') && page.includes('https://fonts.test/f.css'), page);
+        ok(![page, ...packed.map((p) => p[1])].join().includes('TOP-SECRET'), 'took a file from elsewhere');
+        await start('bin/share-file.mjs', [path.join(site, 'index.html')]).done;
+        eq(JSON.parse(last().files)[0].version, 2);
+        const raw = { 'content-type': 'application/octet-stream' };
+        for (const h of [raw, { ...raw, 'x-nimbus-hook': '1.' + 'a'.repeat(64) }])
+            ok([403, 415].includes((await req('POST', '/api/hook/share-file?name=a.txt', 'x', h)).status), 'sent without a task');
+        const plain = (await req('POST', '/api/bots', { name: 'Plain' })).json.id;
+        ok(/own computer/.test(await start('bin/share-file.mjs', [path.join(site, 'app.js')], task(plain)).done), 'a bot on the server sent any file');
+        fs.writeFileSync(path.join(site, 'big.bin'), '');
+        fs.truncateSync(path.join(site, 'big.bin'), 51 * 1024 * 1024);
+        ok(/up to 50 MB/.test(await start('bin/share-file.mjs', [path.join(site, 'big.bin')]).done), 'size');
+    });
     db.prepare("UPDATE runs SET status='done'").run();
     db.close();
     await test('a page that went away hands the computer back, and old requests close', async () => {
@@ -369,7 +405,7 @@ try {
         put(path.join(cc, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: Object.fromEntries(['on', 'off'].map((n) => [n + '@m', [{ scope: 'user', installPath: plug(n) }]])) }));
         put(path.join(cc, 'settings.json'), JSON.stringify({ enabledPlugins: { 'on@m': true, 'off@m': false } }));
         const go = async () => { const n = ran.length; eq((await req('POST', '/api/threads/bot%3A1/messages', { text: 'hi' })).status, 200); for (let i = 0; i < 100 && ran.length === n; i++)
-            await sleep(50); ok(ran.length > n, 'never ran'); const { args, uploads } = ran[n]; return { dirs: args.filter((_, i) => args[i - 1] === '--plugin-dir'), uploads }; };
+            await sleep(50); ok(ran.length > n, 'never ran'); const { args, uploads: all } = ran[n], uploads = Object.fromEntries(Object.entries(all).filter(([k]) => k.endsWith('/skills.zip'))); return { dirs: args.filter((_, i) => args[i - 1] === '--plugin-dir'), uploads }; };
         const { dirs, uploads } = await go();
         eq(dirs, Object.keys(uploads).map((k) => '/config/work/uploads/' + k));
         ok(Object.keys(uploads).every((k) => /^[a-f0-9]{24}\/skills\.zip$/.test(k)), 'names every helper takes');
