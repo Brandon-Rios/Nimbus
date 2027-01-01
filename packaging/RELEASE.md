@@ -10,12 +10,11 @@ Nimbus for Linux, Windows and Android.
 
 ## What's new
 
-- **Bot computers work on new setups again:** the desktop they're built on changed in December, and computers built with it couldn't open the bot's browser or show pictures of the screen. Nimbus now uses the exact version it's tested with.
-- **A modern desktop for bots:** a calm wallpaper, dark windows and a dock with the browser, files and terminal. The dock opens the bot's own browser, with the same sign-ins, and computers wake a little faster.
+- **Deleted threads stay deleted:** a thread you delete leaves the sidebar at once. Before, it came back for a few seconds, and it was never deleted if you closed or reloaded Nimbus right away. Undo works for about 5 seconds while you stay on the page.
+- **Local bots can use their own computer again:** a bot on your own model host stopped with "There's an issue with the selected model" when it had its own computer. It now uses your model.
+- **Ajax on a Windows PC:** a setup script and [guide](https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/local-models.md#ajax-on-a-windows-pc) for running this 9B model as your local model host.
 
-**Already using bot computers?** After updating Nimbus, press **Update computers** in Settings → Bot computers to get the new desktop. Files and sign-ins stay. Programs installed outside a bot's home folder need to be installed again.
-
-If you're coming from a version before 2.11.0, also run the setup command from Settings → Bot computers again on their machine. The instant picture of the screen needs it.
+**Coming from a version before 2.11.1 and using bot computers?** After updating Nimbus, press **Update computers** in Settings → Bot computers. Files and sign-ins stay. Programs installed outside a bot's home folder need to be installed again. From before 2.11.0, also run the setup command from Settings → Bot computers again on their machine.
 
 ## Install
 
