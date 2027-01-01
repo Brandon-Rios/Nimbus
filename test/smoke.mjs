@@ -103,6 +103,33 @@ async function main() {
     await sleep(300);
     check('right-click a link opens Copy link / Open link', await evaluate(`!!document.querySelector('.ctx-menu [data-lk="copy"]') && !!document.querySelector('.ctx-menu [data-lk="open"]')`));
     await evaluate(`document.querySelector(".popover")?.remove()`);
+    console.log('Delete thread');
+    const mkThread = (title) => Number(db.prepare("INSERT INTO threads (bot_id, kind, title, created_at) VALUES (1, 'chat', ?, unixepoch())").run(title).lastInsertRowid);
+    const threadLeft = (n) => !!db.prepare('SELECT 1 FROM threads WHERE id=?').get(n);
+    const inSide = (n) => evaluate(`!!document.querySelector('#side [data-open="t:${n}"]')`);
+    const delThread = async (n) => {
+        await go('/');
+        await go('/#t:' + n);
+        const listed = await inSide(n);
+        await evaluate(`document.querySelector('[data-act="thread-menu"]').click()`);
+        await sleep(200);
+        await evaluate(`document.querySelector('[data-act="th-delete"]').click()`);
+        await sleep(700);
+        return listed;
+    };
+    const th1 = mkThread('Smoke delete');
+    check('a deleted thread leaves the sidebar at once', await delThread(th1) && !await inSide(th1));
+    await evaluate(`[...document.querySelectorAll('.toast button')].find((b) => b.textContent === 'Undo').click()`);
+    await sleep(5500);
+    check('Undo keeps it', await inSide(th1) && threadLeft(th1));
+    await delThread(th1);
+    await sleep(5500);
+    check('without Undo it is really deleted', !threadLeft(th1) && !await inSide(th1));
+    const th2 = mkThread('Smoke delete and leave');
+    await delThread(th2);
+    await send('Page.reload', {});
+    await sleep(1800);
+    check('reloading before the Undo time is up still deletes it', !threadLeft(th2) && !await inSide(th2));
     console.log('Delete bot window');
     const openDelete = async () => {
         await evaluate(`document.querySelector('.side-item[data-key="bot:1"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 200 }))`);

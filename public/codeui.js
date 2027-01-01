@@ -36,7 +36,7 @@ const ago = (sec) => { const d = Date.now() / 1000 - sec; return d < 60 ? 'now' 
 const initials = (n) => (n.match(/[A-Za-z0-9]+/g) || ['?']).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 function codeThreads() {
     const ps = new Map(codeProjects().map((p) => [p.id, p]));
-    return X.S.data.threads.filter((t) => ps.has(t.project_id) && !t.archived && t.kind === 'chat')
+    return X.S.data.threads.filter((t) => ps.has(t.project_id) && !t.archived && t.kind === 'chat' && !X.deleting(t.id))
         .map((t) => ({ t, p: ps.get(t.project_id), k: 't:' + t.id, at: X.S.data.last['t:' + t.id]?.at || t.created_at || 0 })).sort((a, b) => b.at - a.at);
 }
 export function setCodeMode(on) { CM.on = !!on; if (!on)

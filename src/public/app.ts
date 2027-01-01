@@ -142,7 +142,7 @@ interface AppState {
 const S: AppState = { data: null, current: null, messages: [], loadingThread: false, market: null };
 
 // ---------- API ----------
-async function api(path, opts: { method?:string; body?: unknown } = {}) {
+async function api(path, opts: { method?:string; body?: unknown; keepalive?: boolean } = {}) {
   let res;
   try { res = await fetch(path, { ...opts, headers: { 'content-type': 'application/json' }, body: opts.body ? JSON.stringify(opts.body) : undefined }); }
   catch (e) { const err = Object.assign(new Error(friendly(e)), { offline:true }); throw err; }
@@ -210,6 +210,7 @@ function toast(text, options: {action?:string;onAction?:()=>void;ms?:number;type
   [...stack.children].slice(0, -2).forEach((o) => o.remove()); // at most 3 at once
   stack.append(t);
   setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 220); }, life);
+  return t;
 }
 
 // Screen readers: new replies and approval requests are read out (toasts already are, via role=status/alert).
@@ -354,14 +355,14 @@ initCodeReview({ api, esc, modal, closeModal: (...a) => closeModal(...a), toast,
 initAiTools({ S, api, esc, modal, closeModal: (...a) => closeModal(...a), toast, bot, avatar, ICON, openThread: (k) => openThread(k), threadKey: () => threadKey(), addFiles: (f) => addFiles(f) });
 initFeatures({ S, api, esc, modal, toast, askConfirm: (q, o) => askConfirm(q, o), refreshState: () => refreshState(), openSettings: (k) => openSettings(k), threadName: (k) => { const t = threadOf(k), [type, id] = k.split(':'); return t?.title || (type === 'room' ? S.data.rooms.find((r) => r.id === Number(id))?.name : bot(t?.bot_id ?? id)?.name) || ''; } });
 initPages({ S, api, esc, modal, closeModal, toast, bot, avatar, ICON, openThread, refreshState: () => refreshState(), stamp, threadName, botOfThread: (k) => { const m = /^bot:(\d+)$/.exec(k || ''); return m ? Number(m[1]) : threadOf(k)?.bot_id ?? null; }, kbHint: (a) => { if (a === 'palette') return 'Ctrl+K'; const c = kbGet(a); return c ? kbLabel(c) : ''; } });
-initCode({ toolIcon: (k) => btSvg(k), mountBrowser: (id, el) => openBrowser(id, el), stopBrowserView: () => stopBrowserView(), browserBot: () => BR.bot, botEnvHtml, S, api, esc, modal, closeModal, toast, bot, avatar, ICON, TI, BOT_COLORS, threadKey, threadOf, openThread, refreshState, renderSide: () => renderSide(), renderMain: () => renderMain(), stamp, popover, sideOpen });
+initCode({ deleting: (id) => PENDING_DEL.has(id), toolIcon: (k) => btSvg(k), mountBrowser: (id, el) => openBrowser(id, el), stopBrowserView: () => stopBrowserView(), browserBot: () => BR.bot, botEnvHtml, S, api, esc, modal, closeModal, toast, bot, avatar, ICON, TI, BOT_COLORS, threadKey, threadOf, openThread, refreshState, renderSide: () => renderSide(), renderMain: () => renderMain(), stamp, popover, sideOpen });
 function crumbHtml() {
   const t = threadOf(threadKey()), p = t?.project_id ? projectOf(t.project_id) : null;
   const nm = threadName(threadKey()), def = !p && nm === 'General'; // the default chat name is dropped on phones
   return (p ? `<span class="muted">${esc(p.name)} ›</span> ` : '') + `<span${def ? ' class="th-def"' : ''}>${esc(nm)}</span>` + TI.chev;
 }
 function sideTree(b, key) {
-  const ts = S.data.threads.filter((t) => t.bot_id === b.id && !t.archived);
+  const ts = S.data.threads.filter((t) => t.bot_id === b.id && !t.archived && !PENDING_DEL.has(t.id));
   const row = (k, label, icon, cls = '') => `<button class="side-sub-item ${cls} ${key === k ? 'active' : ''}" data-open="${k}">${icon}<span class="lbl">${esc(label)}</span>${S.data.last[k] ? `<span class="time">${stamp(S.data.last[k].at)}</span>` : ''}</button>`;
   const chats = (list, cls = '') => list.filter((t) => t.kind === 'chat').sort((a, x) => (S.data.last['t:' + x.id]?.at || x.created_at) - (S.data.last['t:' + a.id]?.at || a.created_at))
     .map((t) => row('t:' + t.id, t.title || 'New thread', TI.chat, cls)).join('');
@@ -377,7 +378,7 @@ function sideTree(b, key) {
   const inbox = ts.find((t) => t.kind === 'inbox'), rt = ts.find((t) => t.kind === 'routines');
   if (inbox) h += row('t:' + inbox.id, 'Inbox', TI.inbox, 'builtin');
   if (rt) h += row('t:' + rt.id, 'Routines', ICON.clock, 'builtin');
-  const arch = S.data.threads.filter((t) => t.bot_id === b.id && t.archived && t.kind === 'chat');
+  const arch = S.data.threads.filter((t) => t.bot_id === b.id && t.archived && t.kind === 'chat' && !PENDING_DEL.has(t.id));
   if (arch.length) {
     const ao = !!sideOpen['a' + b.id];
     h += `<button class="side-sub-item builtin proj ${ao ? 'open' : ''}" data-arch-toggle="${b.id}">${TI.chev}${ICON.box}<span class="lbl">Archived (${arch.length})</span></button>`;
@@ -404,7 +405,11 @@ const btSvg = (k) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none
 // Phones get one button for all of them (codeui.ts, the panel on a phone).
 const BT_BTNS = `<button class="code-go" data-code-go aria-label="Code: changes, files, app preview and more">${CODE_ICON}<small class="bt-n"></small></button><button class="code-pv" data-bt="preview" title="See your website or app running" aria-label="Preview"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg><span>Preview</span></button><span class="bt-group">${BT.filter(([k]) => k !== 'preview').map(([k, l, d]) => `<button class="icon-btn bt-btn" data-bt="${k}" title="${l}" aria-label="${l}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>${k === 'changes' ? '<small class="bt-n"></small>' : ''}</button>`).join('')}</span>`;
 const WS_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M9 12h12"/></svg>';
-const PENDING_DEL = new Set(); // threads deleted a moment ago, still undoable
+const PENDING_DEL = new Map<number, () => void>(); // threads deleted a moment ago, still undoable -> delete it now
+// Leaving the page would lose the timer, and the thread would be back next time: delete right away instead.
+const flushDeletes = () => { for (const go of [...PENDING_DEL.values()]) go(); };
+addEventListener('pagehide', flushDeletes);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushDeletes(); });
 async function newThread(botId, projectId = null) {
   try {
     const { key } = await api('/api/threads', { method: 'POST', body: { botId, projectId } });
@@ -2902,11 +2907,19 @@ document.addEventListener('click', async (e) => {
     case 'th-delete': {
       // Hidden right away; really deleted after a few seconds unless Undo is pressed.
       const th = menuThread; if (!th) return;
-      const row = document.querySelector(`#side [data-open="t:${th.id}"]`); if (row) (row as HTMLElement).hidden = true;
+      if (PENDING_DEL.has(th.id)) return;
+      let sent = false;
+      const go = async () => {
+        if (sent) return;
+        sent = true; clearTimeout(timer); note.remove();
+        try { await api(`/api/threads/${th.id}`, { method: 'DELETE', keepalive: true }); await refreshState(); } catch (err) { toast(err.message, { type: 'bad' }); }
+        PENDING_DEL.delete(th.id); renderSide(); // still there if it couldn't be deleted
+      };
+      const timer = setTimeout(go, 5200);
+      PENDING_DEL.set(th.id, go);
+      const note = toast(`Deleted “${th.title || 'New thread'}”`, { action: 'Undo', onAction: () => { if (sent) return; sent = true; clearTimeout(timer); PENDING_DEL.delete(th.id); renderSide(); } });
       if (threadKey() === 't:' + th.id) openThread('bot:' + th.bot_id);
-      let undone = false; PENDING_DEL.add(th.id);
-      const go = setTimeout(async () => { PENDING_DEL.delete(th.id); if (undone) return; try { await api(`/api/threads/${th.id}`, { method: 'DELETE' }); await refreshState(); } catch (err) { toast(err.message); if (row) (row as HTMLElement).hidden = false; } }, 5200);
-      toast(`Deleted “${th.title || 'New thread'}”`, { action: 'Undo', onAction: () => { undone = true; PENDING_DEL.delete(th.id); clearTimeout(go); renderSide(); if (row) (row as HTMLElement).hidden = false; } });
+      renderSide();
       return;
     }
     case 'pr-edit': return menuProject && projectModal(menuProject);
