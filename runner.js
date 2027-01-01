@@ -939,7 +939,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
             if (wasEarly)
                 record(runId, 'early_start', { used: !!ready, ...(ready ? {} : { changed: keyDiff(had, key) }) });
             const child = ready || (remote
-                ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...(localOnly() ? modelEnv(runId, false, true, bot.model) : claudeEnv()), ...hookEnv, NIMBUS_URL: agentConfig().callback })
+                ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...modelEnv(runId, false, bot.provider === 'local', bot.model), ...hookEnv, NIMBUS_URL: agentConfig().callback })
                 : spawn(cmd, cmdArgs, {
                     cwd,
                     env,

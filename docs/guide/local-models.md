@@ -42,6 +42,16 @@ Start the server with your model, listening on the network, with enough context 
 llama-server -m your-model.gguf --host 0.0.0.0 -c 32768 --jinja
 ```
 
+#### Ajax on a Windows PC
+
+[Ajax](https://data.pewdiepie.com) is a 9B model made for using tools. It needs llama.cpp, an adapter file and a changed chat template: with its own template, every bot fails with an error 500. [`tools/ajax-setup.ps1`](../../tools/ajax-setup.ps1) sets all of that up. Copy it to the PC and run it there with your Nimbus server's address:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ajax-setup.ps1 -NimbusIp 10.0.0.20
+```
+
+Bots with their own computer connect from the machine that runs those computers, so add its address too: `-NimbusIp 10.0.0.20,10.0.0.30`. Then start `start-ajax.bat` in `%LOCALAPPDATA%\Ajax`. Ajax's refusals were removed by its makers, so be careful with what you let its bots do.
+
 ### vLLM
 
 ```bash
@@ -119,6 +129,7 @@ For hosts with a `/metrics` page, such as PolyStrata, **Settings → Local model
 | No models are available | Download or load a model in the app. |
 | Context too small | Raise it to 32768 or more (see step 1). Bots forget things or stop early with less. |
 | No reply within 2 minutes | The model may still be loading; try again in a minute. |
+| A bot with its own computer waits and never answers | The model PC's firewall must also allow the machine that runs the bots' computers. |
 | The bot answers but never does anything | The model can't use tools. Pick a coding model, and on llama.cpp add `--jinja`. |
 
 ### Start and stop PolyStrata on Windows

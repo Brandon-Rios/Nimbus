@@ -48,6 +48,7 @@ desk.on('upgrade', (req, s) => { s.on('error', () => { }); if (!live())
     return void s.end('HTTP/1.1 404 Not Found\r\n\r\n'); s.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'); s.on('data', (d) => s.write('echo:' + d)); });
 await new Promise((r) => desk.listen(0, '127.0.0.1', r));
 const deskPort = desk.address().port;
+const ran = []; // what the helper was told to run
 const helper = http.createServer((req, res) => {
     const send = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (req.headers.authorization !== 'Bearer ' + TOKEN)
@@ -73,6 +74,11 @@ const helper = http.createServer((req, res) => {
         pictures++;
         res.writeHead(200, { 'content-type': 'image/webp' });
         return void res.end(WEBP);
+    }
+    if (req.url.endsWith('/run')) {
+        let b = '';
+        req.on('data', (d) => { b += d; });
+        return void req.on('end', () => { ran.push(JSON.parse(b)); res.end('{"t":"exit","code":0}\n'); });
     }
     if (req.method === 'POST' && !awake) {
         awake = true;
@@ -317,6 +323,30 @@ try {
             const x = await socket(p);
             ok(/ 404 /.test(x.first), p + ' ' + x.first);
             x.s.destroy();
+        }
+    });
+    await test('a Local bot with its own computer runs on the model host, and on Claude only when that is down', async () => {
+        const host = http.createServer((q, r) => { r.writeHead(q.url.startsWith('/v1/models') ? 200 : 400, { 'content-type': 'application/json' }); r.end('{"data":[{"id":"Ajax","max_model_len":40000}]}'); });
+        await new Promise((r) => host.listen(0, '127.0.0.1', r));
+        const url = `http://127.0.0.1:${host.address().port}`;
+        const go = async (bot) => { const n = ran.length; eq((await req('POST', `/api/threads/bot%3A${bot}/messages`, { text: 'hi' })).status, 200); for (let i = 0; i < 100 && ran.length === n; i++)
+            await sleep(50); ok(ran.length > n, 'never ran'); const { args, env } = ran[n]; return { model: args.includes('--model') ? args[args.indexOf('--model') + 1] : null, base: env.ANTHROPIC_BASE_URL || null, env }; };
+        try {
+            eq((await req('PUT', '/api/settings', { local_model_url: url, local_model_auto: '0' })).status, 200);
+            eq((await req('POST', '/api/local-models/check', {})).json.active, url);
+            const made = (await req('POST', '/api/bots', { name: 'Loc', computer: true, provider: 'local', model: 'Ajax' })).json.id, a = await go(made);
+            eq([a.model, a.base, a.env.CLAUDE_CODE_OAUTH_TOKEN, a.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS], ['Ajax', url, '', '40000']);
+            eq((await go(1)).base, null, 'a Claude bot stays on Claude');
+            host.closeAllConnections();
+            host.close();
+            eq((await req('POST', '/api/local-models/check', {})).json.active, '');
+            await sleep(300);
+            const b = await go(made);
+            eq([b.model, b.base], [null, null], 'host down');
+        }
+        finally {
+            host.closeAllConnections();
+            host.close();
         }
     });
     await test('switching the feature off or signing out closes the screen', async () => {
