@@ -1,6 +1,7 @@
 // Skills for bots with their own computer. Claude Code reads skills from the disk of the machine it runs on, so these bots
-// saw none of them. Each run gets them as one plugin .zip (claude --plugin-dir): the bot's own and shared skills, then the
-// server's, then those of installed plugins. Only skills: a plugin's hooks and servers are made for this machine.
+// saw none of them. Each run gets them as plugin .zips (claude --plugin-dir): one with the bot's own, shared and server skills,
+// and one for each installed plugin, under its own name so /plugin:skill works. Only skills: a plugin's hooks and servers are
+// made for this machine.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -46,26 +47,34 @@ function readSkill(dir: string): PackFile[] | null {
   return out.some((f) => f.name === 'SKILL.md') ? out : null;
 }
 
-// The skills folders of the plugins that are installed and switched on for the whole server.
-export function pluginSkillDirs(home = os.homedir()): string[] {
+export interface SkillSource { name: string; dirs: string[] }
+export interface SkillPack { id: string; data: Buffer; name: string; names: string[] }
+
+// The plugins that are installed and switched on for the whole server, each with its skills folder.
+export function pluginSkills(home = os.homedir()): SkillSource[] {
   const read = (f: string) => { try { return JSON.parse(fs.readFileSync(path.join(home, '.claude', f), 'utf8')); } catch { return {}; } };
   const on = read('settings.json').enabledPlugins || {}, all: Record<string, { scope?: string; installPath?: string }[]> = read('plugins/installed_plugins.json').plugins || {};
-  return Object.entries(all).filter(([id]) => on[id] === true).flatMap(([, v]) => (Array.isArray(v) ? v : []).filter((p) => p.scope === 'user' && p.installPath).slice(0, 1).map((p) => path.join(p.installPath!, 'skills')));
+  return Object.entries(all).filter(([id]) => on[id] === true).flatMap(([id, v]) => (Array.isArray(v) ? v : []).filter((p) => p.scope === 'user' && p.installPath).slice(0, 1).map((p) => ({ name: id.split('@')[0], dirs: [path.join(p.installPath!, 'skills')] })));
 }
 
-// → the .zip, its skills, those left out for their size, and an id that changes only when a skill does. Null without any skill.
-export function packSkills(roots: string[]): { id: string; data: Buffer; names: string[]; skipped: string[] } | null {
-  const files: PackFile[] = [], names: string[] = [], skipped: string[] = []; let total = 0;
-  for (const root of roots) {
-    let list: string[] = []; try { if (fs.lstatSync(root).isDirectory()) list = fs.readdirSync(root).sort(); } catch {}
-    for (const name of list) {
-      if (!NAME.test(name) || names.includes(name)) continue; // the first one of a name wins
-      const skill = readSkill(path.join(root, name)), size = skill?.reduce((n, f) => n + f.data.length, 0) || 0;
-      if (!skill || total + size > MAX_ALL) { if (fs.existsSync(path.join(root, name, 'SKILL.md'))) skipped.push(name); continue; }
-      total += size; names.push(name); files.push(...skill.map((f) => ({ ...f, name: `skills/${name}/${f.name}` })));
+// One .zip for each source that has skills, with an id that changes only when its skills do, and what was left out for its size.
+export function packSkills(sources: SkillSource[]): { packs: SkillPack[]; skipped: string[] } {
+  const packs: SkillPack[] = [], skipped: string[] = []; let total = 0;
+  for (const src of sources) {
+    if (!NAME.test(src.name) || packs.some((p) => p.name === src.name)) continue;
+    const files: PackFile[] = [], names: string[] = [];
+    for (const root of src.dirs) {
+      let list: string[] = []; try { if (fs.lstatSync(root).isDirectory()) list = fs.readdirSync(root).sort(); } catch {}
+      for (const name of list) {
+        if (!NAME.test(name) || names.includes(name)) continue; // the first one of a name wins
+        const skill = readSkill(path.join(root, name)), size = skill?.reduce((n, f) => n + f.data.length, 0) || 0;
+        if (!skill || total + size > MAX_ALL) { if (fs.existsSync(path.join(root, name, 'SKILL.md'))) skipped.push(name); continue; }
+        total += size; names.push(name); files.push(...skill.map((f) => ({ ...f, name: `skills/${name}/${f.name}` })));
+      }
     }
+    if (!names.length) continue;
+    const data = zip([{ name: '.claude-plugin/plugin.json', data: Buffer.from(JSON.stringify({ name: src.name, version: '1.0.0', description: 'Skills from your Nimbus server' })) }, ...files]);
+    packs.push({ id: crypto.createHash('sha256').update(data).digest('hex').slice(0, 24), data, name: src.name, names });
   }
-  if (!names.length) return null;
-  const data = zip([{ name: '.claude-plugin/plugin.json', data: Buffer.from(JSON.stringify({ name: 'nimbus', version: '1.0.0', description: 'Skills from your Nimbus server' })) }, ...files]);
-  return { id: crypto.createHash('sha256').update(data).digest('hex').slice(0, 24), data, names, skipped };
+  return { packs, skipped };
 }

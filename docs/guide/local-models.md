@@ -90,6 +90,8 @@ Nimbus tells the bot how much context the model really has, when the host report
 
 **Skills work on local models too.** Bots get the skills saved in Nimbus and those of the plugins you install, whichever model they use. Bots with their own computer get a copy with each message; a skill over 5 MB is left out. Smaller models follow skills less exactly, so name the skill you want in your message.
 
+**Web pages and search.** Local bots can read web pages and use the **Browser** plugin. Claude Code's own web search needs a host that provides one; llama.cpp doesn't, so bots on it don't get that tool. Install **Brave Search** under **Plugins** for those.
+
 ### Switch the model on PolyStrata
 
 PolyStrata keeps one model in memory, and every bot on that host uses it. The model menu next to the message box lists all your installed models under **Local**. Pick one marked **not loaded** and Nimbus loads it, then sets the bot to it. You can also open **Settings → Local model host**, pick another under **Model on the host** and press **Switch**. The list shows the models installed in PolyStrata.

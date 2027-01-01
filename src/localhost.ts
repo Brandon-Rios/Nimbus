@@ -44,6 +44,9 @@ export function contextEnv(url, model = ''): Record<string, string> {
   const n = hostContext(url, model);
   return n ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(n), CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.min(32000, Math.floor(n / (n < 100_000 ? 8 : 4)))) } : {};
 }
+// Claude Code's own web search is done by the model's server. llama.cpp accepts the request but finds nothing, without an error,
+// and a model then searches again and again. Its bots don't get that tool; a search plugin and the browser still work.
+export const hostSearches = (url) => state.info.get(url)?.kind !== 'llama.cpp';
 const mayUse = (url) => !localOnly() || isPrivateUrl(url);
 
 const keyRejected = new Set(); // hosts that answered 401/403: up, but the key is missing or wrong

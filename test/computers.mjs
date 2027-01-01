@@ -326,23 +326,25 @@ try {
         }
     });
     await test('a Local bot with its own computer runs on the model host, and on Claude only when that is down', async () => {
-        const host = http.createServer((q, r) => { r.writeHead(q.url.startsWith('/v1/models') ? 200 : 400, { 'content-type': 'application/json' }); r.end('{"data":[{"id":"Ajax","max_model_len":40000}]}'); });
+        const host = http.createServer((q, r) => { r.writeHead(q.url.startsWith('/v1/models') || q.url === '/props' ? 200 : 400, { 'content-type': 'application/json' }); r.end(q.url === '/props' ? '{"build_info":"b1"}' : '{"data":[{"id":"Ajax","max_model_len":40000}]}'); });
         await new Promise((r) => host.listen(0, '127.0.0.1', r));
         const url = `http://127.0.0.1:${host.address().port}`;
         const go = async (bot) => { const n = ran.length; eq((await req('POST', `/api/threads/bot%3A${bot}/messages`, { text: 'hi' })).status, 200); for (let i = 0; i < 100 && ran.length === n; i++)
-            await sleep(50); ok(ran.length > n, 'never ran'); const { args, env } = ran[n]; return { model: args.includes('--model') ? args[args.indexOf('--model') + 1] : null, base: env.ANTHROPIC_BASE_URL || null, env }; };
+            await sleep(50); ok(ran.length > n, 'never ran'); const { args, env } = ran[n]; return { model: args.includes('--model') ? args[args.indexOf('--model') + 1] : null, base: env.ANTHROPIC_BASE_URL || null, env, search: !args.join(' ').includes('--disallowedTools WebSearch') }; };
         try {
             eq((await req('PUT', '/api/settings', { local_model_url: url, local_model_auto: '0' })).status, 200);
             eq((await req('POST', '/api/local-models/check', {})).json.active, url);
             const made = (await req('POST', '/api/bots', { name: 'Loc', computer: true, provider: 'local', model: 'Ajax' })).json.id, a = await go(made);
             eq([a.model, a.base, a.env.CLAUDE_CODE_OAUTH_TOKEN, a.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS], ['Ajax', url, '', '40000']);
-            eq((await go(1)).base, null, 'a Claude bot stays on Claude');
+            eq(a.search, false, 'llama.cpp can’t search the web');
+            const c = await go(1);
+            eq([c.base, c.search], [null, true], 'a Claude bot stays on Claude');
             host.closeAllConnections();
             host.close();
             eq((await req('POST', '/api/local-models/check', {})).json.active, '');
             await sleep(300);
             const b = await go(made);
-            eq([b.model, b.base], [null, null], 'host down');
+            eq([b.model, b.base, b.search], [null, null, true], 'host down');
         }
         finally {
             host.closeAllConnections();
@@ -367,20 +369,21 @@ try {
         put(path.join(cc, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: Object.fromEntries(['on', 'off'].map((n) => [n + '@m', [{ scope: 'user', installPath: plug(n) }]])) }));
         put(path.join(cc, 'settings.json'), JSON.stringify({ enabledPlugins: { 'on@m': true, 'off@m': false } }));
         const go = async () => { const n = ran.length; eq((await req('POST', '/api/threads/bot%3A1/messages', { text: 'hi' })).status, 200); for (let i = 0; i < 100 && ran.length === n; i++)
-            await sleep(50); ok(ran.length > n, 'never ran'); const r = ran[n], at = r.args.indexOf('--plugin-dir'); ok(at > 0, 'no skills sent'); return { dir: r.args[at + 1], uploads: r.uploads }; };
-        const { dir, uploads } = await go(), key = Object.keys(uploads).find((k) => k.endsWith('/skills.zip'));
-        ok(/^[a-f0-9]{24}\/skills\.zip$/.test(key), 'a name every helper takes');
-        eq(dir, '/config/work/uploads/' + key);
-        const file = path.join(TMP, 'skills.zip');
-        fs.writeFileSync(file, Buffer.from(uploads[key], 'base64'));
-        const got = JSON.parse(execFileSync('python3', ['-I', '-c', 'import json,sys,zipfile\nz=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None\nprint(json.dumps({n: z.read(n).decode() for n in z.namelist()}))', file], { encoding: 'utf8' }));
-        eq(Object.keys(got).sort(), ['.claude-plugin/plugin.json', 'skills/design-on/SKILL.md', 'skills/menu/SKILL.md', 'skills/menu/ref/é.md']);
-        eq(got['skills/menu/SKILL.md'], 'own menu', 'its own comes first');
+            await sleep(50); ok(ran.length > n, 'never ran'); const { args, uploads } = ran[n]; return { dirs: args.filter((_, i) => args[i - 1] === '--plugin-dir'), uploads }; };
+        const { dirs, uploads } = await go();
+        eq(dirs, Object.keys(uploads).map((k) => '/config/work/uploads/' + k));
+        ok(Object.keys(uploads).every((k) => /^[a-f0-9]{24}\/skills\.zip$/.test(k)), 'names every helper takes');
+        const file = path.join(TMP, 'skills.zip'), open = (b64) => { fs.writeFileSync(file, Buffer.from(b64, 'base64')); return JSON.parse(execFileSync('python3', ['-I', '-c', 'import json,sys,zipfile\nz=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None\nprint(json.dumps({n: z.read(n).decode() for n in z.namelist()}))', file], { encoding: 'utf8' })); };
+        const got = Object.values(uploads).map(open), named = (g) => JSON.parse(g['.claude-plugin/plugin.json']).name;
+        eq(got.map(named), ['nimbus', 'on'], 'each plugin keeps its name');
+        eq(Object.keys(got[0]).sort(), ['.claude-plugin/plugin.json', 'skills/menu/SKILL.md', 'skills/menu/ref/é.md']);
+        eq(got[0]['skills/menu/SKILL.md'], 'own menu');
+        eq([got[1]['skills/menu/SKILL.md'], got[1]['skills/design-on/SKILL.md']], ['plugin menu', 'on']);
         ok(!JSON.stringify(got).includes('TOP-SECRET'), 'a link leaked a file');
-        eq((await go()).dir, dir, 'the same skills keep their name');
+        eq((await go()).dirs, dirs, 'the same skills keep their place');
         ok(/left out, too big: huge/.test(log), 'says what it left out');
         await req('PUT', '/api/features/connectors', { on: false, yes: true });
-        ok((await go()).dir !== dir, 'plugins stay out while Connectors is off');
+        eq((await go()).dirs, dirs.slice(0, 1), 'plugins stay out while Connectors is off');
         await req('PUT', '/api/features/connectors', { on: true, yes: true });
     });
     await test('switching the feature off or signing out closes the screen', async () => {

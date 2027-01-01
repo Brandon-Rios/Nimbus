@@ -12,7 +12,7 @@ export { findMentions };
 import { createStreamReader, toolText, summarizeTool } from './stream.js';
 import { buildCommand, createProviderReader, PROVIDERS, codexImages, missionSupports } from './providers.js';
 import { saveUpload, addVersion, uploadPath, readUpload } from './files.js';
-import { activeLocalUrl, localKey, contextEnv } from './localhost.js';
+import { activeLocalUrl, localKey, contextEnv, hostSearches } from './localhost.js';
 import { localGuard, localOnlyEnv, HOST_DOWN, Refused } from './localonly.js';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -24,7 +24,7 @@ import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, VISIBLE_BOTS_SQL, localOnly } from './db.js';
 import { installedSkills, matchSkills } from './skill-match.js';
-import { packSkills, pluginSkillDirs } from './skillpack.js';
+import { packSkills, pluginSkills } from './skillpack.js';
 import { logProcedure, recallFor, pastMessages } from './learn.js';
 import { redact } from './redact.js';
 import { modelsOf } from './chatmodels.js';
@@ -135,14 +135,14 @@ function remoteRun(bot, dir, runId, args, prompt, env, withSkills = true) {
                 uploads[`${id}/${name}`] = buf.toString('base64');
                 return `/config/work/uploads/${id}/${name} (`;
             });
-            // Its skills, as one plugin (skillpack.ts). Plugins' skills stay out while Connectors is off, like on this server.
-            const pack = withSkills ? packSkills([path.join(dir, '.claude', 'skills'), path.join(os.homedir(), '.claude', 'skills'), ...(featureOn('connectors') ? pluginSkillDirs() : [])]) : null;
-            if (pack) {
-                uploads[`${pack.id}/skills.zip`] = pack.data.toString('base64');
-                args = [...args, '--plugin-dir', `/config/work/uploads/${pack.id}/skills.zip`];
+            // Its skills, as plugins (skillpack.ts). Plugins' skills stay out while Connectors is off, like on this server.
+            const { packs, skipped } = withSkills ? packSkills([{ name: 'nimbus', dirs: [path.join(dir, '.claude', 'skills'), path.join(os.homedir(), '.claude', 'skills')] }, ...(featureOn('connectors') ? pluginSkills() : [])]) : { packs: [], skipped: [] };
+            for (const p of packs) {
+                uploads[`${p.id}/skills.zip`] = p.data.toString('base64');
+                args = [...args, '--plugin-dir', `/config/work/uploads/${p.id}/skills.zip`];
             }
-            if (pack?.skipped.length)
-                console.error(`${bot.name}'s computer: skills left out, too big:`, pack.skipped.join(', '));
+            if (skipped.length)
+                console.error(`${bot.name}'s computer: skills left out, too big:`, skipped.join(', '));
             const res = await fetch(`${agentConfig().url}/computers/${bot.id}/run`, {
                 method: 'POST', signal: ac.signal,
                 headers: { authorization: `Bearer ${agentConfig().token}`, 'content-type': 'application/json' },
@@ -651,6 +651,7 @@ function claudeArgs(bot, { hookPath = HOOK, showLive = true, streamIn = true } =
 }
 const modelArgs = (bot, routed, session) => [
     ...(routed ? ['--model', routed] : bot.model && !(bot.provider === 'local' && !activeLocalUrl()) ? ['--model', bot.model] : []), // a Local bot on Claude fallback: Claude's default model
+    ...(bot.provider === 'local' && activeLocalUrl() && !hostSearches(activeLocalUrl()) ? ['--disallowedTools', 'WebSearch'] : []),
     ...(session ? ['--resume', session] : [])
 ];
 const warm = createWarmPool();
