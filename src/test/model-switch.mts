@@ -55,7 +55,7 @@ test('lists the installed models without the host’s file paths', async () => {
   assert.deepEqual([...keys], ['k1']);
 });
 test('runs are told the real context size, also under a name the host doesn’t list', () => {
-  const want = { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '16384' };
+  const want = { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8192' };
   assert.deepEqual(contextEnv(url, 'big'), want);
   assert.deepEqual(contextEnv(url, ''), want);
   assert.deepEqual(contextEnv('http://127.0.0.1:1', 'big'), {});

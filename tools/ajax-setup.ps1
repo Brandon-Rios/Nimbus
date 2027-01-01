@@ -239,3 +239,4 @@ if (-not $NoFirewall) {
 }
 Write-Host "`nDone. Start Ajax with: $start"
 Write-Host "Close any other model server on port $Port first."
+Write-Host "Then run ajax-tune.ps1 -Context 65536: bots need more than 32K for real work, and it finds the fastest settings."

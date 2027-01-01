@@ -349,6 +349,40 @@ try {
             host.close();
         }
     });
+    await test('a bot with its own computer gets its skills and those of installed plugins, and nothing a link points at', async () => {
+        const put = (f, text) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+        const own = path.join(path.dirname(execFileSync('find', [TMP, '-name', 'nimbus.db'], { encoding: 'utf8' }).trim()), 'bots', '1', '.claude', 'skills'), cc = path.join(HOME, '.claude'), plug = (n) => path.join(cc, 'plugins', 'cache', n);
+        put(path.join(own, 'menu', 'SKILL.md'), 'own menu');
+        put(path.join(own, 'menu', 'ref', 'é.md'), 'more');
+        put(path.join(own, 'huge', 'SKILL.md'), 'x'.repeat(6 << 20));
+        put(path.join(own, 'notes', 'README.md'), 'not a skill');
+        put(path.join(TMP, 'private', 'SKILL.md'), 'TOP-SECRET');
+        fs.symlinkSync(path.join(TMP, 'private'), path.join(own, 'linked'));
+        fs.symlinkSync(path.join(TMP, 'private', 'SKILL.md'), path.join(own, 'menu', 'leak.md'));
+        for (const n of ['on', 'off']) {
+            put(path.join(plug(n), 'skills', 'design-' + n, 'SKILL.md'), n);
+            put(path.join(plug(n), 'hooks', 'hooks.json'), '{}');
+        }
+        put(path.join(plug('on'), 'skills', 'menu', 'SKILL.md'), 'plugin menu');
+        put(path.join(cc, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: Object.fromEntries(['on', 'off'].map((n) => [n + '@m', [{ scope: 'user', installPath: plug(n) }]])) }));
+        put(path.join(cc, 'settings.json'), JSON.stringify({ enabledPlugins: { 'on@m': true, 'off@m': false } }));
+        const go = async () => { const n = ran.length; eq((await req('POST', '/api/threads/bot%3A1/messages', { text: 'hi' })).status, 200); for (let i = 0; i < 100 && ran.length === n; i++)
+            await sleep(50); ok(ran.length > n, 'never ran'); const r = ran[n], at = r.args.indexOf('--plugin-dir'); ok(at > 0, 'no skills sent'); return { dir: r.args[at + 1], uploads: r.uploads }; };
+        const { dir, uploads } = await go(), key = Object.keys(uploads).find((k) => k.endsWith('/skills.zip'));
+        ok(/^[a-f0-9]{24}\/skills\.zip$/.test(key), 'a name every helper takes');
+        eq(dir, '/config/work/uploads/' + key);
+        const file = path.join(TMP, 'skills.zip');
+        fs.writeFileSync(file, Buffer.from(uploads[key], 'base64'));
+        const got = JSON.parse(execFileSync('python3', ['-I', '-c', 'import json,sys,zipfile\nz=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None\nprint(json.dumps({n: z.read(n).decode() for n in z.namelist()}))', file], { encoding: 'utf8' }));
+        eq(Object.keys(got).sort(), ['.claude-plugin/plugin.json', 'skills/design-on/SKILL.md', 'skills/menu/SKILL.md', 'skills/menu/ref/é.md']);
+        eq(got['skills/menu/SKILL.md'], 'own menu', 'its own comes first');
+        ok(!JSON.stringify(got).includes('TOP-SECRET'), 'a link leaked a file');
+        eq((await go()).dir, dir, 'the same skills keep their name');
+        ok(/left out, too big: huge/.test(log), 'says what it left out');
+        await req('PUT', '/api/features/connectors', { on: false, yes: true });
+        ok((await go()).dir !== dir, 'plugins stay out while Connectors is off');
+        await req('PUT', '/api/features/connectors', { on: true, yes: true });
+    });
     await test('switching the feature off or signing out closes the screen', async () => {
         await req('PUT', '/api/features/computers', { on: false, yes: true });
         eq((await req('GET', src)).status, 404, 'off');

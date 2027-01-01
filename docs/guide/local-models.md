@@ -50,7 +50,7 @@ llama-server -m your-model.gguf --host 0.0.0.0 -c 32768 --jinja
 powershell -ExecutionPolicy Bypass -File ajax-setup.ps1 -NimbusIp 10.0.0.20
 ```
 
-Bots with their own computer connect from the machine that runs those computers, so add its address too: `-NimbusIp 10.0.0.20,10.0.0.30`. Then start `start-ajax.bat` in `%LOCALAPPDATA%\Ajax`. Ajax's refusals were removed by its makers, so be careful with what you let its bots do.
+Bots with their own computer connect from the machine that runs those computers, so add its address too: `-NimbusIp 10.0.0.20,10.0.0.30`. Then start `start-ajax.bat` in `%LOCALAPPDATA%\Ajax`. To find the fastest settings for your card with a 64K context, run [`tools/ajax-tune.ps1`](../../tools/ajax-tune.ps1) the same way with `-Context 65536`. Ajax's refusals were removed by its makers, so be careful with what you let its bots do.
 
 ### vLLM
 
@@ -87,6 +87,8 @@ If the host goes down, Local bots (unless [Local models only](#local-models-only
 Nimbus tells the bot how much context the model really has, when the host reports it. Long chats are then compacted before they overflow. The **Auto-compact** percentage in Server settings doesn’t apply to models under 200K.
 
 **Pick a model that can use tools.** Bots read files, run commands and search, and they do all of that through tools. Coding models such as Qwen3-Coder, GLM or gpt-oss work well. Small chat-only models may answer but can't do the work.
+
+**Skills work on local models too.** Bots get the skills saved in Nimbus and those of the plugins you install, whichever model they use. Bots with their own computer get a copy with each message; a skill over 5 MB is left out. Smaller models follow skills less exactly, so name the skill you want in your message.
 
 ### Switch the model on PolyStrata
 
@@ -128,6 +130,7 @@ For hosts with a `/metrics` page, such as PolyStrata, **Settings → Local model
 | Turned down the API key | Copy the key again from the host's settings and paste it. |
 | No models are available | Download or load a model in the app. |
 | Context too small | Raise it to 32768 or more (see step 1). Bots forget things or stop early with less. |
+| "Autocompact is thrashing" | The context is too small for the task. Bots use about 16K for their own instructions, so 32K leaves little room to work: use 65536 if the model fits. |
 | No reply within 2 minutes | The model may still be loading; try again in a minute. |
 | A bot with its own computer waits and never answers | The model PC's firewall must also allow the machine that runs the bots' computers. |
 | The bot answers but never does anything | The model can't use tools. Pick a coding model, and on llama.cpp add `--jinja`. |

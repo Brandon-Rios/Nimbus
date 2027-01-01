@@ -26,6 +26,7 @@
     "src/redact.ts",
     "src/resume.ts",
     "src/run-queue.ts",
+    "src/skillpack.ts",
     "src/statesync.ts",
     "src/stream.ts",
     "src/tracepatch.ts",

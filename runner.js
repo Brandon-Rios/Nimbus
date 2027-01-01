@@ -24,6 +24,7 @@ import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, VISIBLE_BOTS_SQL, localOnly } from './db.js';
 import { installedSkills, matchSkills } from './skill-match.js';
+import { packSkills, pluginSkillDirs } from './skillpack.js';
 import { logProcedure, recallFor, pastMessages } from './learn.js';
 import { redact } from './redact.js';
 import { modelsOf } from './chatmodels.js';
@@ -106,7 +107,7 @@ export async function agent(path, opts = {}) {
     return data;
 }
 // Looks like a child process to execute(), but the run happens on the bot's computer.
-function remoteRun(bot, dir, runId, args, prompt, env) {
+function remoteRun(bot, dir, runId, args, prompt, env, withSkills = true) {
     const ac = new AbortController();
     const child = Object.assign(new EventEmitter(), {
         stdout: new EventEmitter(), stderr: new EventEmitter(),
@@ -134,6 +135,14 @@ function remoteRun(bot, dir, runId, args, prompt, env) {
                 uploads[`${id}/${name}`] = buf.toString('base64');
                 return `/config/work/uploads/${id}/${name} (`;
             });
+            // Its skills, as one plugin (skillpack.ts). Plugins' skills stay out while Connectors is off, like on this server.
+            const pack = withSkills ? packSkills([path.join(dir, '.claude', 'skills'), path.join(os.homedir(), '.claude', 'skills'), ...(featureOn('connectors') ? pluginSkillDirs() : [])]) : null;
+            if (pack) {
+                uploads[`${pack.id}/skills.zip`] = pack.data.toString('base64');
+                args = [...args, '--plugin-dir', `/config/work/uploads/${pack.id}/skills.zip`];
+            }
+            if (pack?.skipped.length)
+                console.error(`${bot.name}'s computer: skills left out, too big:`, pack.skipped.join(', '));
             const res = await fetch(`${agentConfig().url}/computers/${bot.id}/run`, {
                 method: 'POST', signal: ac.signal,
                 headers: { authorization: `Bearer ${agentConfig().token}`, 'content-type': 'application/json' },
@@ -939,7 +948,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
             if (wasEarly)
                 record(runId, 'early_start', { used: !!ready, ...(ready ? {} : { changed: keyDiff(had, key) }) });
             const child = ready || (remote
-                ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...modelEnv(runId, false, bot.provider === 'local', bot.model), ...hookEnv, NIMBUS_URL: agentConfig().callback })
+                ? remoteRun(bot, cwd, runId, args, fullPrompt, { ...PRIVACY_ENV, ...modelEnv(runId, false, bot.provider === 'local', bot.model), ...hookEnv, NIMBUS_URL: agentConfig().callback }, !(mission && ['observe', 'off'].includes(mode)))
                 : spawn(cmd, cmdArgs, {
                     cwd,
                     env,

@@ -45,10 +45,11 @@ export function hostModel(url, wanted = '') {
 const contextOf = (m) => [m.max_model_len, m.context_length, m.max_context_length, m.meta?.n_ctx].map(Number).find((n) => n > 0) || 0;
 export const hostContext = (url, model = '') => state.contexts.get(url)?.[model] || Number(state.info.get(url)?.context) || 0;
 // Claude Code assumes 1M tokens for a model it doesn't know, so it would never compact in time. This tells it the real size, and
-// keeps the longest reply to a quarter of it: some hosts refuse a prompt that leaves no room for the whole reply.
+// keeps the longest reply to a quarter of it: some hosts refuse a prompt that leaves no room for the whole reply. Under 100K it is an
+// eighth: Claude Code compacts that much earlier, and at 32K a quarter left no room beyond a bot's own instructions (about 16K).
 export function contextEnv(url, model = '') {
     const n = hostContext(url, model);
-    return n ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(n), CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.min(32000, Math.floor(n / 4))) } : {};
+    return n ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(n), CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.min(32000, Math.floor(n / (n < 100_000 ? 8 : 4)))) } : {};
 }
 const mayUse = (url) => !localOnly() || isPrivateUrl(url);
 const keyRejected = new Set(); // hosts that answered 401/403: up, but the key is missing or wrong
