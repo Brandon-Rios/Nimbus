@@ -145,7 +145,7 @@ For hosts with a `/metrics` page, such as PolyStrata, **Settings → Local model
 | Turned down the API key | Copy the key again from the host's settings and paste it. |
 | No models are available | Download or load a model in the app. |
 | Context too small | Raise it to 32768 or more (see step 1). Bots forget things or stop early with less. |
-| "Autocompact is thrashing" | The context is too small for the task. Bots use about 16K for their own instructions, so 32K leaves little room to work: use 65536 if the model fits. |
+| "Autocompact is thrashing" | The context is too small for the task. Bots use about 12K for their own instructions. At 32K they read big files in parts and compact often: start a new thread for each job, or use 65536 if the model fits. |
 | No reply within 2 minutes | The model may still be loading; try again in a minute. |
 | A bot with its own computer waits and never answers | The model PC's firewall must also allow the machine that runs the bots' computers. |
 | The bot answers but never does anything | The model can't use tools. Pick a coding model, and on llama.cpp add `--jinja`. |

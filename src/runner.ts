@@ -12,7 +12,7 @@ import { createStreamReader, toolText, summarizeTool } from './stream.js';
 import { buildCommand, createProviderReader, PROVIDERS, codexImages, missionSupports } from './providers.js';
 import { saveUpload, addVersion, uploadPath, readUpload } from './files.js';
 import { commandFirst } from './slash.js';
-import { activeLocalUrl, localKey, contextEnv, optionsEnv, hostSearches } from './localhost.js';
+import { activeLocalUrl, localKey, contextEnv, optionsEnv, hostSearches, realWindow } from './localhost.js';
 import { localGuard, localOnlyEnv, HOST_DOWN, Refused } from './localonly.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
@@ -810,7 +810,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
     };
     const reader = prov ? createProviderReader(prov, traceBody, { ...watchRun, onChange: () => updateMessage(traceMsg.id, traceBody) }) : createStreamReader(traceBody, {
       ...watchRun,
-      onResult: () => { if (streamIn) { liveInputs.delete(runId); try { (child.stdin as any).end(); } catch {} } },
+      onResult: () => { if (bot.provider === 'local' && activeLocalUrl() && traceBody.contextWindow) traceBody.contextWindow = realWindow(activeLocalUrl(), bot.model, traceBody.contextWindow); if (streamIn) { liveInputs.delete(runId); try { (child.stdin as any).end(); } catch {} } },
       onChange: () => updateMessage(traceMsg.id, traceBody),
       // Code threads keep before/after and commands; other chats keep before/after of edits for the diff view.
       stepExtra: (block) => {

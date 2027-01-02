@@ -41,11 +41,23 @@ export const hostContext = (url, model = '') => state.contexts.get(url)?.[model]
 // keeps the longest reply to a quarter of it: some hosts refuse a prompt that leaves no room for the whole reply. Under 100K it is an
 // eighth: Claude Code compacts that much earlier, and at 32K a quarter left no room beyond a bot's own instructions (about 16K).
 // Your own limits (modelOptions) can lower the context, or give it when the host doesn't say, but never raise it past what the host holds.
-export function contextEnv(url, model = ''): Record<string, string> {
+// What a run may use here: its context (0: unknown) and its longest reply (0: Claude Code's own default).
+function limits(url, model) {
   const o = modelOptions(), real = hostContext(url, model), n = o.context && real ? Math.min(o.context, real) : o.context || real;
-  const reply = o.reply ? (n ? Math.min(o.reply, Math.floor(n / 2)) : o.reply) : n ? Math.min(32000, Math.floor(n / (n < 100_000 ? 8 : 4))) : 0;
-  return { ...(n ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(n) } : {}), ...(reply ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(reply) } : {}) };
+  return { n, reply: o.reply ? (n ? Math.min(o.reply, Math.floor(n / 2)) : o.reply) : n ? Math.min(32000, Math.floor(n / (n < 100_000 ? 8 : 4))) : 0 };
 }
+// Claude Code compacts once a chat is within the longest reply + 13,000 tokens of the window. At 32K that is about 16K, where a bot's
+// instructions take 12K, so one file set it off again and again until it gave up ("Autocompact is thrashing"). A small model only needs
+// room for the reply, the summary (as long as a reply) and its instructions (1,500), so Claude Code is told a window that much bigger.
+// One tool result may be no longer than an eighth of the context: then nothing lands past the real limit, and big files are read in parts.
+const told = ({ n, reply }) => (n && n < 100_000 ? n + Math.max(0, 11_500 - reply) : n);
+export function contextEnv(url, model = ''): Record<string, string> {
+  const l = limits(url, model), part = Math.floor(l.n / 8);
+  return { ...(l.n ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(told(l)) } : {}), ...(l.reply ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(l.reply) } : {}),
+    ...(l.n && l.n < 100_000 ? { CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS: String(part), MAX_MCP_OUTPUT_TOKENS: String(part), BASH_MAX_OUTPUT_LENGTH: String(part * 3) } : {}) };
+}
+// The window Claude Code reports back, as it really is, for the chat's "ctx %".
+export const realWindow = (url, model, reported) => { const l = limits(url, model); return l.n && reported === told(l) ? l.n : reported; };
 
 // ---------- model settings (Settings → Local model host → Model settings) ----------
 // How bots use the model. Nothing set means the host's own default. Only what the hosts take on /v1/messages is offered: llama.cpp,

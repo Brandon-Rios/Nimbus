@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-switch-'));
 process.env.NIMBUS_DATA = temp;
-const { check, cleanOptions, contextEnv, hostModels, modelOptions, optionsEnv, saveModelOptions, status, switchModel } = await import('../localhost.js');
+const { check, cleanOptions, contextEnv, hostModels, modelOptions, optionsEnv, realWindow, saveModelOptions, status, switchModel } = await import('../localhost.js');
 const { db, q, setSetting } = await import('../db.js');
 let current = 'big', strata = true, fail = '', hold = null;
 const loads = [], keys = new Set();
@@ -66,8 +66,16 @@ test('lists the installed models without the host’s file paths', async () => {
     assert(!JSON.stringify(h).includes('secret'));
     assert.deepEqual([...keys], ['k1']);
 });
-test('runs are told the real context size, also under a name the host doesn’t list', () => {
-    const want = { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8192' };
+// One tool result may fill an eighth of a small context.
+const parts = (n) => ({ CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS: String(n / 8), MAX_MCP_OUTPUT_TOKENS: String(n / 8), BASH_MAX_OUTPUT_LENGTH: String(n / 8 * 3) });
+test('a small context leaves room to work: Claude Code compacts later, and the chat still shows the real size', () => {
+    const e = contextEnv(url, 'big'), at = Number(e.CLAUDE_CODE_MAX_CONTEXT_TOKENS) - Number(e.CLAUDE_CODE_MAX_OUTPUT_TOKENS) - 13000;
+    assert(at + 65536 / 8 + 1500 + 8192 <= 65536, 'a full tool result and the summary still fit: ' + at);
+    assert.equal(realWindow(url, 'big', 68844), 65536);
+    assert.equal(realWindow(url, 'big', 200000), 200000);
+});
+test('runs are told the context size, also under a name the host doesn’t list', () => {
+    const want = { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '68844', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8192', ...parts(65536) };
     assert.deepEqual(contextEnv(url, 'big'), want);
     assert.deepEqual(contextEnv(url, ''), want);
     assert.deepEqual(contextEnv('http://127.0.0.1:1', 'big'), {});
@@ -77,12 +85,12 @@ test('model settings: limits only go down, and the rest goes along with each req
     assert.equal(body(), null);
     saveModelOptions({ temperature: '0', top_p: '0.9', top_k: '', context: '999999', reply: '60000', thinking: 'limit', thinkingTokens: '50000' });
     assert.deepEqual(status().options, { temperature: 0, top_p: 0.9, context: 999999, reply: 60000, thinking: 'limit', thinkingTokens: 50000 });
-    assert.deepEqual(contextEnv(url, 'big'), { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '32768' });
+    assert.deepEqual(contextEnv(url, 'big'), { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '32768', ...parts(65536) });
     assert.deepEqual(body(), { temperature: 0, top_p: 0.9, thinking: { type: 'enabled', budget_tokens: 24576 } });
     assert.deepEqual(body(true), { temperature: 0, top_p: 0.9 });
     saveModelOptions({ context: 20000, thinking: 'off', thinkingTokens: 5000 });
-    assert.deepEqual(contextEnv(url, 'big'), { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '20000', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2500' });
-    assert.equal(contextEnv('http://127.0.0.1:1', 'x').CLAUDE_CODE_MAX_CONTEXT_TOKENS, '20000');
+    assert.deepEqual(contextEnv(url, 'big'), { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '29000', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2500', ...parts(20000) });
+    assert.equal(contextEnv('http://127.0.0.1:1', 'x').CLAUDE_CODE_MAX_CONTEXT_TOKENS, '29000');
     assert.deepEqual(body(), { thinking: { type: 'disabled' } });
     for (const bad of [{ temperature: 3 }, { temperature: 'hot' }, { top_p: 0 }, { top_k: 1.5 }, { context: 100 }, { thinking: 'x' }, { thinking: 'limit' }, { temperature: [1] }, null, []])
         assert.throws(() => cleanOptions(bad), Error, JSON.stringify(bad));
@@ -115,7 +123,7 @@ test('switches once at a time and moves only the bots on the old model', async (
     assert.equal(await done, true);
     const h = await hostModels();
     assert.deepEqual([h.switching, h.error, h.models.find((m) => m.current).id], ['', '', 'small']);
-    assert.equal(contextEnv(url, 'small').CLAUDE_CODE_MAX_CONTEXT_TOKENS, '32768');
+    assert.equal(contextEnv(url, 'small').CLAUDE_CODE_MAX_CONTEXT_TOKENS, '40172');
     assert.deepEqual(['Uses big', 'Uses alias', 'Other', 'Cloud'].map(modelOf), ['small', 'small', 'elsewhere', 'big']);
 });
 test('a host without a model switcher says so', async () => {

@@ -383,7 +383,7 @@ try {
             eq((await req('PUT', '/api/settings', { local_model_url: url, local_model_auto: '0' })).status, 200);
             eq((await req('POST', '/api/local-models/check', {})).json.active, url);
             const made = (await req('POST', '/api/bots', { name: 'Loc', computer: true, provider: 'local', model: 'Ajax' })).json.id, a = await go(made);
-            eq([a.model, a.base, a.env.CLAUDE_CODE_OAUTH_TOKEN, a.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS], ['Ajax', url, '', '40000']);
+            eq([a.model, a.base, a.env.CLAUDE_CODE_OAUTH_TOKEN, a.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS], ['Ajax', url, '', '46500']);
             eq(a.search, false, 'llama.cpp can’t search the web');
             const c = await go(1);
             eq([c.base, c.search], [null, true], 'a Claude bot stays on Claude');
