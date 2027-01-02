@@ -10,11 +10,11 @@ Nimbus for Linux, Windows and Android.
 
 ## What's new
 
-- **Bots with their own computer can send you files:** web pages show in the chat as a live preview with their styles, scripts and pictures, and other files up to 50 MB work too. A page the bot made but forgot to send goes to the chat when it is done.
-- **Skills work on bot computers:** bots with their own computer now get the skills saved in Nimbus and those of the plugins you install.
-- **Commands run as commands:** a message that starts with a `/command` now loads that skill. Before, it could be ignored.
-- **Better with smaller local models:** models with a context under 100K have more room before a chat is compacted. Bots on llama.cpp no longer get a web search that always came back empty; install Brave Search under **Plugins** for those.
-- **Ajax on a Windows PC:** a new script finds the fastest settings for your card, and Ajax no longer fails on tool search results. Already set up? Run the setup script from the [guide](https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/local-models.md#ajax-on-a-windows-pc) again to get the fix.
+- **Grok bots:** use your Grok plan next to Claude, ChatGPT and Gemini. Install the Grok CLI on your server, sign in under Settings → Grok plan, then pick Grok for any bot. They always run in the sandbox. [Set it up](https://github.com/Brandon-Rios/Nimbus/blob/main/README.md#ai-providers)
+- **Grok usage:** your plan's limit shows in the usage strip and on the Usage page, like the others.
+- **Disconnect a provider:** ChatGPT, Gemini and Grok now have a **Disconnect** button in Settings. It signs out on the server and moves their bots to Claude.
+- **Tune your local model:** set thinking, temperature, top P, top K, the context limit and the longest reply under Settings → Local model host → Model settings.
+- **Small local models get further:** on a model with a small context, a big file is now read in parts. Before, one file could end the task.
 
 **Coming from a version before 2.11.1 and using bot computers?** After updating Nimbus, press **Update computers** in Settings → Bot computers. Files and sign-ins stay. Programs installed outside a bot's home folder need to be installed again. From before 2.11.0, also run the setup command from Settings → Bot computers again on their machine.
 
