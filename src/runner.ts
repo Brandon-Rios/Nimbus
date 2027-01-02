@@ -12,7 +12,7 @@ import { createStreamReader, toolText, summarizeTool } from './stream.js';
 import { buildCommand, createProviderReader, PROVIDERS, codexImages, missionSupports } from './providers.js';
 import { saveUpload, addVersion, uploadPath, readUpload } from './files.js';
 import { commandFirst } from './slash.js';
-import { activeLocalUrl, localKey, contextEnv, hostSearches } from './localhost.js';
+import { activeLocalUrl, localKey, contextEnv, optionsEnv, hostSearches } from './localhost.js';
 import { localGuard, localOnlyEnv, HOST_DOWN, Refused } from './localonly.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
@@ -216,7 +216,7 @@ export function boxedAuthEnv(id) {
 export function modelEnv(id, inBox, useLocal = false, model = ''): NodeJS.ProcessEnv {
   const url = useLocal ? activeLocalUrl() : null; // localhost.js: only a host that is up right now, else Claude
   // No attribution header: it changes every request, so local hosts couldn't reuse their prompt cache (LM Studio, vLLM advise this).
-  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: localKey(), CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ...contextEnv(url, model), ...(localOnly() ? localOnlyEnv(model) : {}) };
+  if (url) return { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: localKey(), CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ...contextEnv(url, model), ...optionsEnv(url, model, String(id).startsWith('live-')), ...(localOnly() ? localOnlyEnv(model) : {}) };
   if (localOnly()) throw new Refused(HOST_DOWN);
   return inBox ? boxedAuthEnv(id) : claudeEnv();
 }

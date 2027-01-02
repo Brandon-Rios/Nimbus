@@ -555,7 +555,23 @@ function localModelModal({ setup = false } = {}) {
       </div>
     </section>
     <div class="lm-monitor"></div>
-    <details class="lm-connect"><summary>Connect a host</summary>
+    <details class="lm-connect lm-options" hidden><summary>Model settings</summary>
+      <p class="muted small">How your bots use the model. Leave a box empty for the default. Changes apply from the next message, on every local bot.</p>
+      <form novalidate>
+        <div class="lm-opt-grid">
+          <label class="field">Thinking<select name="thinking"><option value="">Default</option><option value="off">Off (faster)</option><option value="limit">Limited</option></select><small>Reasoning before it answers.</small></label>
+          <label class="field" data-lm-think hidden>Thinking limit<input name="thinkingTokens" inputmode="numeric" placeholder="e.g. 2000"><small>Tokens it may think for.</small></label>
+          <label class="field">Temperature<input name="temperature" inputmode="decimal" placeholder="Default"><small>0 to 2. Lower is steadier, higher is more varied.</small></label>
+          <label class="field">Top P<input name="top_p" inputmode="decimal" placeholder="Default"><small>0.01 to 1. Lower keeps to likelier words.</small></label>
+          <label class="field">Top K<input name="top_k" inputmode="numeric" placeholder="Default"><small>1 to 1000. How many words it picks from.</small></label>
+          <label class="field">Context limit<input name="context" inputmode="numeric" placeholder="All the host has"><small data-lm-ctx></small></label>
+          <label class="field">Longest reply<input name="reply" inputmode="numeric" placeholder="Automatic"><small>In tokens, at most half the context.</small></label>
+        </div>
+        <p class="muted small" data-lm-fixed></p>
+        <div class="row" style="gap:8px"><button class="btn primary" type="submit" disabled>Save</button><button class="btn" type="button" data-lm-reset>Reset to defaults</button></div>
+      </form>
+    </details>
+    <details class="lm-connect" data-lm-connect><summary>Connect a host</summary>
       <p class="muted small">Run AI models on your own computer (for example with PolyStrata) and Nimbus bots set to <b>Local model host</b> use it.
         Bots set to Claude are never moved. <a href="#help/local-models" data-help="local-models">Read the guide</a></p>
       <details class="lm-apps"><summary>Using Ollama, LM Studio, llama.cpp or vLLM?</summary>
@@ -587,7 +603,7 @@ function localModelModal({ setup = false } = {}) {
         o.disconnect();
     } }).observe(document.body, { childList: true, subtree: true });
     const input = $('#cl-local', el), keyIn = $('#lm-key', el), auto = $('#lm-auto', el), st = $('.lm-status', el), list = $('.lm-hosts', el);
-    const box = $('.lm-connect', el), checks = $('.lm-check', el), saveBtn = $('[data-save]', el);
+    const box = $('[data-lm-connect]', el), checks = $('.lm-check', el), saveBtn = $('[data-save]', el);
     let polling = null, last = null, tested = '';
     const control = $('.lm-control', el), picker = $('[data-lm-pc]', el), note = $('[data-lm-info]', el);
     const start = $('[data-lm-start]', el), stop = $('[data-lm-stop]', el);
@@ -739,6 +755,42 @@ function localModelModal({ setup = false } = {}) {
             loadModels();
         }
     };
+    // Model settings. A refresh never overwrites what is being typed.
+    const opt = $('.lm-options', el), form = $('form', opt), optSave = $('[type=submit]', form);
+    const fields = [...form.elements].filter((f) => f.name);
+    let dirty = false;
+    const showLimit = () => { $('[data-lm-think]', form).hidden = form.elements.namedItem('thinking').value !== 'limit'; };
+    function drawOptions(s) {
+        opt.hidden = !s.options || !(s.active || s.configured); // an older server has none
+        if (opt.hidden)
+            return;
+        const have = s.loaded?.context;
+        $('[data-lm-ctx]', form).textContent = have ? `In tokens. The host has ${have.toLocaleString()}; this can only lower it.` : 'In tokens, 16384 or more.';
+        $('[data-lm-fixed]', form).textContent = 'The model’s full context and GPU use are set when the host starts it, so change those on the host.' + (s.loaded?.tip && have && have < 65536 ? ` For more context: ${s.loaded.tip}` : '');
+        if (dirty)
+            return;
+        for (const f of fields)
+            f.value = s.options[f.name] ?? '';
+        showLimit();
+        optSave.disabled = true;
+    }
+    async function saveOptions(body, msg) {
+        optSave.disabled = true;
+        try {
+            const s = await api('/api/local-models/options', { method: 'PUT', body });
+            dirty = false;
+            draw(s);
+            toast(msg);
+        }
+        catch (err) {
+            optSave.disabled = !dirty;
+            toast(err.message);
+        }
+    }
+    form.addEventListener('input', () => { dirty = true; optSave.disabled = false; showLimit(); });
+    form.addEventListener('submit', (e) => { e.preventDefault(); if (!optSave.disabled)
+        saveOptions(Object.fromEntries(fields.map((f) => [f.name, f.value.trim()])), 'Model settings saved'); });
+    $('[data-lm-reset]', form).onclick = () => saveOptions({}, 'Back to the defaults');
     const controlTimer = setInterval(() => {
         if (!el.isConnected)
             return clearInterval(controlTimer);
@@ -795,6 +847,7 @@ function localModelModal({ setup = false } = {}) {
     function draw(s) {
         last = s;
         drawOnly(s);
+        drawOptions(s);
         control.hidden = !s.configured;
         if (!control.hidden)
             refreshDevices();

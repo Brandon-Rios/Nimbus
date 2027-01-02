@@ -249,6 +249,33 @@ async function main() {
   await sleep(2300);
   check('the new model is in use afterwards', await evaluate(`window.switchPosts.length === 1 && window.switchPosts[0].model === 'small' && document.querySelector('[data-lm-model]').value === 'small' && !document.querySelector('[data-lm-model]').disabled && document.querySelector('[data-lm-switch]').disabled`));
 
+  // Model settings: shown filled in, a refresh keeps what is being typed, and Save sends it.
+  await go('/#home');
+  await evaluate(`(() => {
+    const original = window.fetch; window.optPuts = [];
+    const st = (options) => Response.json({configured:'http://192.0.2.10:8080', active:'http://192.0.2.10:8080', configuredUp:true, hosts:[], scannedAt:1, only:{on:false, model:'', cloudBots:[]}, options, loaded:{kind:'llama.cpp', context:32768, tip:'Use -c'}});
+    window.fetch = (path, opts) => {
+      if (path === '/api/local-models/options') { const b = JSON.parse(opts.body); window.optPuts.push(b); return Promise.resolve(st(b)); }
+      if (path === '/api/local-models' || path === '/api/local-models/check') return Promise.resolve(st({temperature:0.5}));
+      if (path === '/api/pc') return Promise.resolve(Response.json({pcs:[]}));
+      if (path === '/api/local-models/switch') return Promise.resolve(Response.json({ok:false, models:[], bots:[]}));
+      return original(path,opts);
+    };
+    document.querySelector('[data-act="pro-settings"]').click();
+  })()`);
+  await sleep(350);
+  await evaluate(`document.querySelector('[data-set="localmodel"]').click()`);
+  await sleep(600);
+  await evaluate(`(() => { const o = document.querySelector('.lm-options'); o.open = true; o.scrollIntoView(); })()`);
+  check('model settings show what is saved', await evaluate(`(() => { const o = document.querySelector('.lm-options'); return o.offsetHeight > 0 && o.querySelector('[name=temperature]').value === '0.5' && o.querySelector('[type=submit]').disabled && o.querySelector('[data-lm-think]').offsetHeight === 0 && /32,768/.test(o.textContent); })()`));
+  await evaluate(`(() => { const o = document.querySelector('.lm-options'), t = o.querySelector('[name=thinking]'); t.value = 'limit'; t.dispatchEvent(new Event('input', {bubbles:true})); o.querySelector('[name=thinkingTokens]').value = '2000'; document.querySelector('[data-lm-refresh]').click(); })()`);
+  await sleep(400);
+  await capturePc('options');
+  check('a refresh keeps what is being typed', await evaluate(`(() => { const o = document.querySelector('.lm-options'); return o.querySelector('[name=thinkingTokens]').value === '2000' && o.querySelector('[data-lm-think]').offsetHeight > 0; })()`));
+  await evaluate(`document.querySelector('.lm-options [type=submit]').click()`);
+  await sleep(300);
+  check('saving sends the model settings', await evaluate(`window.optPuts.length === 1 && window.optPuts[0].temperature === '0.5' && window.optPuts[0].thinking === 'limit' && window.optPuts[0].thinkingTokens === '2000' && document.querySelector('.lm-options [type=submit]').disabled`));
+
   // The chat's model menu lists installed models too, and loads one that isn't in memory.
   await go('/#bot:1');
   await evaluate(`(() => {

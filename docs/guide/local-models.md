@@ -92,6 +92,19 @@ Nimbus tells the bot how much context the model really has, when the host report
 
 **Web pages and search.** Local bots can read web pages and use the **Browser** plugin. Claude Code's own web search needs a host that provides one; llama.cpp doesn't, so bots on it don't get that tool. Install **Brave Search** under **Plugins** for those.
 
+### Change the model's settings
+
+Open **Settings → Local model host → Model settings**. The settings apply to every local bot from its next message. An empty box means the default.
+
+| Setting | What it does |
+|---|---|
+| **Thinking** | **Off** skips the reasoning before an answer, which is faster. **Limited** caps it at a number of tokens. Some models always think, and some hosts ignore the cap. |
+| **Temperature**, **Top P**, **Top K** | How varied the answers are. Lower values are steadier, which suits tools and code. |
+| **Context limit** | Uses less context than the host has, so long chats are compacted sooner. It can't go above what the host loaded. |
+| **Longest reply** | The most tokens one reply may use, up to half the context. |
+
+The model's full context and its GPU use are fixed when the host starts the model, so change those in the host (see step 1). For Ajax, that is `start-ajax.bat`. **Live voice** never uses limited thinking, and Nimbus's own helpers, such as image tags, don't use these settings.
+
 ### Switch the model on PolyStrata
 
 PolyStrata keeps one model in memory, and every bot on that host uses it. The model menu next to the message box lists all your installed models under **Local**. Pick one marked **not loaded** and Nimbus loads it, then sets the bot to it. You can also open **Settings → Local model host**, pick another under **Model on the host** and press **Switch**. The list shows the models installed in PolyStrata.

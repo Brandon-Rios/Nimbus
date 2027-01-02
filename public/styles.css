@@ -2232,6 +2232,10 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 /* Local model host: guided connect (panels.js localModelModal) */
 .lm-connect { border:1px solid var(--line); border-radius:12px; padding:10px 14px; margin:6px 0 12px; }
 .lm-connect summary { cursor:pointer; font-weight:600; }
+.lm-options[hidden], .lm-options [hidden] { display:none; }
+.lm-opt-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:12px 14px; margin:10px 0; align-items:start; }
+.lm-opt-grid .field { margin:0; }
+.lm-opt-grid small { display:block; margin-top:4px; color:var(--muted); font-size:12px; font-weight:400; }
 .lm-steps { margin:10px 0 4px; padding-left:20px; display:grid; gap:14px; }
 .lm-steps > li > b { display:inline-block; margin-bottom:4px; }
 .lm-steps input:not([type=radio]) { width:100%; min-width:0; }

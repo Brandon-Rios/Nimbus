@@ -48,7 +48,7 @@ import { getPlanUsage, getModels, forgetLiveUsage } from './planusage.js';
 import { getAiUsage } from './aiusage.js';
 import { usageLoginState, startUsageLogin, sendUsageLoginCode, cancelUsageLogin, removeUsageLogin } from './usagelogin.js';
 import { localOnlyStatus, setLocalOnly, startLocalOnly } from './localonly.js';
-import { activeLocalUrl, startLocalHosts, testHost, hostModels, switchModel, metrics as localMetrics, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
+import { activeLocalUrl, saveModelOptions, startLocalHosts, testHost, hostModels, switchModel, metrics as localMetrics, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
 import { registerPages } from './pages.js';
 import { registerUpdates, startUpdates } from './updates.js';
 import { registerAutomation, startAutomation, moods } from './automation.js';
@@ -1012,6 +1012,17 @@ route('PUT', '/api/local-models/only', async (req, res) => {
             stopRun(r.id);
         await checkLocal().catch(() => { });
         broadcast('state_changed', {});
+    }
+    json(res, 200, { ...localStatus(), only: localOnlyStatus() });
+});
+// Model settings: { temperature, top_p, top_k, context, reply, thinking: 'off'|'limit', thinkingTokens }. Left out or empty: the host's default. Used from the next message.
+route('PUT', '/api/local-models/options', async (req, res) => {
+    const b = await body(req);
+    try {
+        saveModelOptions(b);
+    }
+    catch (e) {
+        return json(res, 400, { error: e.message });
     }
     json(res, 200, { ...localStatus(), only: localOnlyStatus() });
 });

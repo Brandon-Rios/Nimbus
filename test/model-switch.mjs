@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-switch-'));
 process.env.NIMBUS_DATA = temp;
-const { check, contextEnv, hostModels, switchModel } = await import('../localhost.js');
+const { check, cleanOptions, contextEnv, hostModels, modelOptions, optionsEnv, saveModelOptions, status, switchModel } = await import('../localhost.js');
 const { db, q, setSetting } = await import('../db.js');
 let current = 'big', strata = true, fail = '', hold = null;
 const loads = [], keys = new Set();
@@ -71,6 +71,23 @@ test('runs are told the real context size, also under a name the host doesn’t 
     assert.deepEqual(contextEnv(url, 'big'), want);
     assert.deepEqual(contextEnv(url, ''), want);
     assert.deepEqual(contextEnv('http://127.0.0.1:1', 'big'), {});
+});
+test('model settings: limits only go down, and the rest goes along with each request', () => {
+    const body = (quiet = false) => { const e = optionsEnv(url, 'big', quiet).CLAUDE_CODE_EXTRA_BODY; return e ? JSON.parse(e) : null; };
+    assert.equal(body(), null);
+    saveModelOptions({ temperature: '0', top_p: '0.9', top_k: '', context: '999999', reply: '60000', thinking: 'limit', thinkingTokens: '50000' });
+    assert.deepEqual(status().options, { temperature: 0, top_p: 0.9, context: 999999, reply: 60000, thinking: 'limit', thinkingTokens: 50000 });
+    assert.deepEqual(contextEnv(url, 'big'), { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '32768' });
+    assert.deepEqual(body(), { temperature: 0, top_p: 0.9, thinking: { type: 'enabled', budget_tokens: 24576 } });
+    assert.deepEqual(body(true), { temperature: 0, top_p: 0.9 });
+    saveModelOptions({ context: 20000, thinking: 'off', thinkingTokens: 5000 });
+    assert.deepEqual(contextEnv(url, 'big'), { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '20000', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2500' });
+    assert.equal(contextEnv('http://127.0.0.1:1', 'x').CLAUDE_CODE_MAX_CONTEXT_TOKENS, '20000');
+    assert.deepEqual(body(), { thinking: { type: 'disabled' } });
+    for (const bad of [{ temperature: 3 }, { temperature: 'hot' }, { top_p: 0 }, { top_k: 1.5 }, { context: 100 }, { thinking: 'x' }, { thinking: 'limit' }, { temperature: [1] }, null, []])
+        assert.throws(() => cleanOptions(bad), Error, JSON.stringify(bad));
+    saveModelOptions({});
+    assert.deepEqual(modelOptions(), {});
 });
 test('refuses a wrong host, an unknown model and one that can’t run', async () => {
     await assert.rejects(switchModel('http://127.0.0.1:1', 'small'), /changed/);

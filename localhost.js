@@ -5,7 +5,7 @@
 //   - local_model_auto ('1' = on, the default): when your host is down or none is picked, use any host the scan found that is up.
 // A background check every minute keeps activeLocalUrl() current, so runner.js can read it without waiting on the network.
 import os from 'node:os';
-import { q, getSetting, localOnly } from './db.js';
+import { q, getSetting, setSetting, localOnly } from './db.js';
 export const SCAN_PORTS = [8080, 4000, 8000, 11434, 1234];
 const PROBE_MS = 900, CONCURRENCY = 96, CHECK_EVERY = 60_000, RESCAN_EVERY = 15 * 60_000;
 const state = { active: '', found: [], scannedAt: 0, scanning: null, up: new Map(), models: new Map(), info: new Map(), contexts: new Map() }; // up: url -> boolean (last check)
@@ -47,9 +47,69 @@ export const hostContext = (url, model = '') => state.contexts.get(url)?.[model]
 // Claude Code assumes 1M tokens for a model it doesn't know, so it would never compact in time. This tells it the real size, and
 // keeps the longest reply to a quarter of it: some hosts refuse a prompt that leaves no room for the whole reply. Under 100K it is an
 // eighth: Claude Code compacts that much earlier, and at 32K a quarter left no room beyond a bot's own instructions (about 16K).
+// Your own limits (modelOptions) can lower the context, or give it when the host doesn't say, but never raise it past what the host holds.
 export function contextEnv(url, model = '') {
-    const n = hostContext(url, model);
-    return n ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(n), CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.min(32000, Math.floor(n / (n < 100_000 ? 8 : 4)))) } : {};
+    const o = modelOptions(), real = hostContext(url, model), n = o.context && real ? Math.min(o.context, real) : o.context || real;
+    const reply = o.reply ? (n ? Math.min(o.reply, Math.floor(n / 2)) : o.reply) : n ? Math.min(32000, Math.floor(n / (n < 100_000 ? 8 : 4))) : 0;
+    return { ...(n ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(n) } : {}), ...(reply ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(reply) } : {}) };
+}
+// ---------- model settings (Settings → Local model host → Model settings) ----------
+// How bots use the model. Nothing set means the host's own default. Only what the hosts take on /v1/messages is offered: llama.cpp,
+// for one, drops min_p and repeat_penalty there without a word. What is fixed when a model loads (its full context, GPU layers) is
+// set in the host itself.
+export const OPTION_RANGES = {
+    temperature: { name: 'Temperature', min: 0, max: 2 }, top_p: { name: 'Top P', min: 0.01, max: 1 }, top_k: { name: 'Top K', min: 1, max: 1000, whole: true },
+    context: { name: 'Context limit', min: 16384, max: 2_000_000, whole: true }, reply: { name: 'Longest reply', min: 256, max: 128_000, whole: true },
+    thinkingTokens: { name: 'Thinking limit', min: 128, max: 64_000, whole: true },
+};
+// Checks what the form sent and keeps only what is set. Throws a message for the user.
+export function cleanOptions(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        throw new Error('Model settings: send an object');
+    const out = {};
+    for (const [k, r] of Object.entries(OPTION_RANGES)) {
+        const v = raw[k];
+        if (v === undefined || v === null || String(v).trim() === '')
+            continue;
+        const n = typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN;
+        if (!(n >= r.min && n <= r.max) || (r.whole && !Number.isInteger(n)))
+            throw new Error(`${r.name}: ${r.whole ? 'a whole number' : 'a number'} from ${r.min} to ${r.max}, or empty for the default`);
+        out[k] = n;
+    }
+    if (raw.thinking && !['off', 'limit'].includes(raw.thinking))
+        throw new Error('Thinking: default, off or limit');
+    if (raw.thinking)
+        out.thinking = raw.thinking;
+    if (out.thinking === 'limit' && !out.thinkingTokens)
+        throw new Error('Type how many tokens it may think for');
+    if (out.thinking !== 'limit')
+        delete out.thinkingTokens;
+    return out;
+}
+export function modelOptions() { try {
+    return cleanOptions(JSON.parse(getSetting('local_model_options') || '{}'));
+}
+catch {
+    return {};
+} }
+export const saveModelOptions = (raw) => { const o = cleanOptions(raw); setSetting('local_model_options', Object.keys(o).length ? JSON.stringify(o) : ''); return o; };
+// Claude Code adds these fields to each request it sends. quiet: a caller that turned thinking off itself (live voice) keeps it off.
+export function optionsEnv(url, model = '', quiet = false) {
+    const o = modelOptions(), body = {};
+    for (const k of ['temperature', 'top_p', 'top_k'])
+        if (o[k] !== undefined)
+            body[k] = o[k];
+    if (o.thinking === 'off') {
+        body.thinking = { type: 'disabled' };
+        // llama.cpp and vLLM leave thinking to the model's chat template, which needs its own switch.
+        if (['llama.cpp', 'vLLM'].includes(state.info.get(url)?.kind))
+            body.chat_template_kwargs = { enable_thinking: false };
+    }
+    else if (o.thinking === 'limit' && !quiet) {
+        const reply = Number(contextEnv(url, model).CLAUDE_CODE_MAX_OUTPUT_TOKENS) || Infinity; // thinking is part of the reply, and must leave room in it
+        body.thinking = { type: 'enabled', budget_tokens: Math.min(o.thinkingTokens, Math.floor(reply * 0.75)) };
+    }
+    return Object.keys(body).length ? { CLAUDE_CODE_EXTRA_BODY: JSON.stringify(body) } : {};
 }
 // Claude Code's own web search is done by the model's server. llama.cpp accepts the request but finds nothing, without an error,
 // and a model then searches again and again. Its bots don't get that tool; a search plugin and the browser still work.
@@ -428,6 +488,8 @@ export function status() {
         hosts: state.found.map((f) => ({ ...f, up: !!state.up.get(f.url) })),
         configuredHost: state.found.find((f) => f.url === configured()) || null,
         scannedAt: state.scannedAt || null, scanning: !!state.scanning,
+        options: modelOptions(), ranges: OPTION_RANGES, // Model settings, and what the host in use holds
+        loaded: state.active ? { kind: state.info.get(state.active)?.kind || '', context: hostContext(state.active), tip: KINDS[state.info.get(state.active)?.kind]?.context || '' } : null,
     };
 }
 let timer = null;
