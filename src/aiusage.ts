@@ -1,9 +1,9 @@
-// Plan usage for the other AI services: ChatGPT (Codex CLI) and Google (Antigravity CLI). Each CLI reads the limits
-// with its own login, so Nimbus never touches those logins, and neither call uses a model.
+// Plan usage for the other AI services: ChatGPT (Codex CLI), Google (Antigravity CLI) and Grok (Grok CLI). Each CLI reads the limits
+// with its own login, so Nimbus never touches those logins, and none of these calls uses a model.
 import { execFile, spawn } from 'node:child_process';
 import os from 'node:os';
 import { localOnly } from './db.js';
-import { PROVIDERS } from './providers.js';
+import { PROVIDERS, GROK_PRIVACY } from './providers.js';
 
 type Win = { label: string; used: number; resets: string | null; mins: number };
 export type AiUsage = { ok: boolean; plan?: string; windows?: Win[]; error?: string; asOf?: number };
@@ -26,6 +26,16 @@ export function parseAgyUsage(json: any): AiUsage {
     return { label: groups.length > 1 ? `${g.name} · ${label}` : label, used: 100 * (1 - b.remaining_fraction), resets: b.reset_time || null, mins };
   }));
   return windows.length ? { ok: true, plan: '', windows } : { ok: false, error: 'Google sent no usage limits' };
+}
+
+// The answer to Grok's x.ai/billing, which its own /usage screen reads. A zero is left out of it.
+export function parseGrokUsage(result: any): AiUsage {
+  const r = result?.result || result, c = r?.config, p = c?.currentPeriod, type = String(p?.type || '');
+  const resets = p?.end || c?.billingPeriodEnd || null, limit = Number(c?.monthlyLimit?.val) || 0;
+  const used = typeof c?.creditUsagePercent === 'number' ? c.creditUsagePercent : limit ? 100 * (Number(c.used?.val) || 0) / limit : p ? 0 : null;
+  if (used === null) return { ok: false, error: 'Grok sent no usage limits' };
+  const weekly = /WEEKLY/.test(type), span = p?.start && p?.end ? Math.round((Date.parse(p.end) - Date.parse(p.start)) / 60000) : 0;
+  return { ok: true, plan: r.subscription_tier || '', windows: [{ label: weekly ? 'Weekly limit' : /MONTHLY/.test(type) || limit ? 'Monthly limit' : 'Limit', used, resets, mins: span || (weekly ? 10080 : 43200) }] };
 }
 
 function readCodex(): Promise<AiUsage> {
@@ -56,10 +66,37 @@ function readAgy(): Promise<AiUsage> {
   });
 }
 
+function readGrok(): Promise<AiUsage> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(PROVIDERS.grok.bin, ['--no-auto-update', 'agent', 'stdio'], { cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ...GROK_PRIVACY } });
+    const end = (fn: () => void) => { clearTimeout(timer); child.kill(); fn(); };
+    const timer = setTimeout(() => end(() => reject(new Error('Grok took too long to answer'))), 15_000);
+    const ask = (id: number, method: string, params: object) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    let buf = '';
+    child.on('error', (e) => end(() => reject(e)));
+    child.on('exit', () => end(() => reject(new Error('Grok stopped before it answered'))));
+    child.stdin.on('error', () => {});
+    child.stdout.on('data', (d) => {
+      buf += d;
+      for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
+        let m; try { m = JSON.parse(buf.slice(0, i)); } catch { continue; }
+        if (m.method || !m.id) continue;
+        if (m.error) return end(() => reject(new Error(m.id === 3 ? String(m.error.data || m.error.message || 'Grok sent no usage limits').slice(0, 200) : 'Not signed in')));
+        if (m.id === 1) {
+          if (!(m.result?.authMethods || []).some((a) => a.id === 'cached_token')) return end(() => reject(new Error('Not signed in')));
+          ask(2, 'authenticate', { methodId: 'cached_token', _meta: { headless: true } });
+        } else if (m.id === 2) ask(3, '_x.ai/billing', {});
+        else if (m.id === 3) return end(() => resolve(parseGrokUsage(m.result)));
+      }
+    });
+    ask(1, 'initialize', { protocolVersion: 1, clientCapabilities: {} });
+  });
+}
+
 // Newest answer for each, checked again at most every minute (Google: every 5, it starts slowly and only has a weekly limit).
-const SOURCES = { openai: { read: readCodex, every: 55_000 }, gemini: { read: readAgy, every: 5 * 60_000 } };
+const SOURCES = { openai: { read: readCodex, every: 55_000 }, gemini: { read: readAgy, every: 5 * 60_000 }, grok: { read: readGrok, every: 55_000 } };
 const cache: Record<string, { next: number; data: AiUsage; good?: AiUsage; busy?: Promise<void> }> = {};
-async function one(id: 'openai' | 'gemini'): Promise<AiUsage> {
+async function one(id: 'openai' | 'gemini' | 'grok'): Promise<AiUsage> {
   const c = cache[id] ||= { next: 0, data: { ok: false } }, src = SOURCES[id];
   if (Date.now() >= c.next) {
     c.busy ||= src.read().then((d) => { c.data = d.ok ? { ...d, asOf: Math.floor(Date.now() / 1000) } : d; if (d.ok) c.good = c.data; },
@@ -70,8 +107,9 @@ async function one(id: 'openai' | 'gemini'): Promise<AiUsage> {
   // A failed check keeps the last numbers for a while; they carry their own time.
   return !c.data.ok && c.good && Date.now() / 1000 - c.good.asOf! < 6 * 3600 ? c.good : c.data;
 }
+export function forgetAiUsage(id: string) { delete cache[id]; }
 export async function getAiUsage() {
   if (localOnly()) return {};
-  const [openai, gemini] = await Promise.all([one('openai'), one('gemini')]);
-  return { openai, gemini };
+  const [openai, gemini, grok] = await Promise.all([one('openai'), one('gemini'), one('grok')]);
+  return { openai, gemini, grok };
 }

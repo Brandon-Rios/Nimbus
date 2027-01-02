@@ -78,6 +78,7 @@ const PROVS = [['claude', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemini']
 const provName = (id) => PROVS.find(([p]) => p === id)?.[1] || 'Claude';
 const PROV_MODELS = {};
 const provAsked = new Set();
+function forgetProvModels(id) { delete PROV_MODELS[id]; provAsked.delete(id); } // signed out (panels.ts)
 async function loadProvModels(id) {
     if (id === 'claude') {
         const models = await loadModels();
@@ -6227,4 +6228,4 @@ function openSettings(key = null, render = null) {
     document.addEventListener('keydown', e => { if (e.key === 'Escape')
         hide(); });
 })();
-export { openViewer, openSettings, $, ART, SKEL, askConfirm, ED, ICON, JUST, S, V, api, applyTheme, avatar, bot, buzz, clip, closeInfo, closeModal, connect, copyText, describeTool, download, esc, fmtSize, getPrefs, md, modal, openThread, refreshState, renderMain, stamp, stopBrowserView, stopEditor, svg, timeAgo, toast, userName };
+export { openViewer, openSettings, $, ART, SKEL, askConfirm, ED, ICON, JUST, S, V, api, applyTheme, avatar, bot, buzz, clip, closeInfo, closeModal, connect, copyText, describeTool, download, esc, fmtSize, forgetProvModels, getPrefs, md, modal, openThread, refreshState, renderMain, stamp, stopBrowserView, stopEditor, svg, timeAgo, toast, userName };

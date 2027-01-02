@@ -27,7 +27,7 @@ process.stdin.on('data', (d) => { input += d; if (lines && !ran && input.include
 const claude = fake('claude', `if (!args.includes('--resume') && !args.includes('-p')) return; const i = args.indexOf('--resume'); save(i < 0 ? '' : args[i + 1]);
   say({ type: 'system', subtype: 'init', session_id: 'claude-1', model: 'x' });
   say({ type: 'result', subtype: 'success', is_error: false, result: 'claude answer ' + count(), session_id: 'claude-1', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });`);
-const codex = fake('codex', `if (args[0] !== 'exec') { console.log('Logged in using ChatGPT'); return; } save(args[1] === 'resume' ? args[args.length - 2] : '');
+const codex = fake('codex', `const gone = ${JSON.stringify(path.join(DATA, 'codex-signed-out'))}; if (args[0] === 'logout') return fs.writeFileSync(gone, ''); if (args[0] !== 'exec') { console.log(fs.existsSync(gone) ? 'Not logged in' : 'Logged in using ChatGPT'); return; } save(args[1] === 'resume' ? args[args.length - 2] : '');
   if (/break now/.test(input)) { say({ type: 'turn.failed', error: { message: 'no such conversation' } }); process.exit(1); }
   say({ type: 'thread.started', thread_id: 'codex-1' });
   say({ type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'codex answer ' + count() } });
@@ -130,6 +130,16 @@ try {
         await to('claude');
         const d = await send('hello again claude');
         ok(!d.resume && d.input.includes('hello again openai') && !/<chat_so_far>[^]*Waffle[^]*<\/chat_so_far>/.test(d.input), 'claude gets only what came after');
+    });
+    await test('disconnecting signs out and moves its bots to Claude', async () => {
+        await to('openai', 'gpt-x');
+        fs.mkdirSync(path.join(DATA, '.claude'), { recursive: true });
+        fs.writeFileSync(path.join(DATA, '.claude', '.credentials.json'), '{}');
+        const r = await req('DELETE', '/api/providers/openai/login', {});
+        ok(r.signedIn === false && r.moved.join() === 'Switcher', JSON.stringify(r));
+        const b = (await req('GET', '/api/state')).bots.find((x) => x.id === bot.id);
+        ok(b.provider === 'claude' && b.model === '', 'the bot is on Claude: ' + b.provider);
+        ok((await send('are you there')).tool === 'claude', 'and it still answers');
     });
 }
 finally {

@@ -17,11 +17,13 @@ Each bot runs on one AI account. Pick it in the bot's settings under **Provider*
 - **Google.** Open Google sign-in, then paste the authorization code back into Nimbus. Gemini bots run through Google's Antigravity CLI, because Google retired the old Gemini CLI for personal accounts.
 - **Grok.** Open the link Nimbus shows, sign in with your Grok account, and confirm the code.
 
-Grok bots always run in the sandbox, because Grok works without asking. In a read-only mission they only get tools that read and search. They can't run with the network off, and the usage strip can't show your Grok limits yet.
+Grok bots always run in the sandbox, because Grok works without asking. In a read-only mission they only get tools that read and search. They can't run with the network off.
 
 Gemini bots act in their own folder without asking you first. Turn on the bot's sandbox to keep them there. In a read-only mission they run in Antigravity's plan mode, which refuses edits and commands. They can't run with the network off.
 
 A green check in Settings means the account is connected.
+
+To stop using ChatGPT, Gemini or Grok, open it in Settings and press **Disconnect**. Nimbus signs out of it on the server, and its bots move to Claude. Wait until none of them is working.
 
 ## Effort and usage
 

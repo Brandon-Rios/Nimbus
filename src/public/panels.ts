@@ -1,7 +1,7 @@
 // Settings windows (moved out of app.js): marketplace, plugins, Claude account, activity log, server settings, bot computers, two-factor, appearance, language, approve/reject.
 import { desktop, hasDesktop } from './desktop.js';
 import { mountMonitor } from './localmon.js';
-import { $, SKEL, askConfirm, ICON, JUST, S, api, applyTheme, avatar, bot, buzz, clip, closeModal, connect, describeTool, download, esc, fmtSize, getPrefs, modal, openThread, refreshState, renderMain, stamp, timeAgo, toast } from './app.js';
+import { $, SKEL, askConfirm, ICON, JUST, S, api, applyTheme, avatar, bot, buzz, clip, closeModal, connect, describeTool, download, esc, fmtSize, forgetProvModels, getPrefs, modal, openThread, refreshState, renderMain, stamp, timeAgo, toast } from './app.js';
 import { THEMES } from './themes.js';
 import { LANGS, LANG_NAMES, uiLang, setUiLang } from './i18n.js';
 
@@ -344,7 +344,7 @@ export function providerModal(id) {
     const sig = JSON.stringify([s.signedIn, s.status, s.url, s.code, s.message]);
     if (sig === last) return; last = sig;
     if (s.signedIn && s.status !== 'starting' && s.status !== 'checking' && s.status !== 'waiting' && s.status !== 'code') {
-      box.innerHTML = `<p>✅ Signed in. Bots set to this provider can run.</p><p class="muted small">${note}</p><div class="row"><button class="btn ghost" data-act="again">Sign in again</button></div>`;
+      box.innerHTML = `<p>✅ Signed in. Bots set to this provider can run.</p><p class="muted small">${note}</p><div class="row"><button class="btn ghost" data-act="again">Sign in again</button><button class="btn danger" data-act="out">Disconnect</button></div>`;
       return;
     }
     let body = '';
@@ -367,12 +367,20 @@ export function providerModal(id) {
   async function load(call) {
     try { draw(await call()); } catch (e) { box.innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
   }
+  async function disconnect() {
+    const used = S.data.bots.filter((b) => b.provider === id).map((b) => b.name), claude = (S.data.claude?.mode || 'none') !== 'none';
+    const what = !used.length ? 'No bot uses it.' : claude ? `${used.join(', ')} will use Claude instead.` : `${used.join(', ')} can’t answer until you pick another provider.`;
+    if (!await askConfirm(`Disconnect ${PROVIDER_NAMES[id]}? Nimbus signs out of it on this server. ${what}`, { ok: 'Disconnect' })) return providerModal(id);
+    try { await api(`/api/providers/${id}/login`, { method: 'DELETE' }); toast(`${PROVIDER_NAMES[id]} disconnected`); } catch (e) { toast(e.message); }
+    forgetProvModels(id); await refreshState(); providerModal(id);
+  }
   const act = { start: () => api2('', { method: 'POST' }), again: () => api2('', { method: 'POST' }),
     cancel: () => api2('', { method: 'DELETE' }),
     send: () => { last = ''; return api2('/code', { method: 'POST', body: { code: el.querySelector('#pv-code')?.value || '' } }); } };
   el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'pv-code') load(act.send); });
   el.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
+    if (b?.dataset.act === 'out') return void disconnect();
     if (b && act[b.dataset.act]) load(act[b.dataset.act]);
   });
   load(() => api2());
@@ -732,6 +740,7 @@ export function usageModal() {
     <div id="us-limits"><p class="muted">Loading…</p></div>
     <div id="us-openai"><h3>ChatGPT plan</h3><p class="muted">Checking…</p></div>
     <div id="us-gemini"><h3>Google plan (Gemini)</h3><p class="muted">Checking…</p></div>
+    <div id="us-grok"><h3>Grok plan</h3><p class="muted">Checking…</p></div>
     <div class="us-acts"><button class="btn" data-us-refresh>Refresh</button><button class="btn" data-act="pro-usage">Usage by bot</button><a class="btn" href="https://claude.ai/settings/usage" target="_blank" rel="noopener">Open on claude.ai ↗</a></div>
     ${S.data.localOnly ? '' : '<section id="usage-login" aria-live="polite"><p class="muted">Loading…</p></section>'}`);
   const box = el.querySelector('#us-limits');
@@ -746,10 +755,10 @@ export function usageModal() {
   };
   const planOf = (p) => p.plan ? ` · ${esc(p.plan[0].toUpperCase() + p.plan.slice(1))}` : '';
   const updated = (p) => p.asOf ? `Updated ${esc(new Date(p.asOf * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}.` : '';
-  // ChatGPT and Google, each read by its own tool on the server (aiusage.js).
+  // ChatGPT, Google and Grok, each read by its own tool on the server (aiusage.js).
   const loadOthers = async () => {
-    let r; try { r = await api('/api/ai-usage'); } catch (e) { r = { openai: { ok: false, error: e.message }, gemini: { ok: false, error: e.message } }; }
-    for (const [id, name, tab] of [['openai', 'ChatGPT plan', 'ChatGPT plan'], ['gemini', 'Google plan (Gemini)', 'Google plan (Gemini)']]) {
+    let r; try { r = await api('/api/ai-usage'); } catch (e) { r = { openai: { ok: false, error: e.message }, gemini: { ok: false, error: e.message }, grok: { ok: false, error: e.message } }; }
+    for (const [id, name, tab] of [['openai', 'ChatGPT plan', 'ChatGPT plan'], ['gemini', 'Google plan (Gemini)', 'Google plan (Gemini)'], ['grok', 'Grok plan', 'Grok plan']]) {
       const p = r[id], b = el.querySelector('#us-' + id); if (!b) continue;
       b.hidden = !p; if (!p) continue; // local models only
       b.innerHTML = `<h3>${name}${planOf(p)}</h3>` + (p.ok ? p.windows.map(row).join('') + `<p class="muted small">${updated(p)}</p>`

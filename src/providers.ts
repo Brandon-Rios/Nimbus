@@ -348,6 +348,8 @@ function geminiModelIds() {
 }
 
 const modelCache = new Map<Provider, {at:number; data:ModelResult}>(); // id -> { at, data }
+// After signing in or out: ask the tool again instead of using what it said before.
+export function forgetProvider(id: Provider) { modelCache.delete(id); if (id === 'gemini') forgetGeminiSignIn(); if (id === 'grok') forgetGrokSignIn(); }
 export function providerModels(id: Provider): ModelResult {
   const hit = modelCache.get(id);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data;

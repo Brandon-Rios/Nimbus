@@ -49,14 +49,12 @@ export function drawUsageBar(p, info, onOpen, ai = null) {
         good = { at: p.asOf ? p.asOf * 1000 : Date.now(), data: p };
     let body;
     const lead = ['openai', 'gemini', 'grok'].includes(info.provider) ? info.provider : 'claude'; // the open chat's service comes first
-    const others = (['claude', 'openai', 'gemini']).filter((id) => id !== lead).map((id) => {
+    const others = (['claude', 'openai', 'gemini', 'grok']).filter((id) => id !== lead).map((id) => {
         const ws = (id === 'claude' ? good?.data : ai?.[id]?.ok ? ai[id] : null)?.windows;
         return ws?.length ? windowHtml(tightest(ws), NAMES[id]) : '';
     }).join('');
     if (info.localOnly)
         body = '<span class="ub-note">Local models only: no plan limits</span>';
-    else if (lead === 'grok')
-        body = '<span class="ub-note" title="Grok’s command-line tool can’t report plan limits yet">Plan limits not available</span>' + others;
     else if (lead !== 'claude') {
         const u = ai?.[lead];
         body = (u?.ok ? (u.windows || []).map((w) => windowHtml(w)).join('') + ageNote(u.asOf ? u.asOf * 1000 : Date.now(), '')

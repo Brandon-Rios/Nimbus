@@ -2,7 +2,7 @@
 
 ## Chatting with a bot
 
-Open a bot from **Conversations** or the sidebar and type. While it works, the **live trace** shows each step: files it reads, commands it runs, pages it opens. The label at the top says what it's doing right now, and the reply appears as it is written. (ChatGPT, Gemini and local model bots still show theirs once it's finished.)
+Open a bot from **Conversations** or the sidebar and type. While it works, the **live trace** shows each step: files it reads, commands it runs, pages it opens. The label at the top says what it's doing right now, and the reply appears as it is written. (ChatGPT, Gemini, Grok and local model bots still show theirs once it's finished.)
 
 - **3D work** ends with a **Result** under the reply: the last picture the bot took in the app, with other angles if it took them. Click one to look through every picture from that job. A finished model is there too, as a [3D view you can turn](3d-studio.md#look-at-a-3d-model).
 - **New chat** starts fresh. The bot keeps its memory.
@@ -74,7 +74,7 @@ Turn each group on or off, set the volume and try every sound under **Settings �
 
 The strip along the bottom of every screen shows how much of your Claude plan you've used and how much is left: the 5-hour limit, the weekly limit, and any separate weekly limit for a model. In a bot's chat it also names the bot's model. It turns amber at 70% used and red at 90%. Click it for details. **Settings → Usage** shows each limit with its exact reset time.
 
-ChatGPT and Google plans show here too once you've signed in to them in Settings. In a ChatGPT or Gemini bot's chat, the strip leads with that plan's limits; the others shrink to one entry each, showing whichever limit is closest to running out.
+ChatGPT, Google and Grok plans show here too once you've signed in to them in Settings. In a ChatGPT, Gemini or Grok bot's chat, the strip leads with that plan's limits; the others shrink to one entry each, showing whichever limit is closest to running out.
 
 With a Claude token pasted in Settings, the numbers come from your bots' own replies, so they update whenever a bot answers and show their age when none has for a while. Bots that run outside the sandbox don't update them. To keep the strip current all the time, use **Settings → Usage → Sign in for live usage**: Nimbus then checks about once a minute while it's open. That sign-in is kept apart from your bots and only reads your usage. With the server's own Claude login they refresh about once a minute.
 

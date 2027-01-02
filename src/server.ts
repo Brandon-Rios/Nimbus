@@ -40,11 +40,11 @@ import { providerIds, PROVIDERS, signedIn, providerModels } from './providers.js
 import { FRESH, dropOtherSessions } from './handover.js';
 import { makeImage } from './imagegen.js';
 import { queueTags } from './imagetags.js';
-import { startSignIn, submitSignInCode, cancelSignIn, signInState } from './signin.js';
+import { startSignIn, submitSignInCode, cancelSignIn, signInState, signOut } from './signin.js';
 import { sandboxStatus, sandboxWanted, toggleSandboxList, accessPath } from './sandbox.js';
 import { startScheduler, nextRun, isValidCron } from './scheduler.js';
 import { getPlanUsage, getModels, forgetLiveUsage } from './planusage.js';
-import { getAiUsage } from './aiusage.js';
+import { getAiUsage, forgetAiUsage } from './aiusage.js';
 import { usageLoginState, startUsageLogin, sendUsageLoginCode, cancelUsageLogin, removeUsageLogin } from './usagelogin.js';
 import { localOnlyStatus, setLocalOnly, startLocalOnly } from './localonly.js';
 import { activeLocalUrl, saveModelOptions, startLocalHosts, testHost, hostModels, switchModel, metrics as localMetrics, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
@@ -794,6 +794,18 @@ route('GET', '/api/providers/:id/signin', providerRun((req, res, p) => json(res,
 route('POST', '/api/providers/:id/signin', providerRun((req, res, p) => json(res, 200, startSignIn(p.id))));
 route('POST', '/api/providers/:id/signin/code', providerRun(async (req, res, p) => { const { code = '' } = await body(req); json(res, 200, submitSignInCode(p.id, code)); }));
 route('DELETE', '/api/providers/:id/signin', providerRun((req, res, p) => { cancelSignIn(p.id); json(res, 200, signInState(p.id)); }));
+
+// Disconnect: sign out on this server. Its bots go to Claude, when that is connected, so they keep answering.
+route('DELETE', '/api/providers/:id/login', providerRun(async (req, res, p) => {
+  const name = PROVIDERS[p.id].name;
+  if (q("SELECT 1 FROM runs r JOIN run_models m ON m.run_id=r.id WHERE r.status='running' AND m.provider=? LIMIT 1").get(p.id)) return json(res, 409, { error: `A bot is working on ${name} right now. Stop it or let it finish first.` });
+  try { await signOut(p.id); } catch (e) { return json(res, 502, { error: e.message }); }
+  forgetAiUsage(p.id);
+  const moved = claudeStatus().mode === 'none' ? [] : q('SELECT id, name FROM bots WHERE provider=?').all(p.id);
+  for (const b of moved) saveBot(b.id, { provider: 'claude', model: '' });
+  broadcast('state_changed', {});
+  json(res, 200, { ...signInState(p.id), moved: moved.map((b) => b.name) });
+}));
 
 // Files in a chat: versions, previews (files.js).
 registerFiles(route, { json, body, broadcast, addNote: (thread, text, files) => addMessage(thread, 'system', 'note', text, null, files) });

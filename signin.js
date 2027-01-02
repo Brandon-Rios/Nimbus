@@ -2,9 +2,9 @@
 // Sign-in for the OpenAI (Codex CLI), Gemini (Antigravity CLI) and Grok (Grok CLI) plans, started from Settings → Account. Each CLI keeps its own login
 // (ChatGPT for Codex, Google for Gemini, xAI for Grok). This module starts the CLI's own sign-in, reads the link and code it prints,
 // passes the pasted code back to it, and reports when the login is saved. Nothing secret is stored here.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import os from 'node:os';
-import { PROVIDERS, GROK_PRIVACY, signedIn, geminiSignedIn, forgetGeminiSignIn, forgetGrokSignIn } from './providers.js';
+import { PROVIDERS, GROK_PRIVACY, signedIn, geminiSignedIn, forgetGeminiSignIn, forgetGrokSignIn, forgetProvider } from './providers.js';
 const runs = new Map(); // provider id -> { status, url, code, message, out, child }
 const ANSI = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07/g;
 export const stripAnsi = (s) => String(s).replace(ANSI, '').replace(/\r/g, '');
@@ -91,6 +91,14 @@ export function submitSignInCode(id, code) {
     run.status = 'checking';
     run.sentAt = run.out.length;
     return signInState(id);
+}
+// Signs out with the CLI's own command (all three have `logout`), which removes the login it saved on this server.
+export async function signOut(id) {
+    cancelSignIn(id);
+    const err = await new Promise((done) => execFile(PROVIDERS[id].bin, ['logout'], { cwd: os.tmpdir(), timeout: 30_000, env: { ...process.env, NO_COLOR: '1', ...(id === 'grok' ? GROK_PRIVACY : {}) } }, (e, out, stderr) => done(e ? String(stderr || out || e.message).trim().split('\n').pop() : '')).stdin?.end());
+    forgetProvider(id);
+    if (signedIn(id) === true)
+        throw new Error(`Couldn’t disconnect${err ? ': ' + stripAnsi(err).slice(0, 200) : ''}`);
 }
 export function cancelSignIn(id) {
     const run = runs.get(id);
