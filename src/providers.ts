@@ -1,9 +1,12 @@
 import type { Provider, MissionMode } from '../types/domain.js';
 import type { Trace, Step, ToolInput, RunResult, ReaderOptions } from '../types/stream.js';
 
+// A bot's connectors, each reached through bin/connector.mjs (script). dir: a folder with Gemini's list of them.
+export interface Connectors { ids: string[]; node: string; script: string; dir?: string; allowed?: string[] }
 interface CommandOptions {
   prompt: string; cwd: string; model?: string; images?: string[];
   missionMode?: MissionMode | ''; networkOff?: boolean; resume?: string; boxed?: boolean;
+  connectors?: Connectors | null;
 }
 type ProviderEvent =
   | {kind:'text'; text:string}
@@ -16,6 +19,7 @@ interface Usage { input_tokens?:number; output_tokens?:number }
 interface CodexMessage {
   type:string; thread_id?:string; usage?:Usage; message?:string; error?:{message?:string};
   item?: {type:'command_execution'; id:string; command:string; exit_code?:number; aggregated_output?:string}
+       | {type:'mcp_tool_call'; id:string; server?:string; tool?:string; arguments?:ToolInput; status?:string; error?:{message?:string} | null; result?:{content?:{text?:string}[]} | null}
        | {type:'agent_message'; text:string};
 }
 type AgyParams = Record<string, string | undefined>;
@@ -81,9 +85,19 @@ export const MISSION_MODES: Record<Provider, MissionMode[]> = {
 };
 export const missionSupports = (provider: Provider | null, mode: MissionMode) => !!MISSION_MODES[provider || 'claude']?.includes(mode);
 
+// ---------- connectors ----------
+const WAIT = 86400; // seconds a connector call may take: it may be waiting for your approval
+// Codex gives a connector only the environment it is told to.
+const CONNECTOR_ENV = ['NIMBUS_RUN_ID', 'NIMBUS_HOOK_TOKEN', 'NIMBUS_URL', 'npm_config_cache', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy'];
+// Gemini reads connectors from <folder>/.agents/mcp_config.json in each folder it works in.
+export const geminiConnectors = (c: Connectors) => JSON.stringify({ mcpServers: Object.fromEntries(c.ids.map((id) => [id, { command: c.node, args: [c.script, id], timeoutSeconds: WAIT }])) });
+// Grok reads them from config.toml only. One you set up there yourself under the same name stays yours.
+export const grokConnectors = (config: string, c: Connectors) => [config.trimEnd(), ...c.ids.filter((id) => !new RegExp(`^\\s*\\[\\s*mcp_servers\\s*\\.\\s*["']?${id}["']?\\s*[.\\]]`, 'm').test(config))
+  .map((id) => `[mcp_servers.${id}]\ncommand = ${JSON.stringify(c.node)}\nargs = ${JSON.stringify([c.script, id])}\nstartup_timeout_sec = 60\ntool_timeout_sec = ${WAIT}`)].join('\n\n') + '\n';
+
 // boxed: the command will run inside Nimbus's box (sandbox.js).
 // resume: the CLI's own session id from an earlier attempt in the same chat (mission retries).
-export function buildCommand(id: Provider, { prompt, cwd, model = '', images = [], missionMode = '', networkOff = false, resume = '', boxed = false }: CommandOptions) {
+export function buildCommand(id: Provider, { prompt, cwd, model = '', images = [], missionMode = '', networkOff = false, resume = '', boxed = false, connectors = null }: CommandOptions) {
   if (networkOff && id !== 'openai') throw new Error(`${PROVIDERS[id]?.name || id} can't run with the network off`);
   if (missionMode && !missionSupports(id, missionMode)) throw new Error(`${PROVIDERS[id]?.name || id} can't enforce mission mode "${missionMode}"`);
   const bin = PROVIDERS[id]?.bin;
@@ -95,6 +109,9 @@ export function buildCommand(id: Provider, { prompt, cwd, model = '', images = [
       : ['exec', '--json', '--skip-git-repo-check', '-C', cwd, '-s', sandbox];
     // Codex's own sandbox keeps commands off the network; say so explicitly for network-off missions.
     if (networkOff) args.push('-c', 'sandbox_workspace_write.network_access=false');
+    // Approved here because connector.mjs asks Nimbus; the long limit leaves you time to answer.
+    for (const c of connectors?.ids || []) for (const [k, v] of Object.entries({ command: connectors!.node, args: [connectors!.script, c], env_vars: CONNECTOR_ENV, default_tools_approval_mode: 'approve', startup_timeout_sec: 60, tool_timeout_sec: WAIT }))
+      args.push('-c', `mcp_servers.${c}.${k}=${JSON.stringify(v)}`);
     if (model) args.push('-m', model);
     for (const im of images.slice(0, 8)) args.push('-i', im);
     if (resume) args.push(resume);
@@ -108,6 +125,7 @@ export function buildCommand(id: Provider, { prompt, cwd, model = '', images = [
     const args = ['-p', prompt, '--output-format', 'stream-json'];
     if (missionMode === 'observe') args.push('--mode', 'plan');
     if (model && model !== 'auto' && geminiModelIds().has(model)) args.push('--model', model);
+    if (connectors?.ids.length && connectors.dir) args.push('--add-dir', connectors.dir, '--settings', JSON.stringify({ permissions: { allow: [...(connectors.allowed || []), ...connectors.ids.map((c) => `mcp(${c}/*)`)] } }));
     if (resume) args.push('--conversation', resume);
     return { cmd: bin, args, stdin: null };
   }
@@ -146,9 +164,11 @@ function parseCodex(j: CodexMessage): ProviderEvent[] {
       return j.thread_id ? [{ kind: 'session', id: String(j.thread_id) }] : [];
     case 'item.completed':
       if (it?.type === 'agent_message') return [{ kind: 'text', text: String(it.text || '') }];
+      if (it?.type === 'mcp_tool_call') return [{ kind: 'tool_result', id: it.id, ok: it.status === 'completed', text: String(it.error?.message || (it.result?.content || []).map((c) => c.text || '').join('\n')) }];
       if (it?.type === 'command_execution') return [{ kind: 'tool_result', id: it.id, ok: it.exit_code === 0, text: String(it.aggregated_output || '') }];
       return [];
     case 'item.started':
+      if (it?.type === 'mcp_tool_call') return [{ kind: 'tool', id: it.id, name: `mcp__${it.server}__${it.tool}`, input: it.arguments || {} }];
       if (it?.type === 'command_execution') return [{ kind: 'tool', id: it.id, name: 'Bash', input: { command: it.command } }];
       return [];
     case 'turn.completed':
@@ -179,8 +199,9 @@ function parseGemini(j: GeminiMessage): ProviderEvent[] {
   if (u.step_type === 'agent_response') return u.text_delta ? [{ kind: 'text', text: String(u.text_delta) }] : [];
   if (u.step_type !== 'tool') return [];
   const id = `${u.conversation_id}:${u.step_index}`, info = u.tool_info || {}, raw = String(u.tool_name || info.name || 'Tool'), p = info.parameters || {};
-  const name = AGY_TOOLS[raw] || raw;
-  const input: ToolInput = name === 'Bash' ? { command: String(p.CommandLine ?? p.command ?? '') }
+  const mcp = raw === 'call_mcp_tool' && p.ServerName && p.ToolName;
+  const name = mcp ? `mcp__${p.ServerName}__${p.ToolName}` : AGY_TOOLS[raw] || raw;
+  const input: ToolInput = mcp ? (p.Arguments || {}) as ToolInput : name === 'Bash' ? { command: String(p.CommandLine ?? p.command ?? '') }
     : { ...p, file_path: p.TargetFile ?? p.Path ?? p.AbsolutePath ?? p.file_path, path: p.DirectoryPath ?? p.SearchPath ?? p.path };
   const out: ProviderEvent[] = [{ kind: 'tool', id, name, input }];
   if (u.state === 'DONE' || u.state === 'ERROR') out.push({ kind: 'tool_result', id, ok: u.state === 'DONE', text: String(info.error?.message || info.output || '') });
@@ -195,6 +216,7 @@ function parseGrok(j: GrokMessage): ProviderEvent[] {
     case 'tool_call': {
       if (!j.toolCallId) return [];
       const raw = String(j.toolName || j.title || 'Tool'), p = j.rawInput || {}, name = GROK_TOOLS[raw] || raw;
+      if (raw === 'use_tool' && p.tool_name) return [{ kind: 'tool', id: j.toolCallId, name: 'mcp__' + p.tool_name, input: (p.tool_input || {}) as ToolInput }];
       return [{ kind: 'tool', id: j.toolCallId, name, input: { ...p, file_path: p.file_path ?? p.target_file, path: p.path ?? p.target_directory } }];
     }
     case 'tool_call_update': {

@@ -127,10 +127,10 @@ export function bridgeSocket(port) {
 }
 
 // netOff: no network inside the box except the given loopback ports, bridged over unix sockets (bin/netbridge.mjs).
-export function wrap(cmd, args, botDir, { sharedLogin = false, work = [], chdir = null, homeRw = [], homeLock = [], homeRo = [], files = [], netOff = false, ports = [] } = {}) {
+export function wrap(cmd, args, botDir, { sharedLogin = false, work = [], chdir = null, homeRw = [], homeLock = [], homeFiles = {} as Record<string, string>, homeRo = [], files = [], netOff = false, ports = [] } = {}) {
   if (netOff) {
     const maps = ports.filter(Boolean).map((p) => `${Number(p)}=/run/nimbus-net-${Number(p)}.sock`);
-    const inner = wrap(process.execPath, [path.join(HERE, 'bin', 'netbridge.mjs'), ...maps, '--', cmd, ...args], botDir, { sharedLogin, work, chdir, homeRw, homeLock, homeRo, files });
+    const inner = wrap(process.execPath, [path.join(HERE, 'bin', 'netbridge.mjs'), ...maps, '--', cmd, ...args], botDir, { sharedLogin, work, chdir, homeRw, homeLock, homeFiles, homeRo, files });
     // bwrap options start right after the bwrap binary (or at 0 when bwrap is the command itself).
     const at = inner[0] === BWRAP ? 0 : inner[1].indexOf(BWRAP) + 1;
     // Sockets are bound after the box's /run tmpfs, so they go at the end of the options, before --chdir.
@@ -176,6 +176,8 @@ export function wrap(cmd, args, botDir, { sharedLogin = false, work = [], chdir 
   // homeLock: settings files in those folders the tool could be told to run commands from. Nimbus also runs the tool outside the box,
   // so a boxed bot may read them but not change them (made empty first, so it can't create them either).
   for (const h of homeLock) { const p = path.join(HOME, h); if (!fs.existsSync(p)) fs.writeFileSync(p, '', { mode: 0o600 }); ro(p); }
+  // homeFiles: a file under the home folder this run sees another version of, read-only (Grok's settings with this bot's connectors).
+  for (const [h, from] of Object.entries(homeFiles)) b.push('--ro-bind', from, path.join(HOME, h));
   for (const w of work) { rw(path.resolve(w)); const wp = projectDir(path.resolve(w)); fs.mkdirSync(wp, { recursive: true }); rw(wp); }
   b.push('--bind', claudeJson, path.join(HOME, '.claude.json'));
   b.push('--chdir', chdir || own, '--', cmd, ...args);

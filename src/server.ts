@@ -34,7 +34,7 @@ import { registerDrive } from './drive.js';
 import { claudeEnv, claudeStatus, setClaudeToken, TOKEN_RE } from './claudeauth.js';
 import { startClaudeProxy } from './claudeproxy.js';
 import { registerLive, takeLiveNotes } from './live.js';
-import { afterRun, CLAUDE_BIN, claudeRunOf, hookRun, computersOn, agentConfig, agent, runBot, warmUp, computersSetUp, stopRun, steerRun, steerQueued, noteIntent, resumeRun, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns, HOOK_TOKEN, contextReport, cancelQueued, editQueued, threadLimit, allBots } from './runner.js';
+import { afterRun, CLAUDE_BIN, claudeRunOf, connectorConfig, hookRun, computersOn, agentConfig, agent, runBot, warmUp, computersSetUp, stopRun, steerRun, steerQueued, noteIntent, resumeRun, addMessage, updateMessage, botStatus, roomMembers, findMentions, markTraceWaiting, recoverRuns, HOOK_TOKEN, contextReport, cancelQueued, editQueued, threadLimit, allBots } from './runner.js';
 import { TEMPLATES, PLUGINS, publicPlugin } from './catalog.js';
 import { providerIds, PROVIDERS, signedIn, providerModels } from './providers.js';
 import { FRESH, dropOtherSessions } from './handover.js';
@@ -1213,6 +1213,13 @@ route('POST', '/api/hook/browser', async (req, res) => {
   if (!run) return json(res, 400, { error: 'That run isn’t active' });
   try { json(res, 200, { port: await ensureBrowser(String(run.bot_id)) }); }
   catch (e) { json(res, 500, { error: e.message }); }
+});
+// A ChatGPT, Gemini or Grok bot's connector starts (bin/connector.mjs): how to reach it, only if this bot has it switched on.
+route('POST', '/api/hook/connector', async (req, res) => {
+  const run = hookRun(req) != null && q('SELECT bot_id FROM runs WHERE id=?').get(hookRun(req));
+  if (!run) return json(res, 403, { error: 'forbidden' });
+  const cfg = connectorConfig(run.bot_id, String((await body(req)).connector || ''));
+  json(res, cfg ? 200 : 404, cfg || { error: 'It isn’t switched on for this bot.' });
 });
 
 // Routines

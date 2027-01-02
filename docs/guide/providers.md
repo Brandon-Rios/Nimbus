@@ -38,5 +38,7 @@ You can switch in the middle of a chat. Click the model name next to the message
 - The next message uses the new account. A reply already on its way finishes on the old one.
 - The new model gets the recent part of the chat, so you can carry on where you were. Switch back, and Claude gets what was said while it was away.
 - The switch covers all of that bot's chats and routines. Its memory and files stay.
-- ChatGPT, Gemini and Grok work in the bot's own folder. They can't use its connected apps, such as Unreal Engine, and they don't ask for approvals.
+- ChatGPT, Gemini and Grok work in the bot's own folder. They don't ask before running commands or changing files there.
+- Connectors switched on for the bot under **Connectors → Nimbus plugins** work on every provider, your own custom ones included, and **Ask first** rules such as “send” or “delete” apply to them everywhere. Connectors from your Claude account (Gmail, Google Calendar and so on) work only on Claude. Grok needs the sandbox to use connectors.
+- In a read-only mission or one with the network off, ChatGPT, Gemini and Grok get no connectors.
 - A bot with its own computer can only use Claude or a local model.

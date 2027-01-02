@@ -346,7 +346,8 @@ messages, run logs and approvals are saved. The bot still receives your original
 
 Bots have everything Claude Code has on that server: files, shell, web search and fetch.
 For Gmail, Calendar, GitHub, Slack and so on, add MCP servers to Claude Code on the server
-(`claude mcp add --scope user ...`) and every bot can use them. Connector tools show up as
+(`claude mcp add --scope user ...`) and every Claude bot can use them. Plugins and custom connectors
+you switch on in Nimbus work for ChatGPT, Gemini and Grok bots too. Connector tools show up as
 `mcp__<server>__<tool>`, which is what the approval rules match (e.g. `mcp__gmail__send*`).
 
 To give one bot a code repo, put the path in its instructions ("Work in /home/me/myapp"),

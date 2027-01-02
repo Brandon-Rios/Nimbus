@@ -10,7 +10,7 @@ import { roomContext } from './board.js';
 import { findMentions } from './mentions.js';
 export { findMentions };
 import { createStreamReader, toolText, summarizeTool } from './stream.js';
-import { buildCommand, createProviderReader, PROVIDERS, GROK_PRIVACY, codexImages, missionSupports } from './providers.js';
+import { buildCommand, createProviderReader, geminiConnectors, grokConnectors, PROVIDERS, GROK_PRIVACY, codexImages, missionSupports } from './providers.js';
 import { saveUpload, addVersion, uploadPath, readUpload } from './files.js';
 import { commandFirst } from './slash.js';
 import { activeLocalUrl, localKey, contextEnv, optionsEnv, toolsLeftOut, realWindow } from './localhost.js';
@@ -23,7 +23,7 @@ import os from 'node:os';
 import { BlockList, isIPv4 } from 'node:net';
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, VISIBLE_BOTS_SQL, localOnly } from './db.js';
+import { q, parseBot, writeBotBrief, getSetting, ASK_BOT, botDir, codeAgentId, VISIBLE_BOTS_SQL, localOnly, DATA_DIR } from './db.js';
 import { installedSkills, matchSkills } from './skill-match.js';
 import { packSkills, pluginSkills } from './skillpack.js';
 import { logProcedure, recallFor, pastMessages } from './learn.js';
@@ -438,6 +438,53 @@ export function allBots() {
 }
 export function roomMembers(roomId) {
     return q('SELECT b.* FROM bots b JOIN room_members m ON m.bot_id=b.id WHERE m.room_id=? ORDER BY b.id').all(roomId).map(parseBot);
+}
+// The same plugins for a ChatGPT, Gemini or Grok bot: each one is started through bin/connector.mjs, which asks for approval
+// like the hook does for Claude. The lists these tools read name only that script; keys stay in Nimbus (connectorConfig).
+function providerConnectors(prov, botId, ownDir, inBox) {
+    const ids = Object.keys(mcpServers(botId));
+    if (!ids.length)
+        return null;
+    const c = { ids, node: process.execPath, script: path.join(HERE, 'bin', 'connector.mjs') };
+    if (prov === 'gemini') {
+        c.dir = path.join(ownDir, '.nimbus-connectors');
+        fs.mkdirSync(path.join(c.dir, '.agents'), { recursive: true });
+        fs.writeFileSync(path.join(c.dir, '.agents', 'mcp_config.json'), geminiConnectors(c));
+        try {
+            const own = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json'), 'utf8')).permissions?.allow;
+            if (Array.isArray(own))
+                c.allowed = own.map(String);
+        }
+        catch { } // this run's list replaces yours, so yours goes in too
+    }
+    return prov === 'grok' && !inBox ? null : c; // only the box can show Grok another settings file
+}
+// Grok's settings with this bot's connectors added, shown in its box in place of your own file.
+function grokConfig(c, botId) {
+    let own = '';
+    try {
+        own = fs.readFileSync(path.join(os.homedir(), '.grok', 'config.toml'), 'utf8');
+    }
+    catch { }
+    const file = path.join(DATA_DIR, 'connectors', `grok-${botId}.toml`), text = grokConnectors(own, c);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    let had = null;
+    try {
+        had = fs.readFileSync(file, 'utf8');
+    }
+    catch { }
+    if (had !== text) {
+        fs.writeFileSync(file + '.new', text, { mode: 0o600 });
+        fs.renameSync(file + '.new', file);
+    } // a running box keeps the one it has
+    return { '.grok/config.toml': file };
+}
+// What bin/connector.mjs needs to start one connector, for a bot that has it switched on.
+export function connectorConfig(botId, id) {
+    const cfg = mcpServers(botId)[id];
+    if (!cfg)
+        return null;
+    return { ...cfg, own: cfg.command === process.execPath && String(cfg.args?.[0] || '').startsWith(path.join(HERE, 'bin') + path.sep) };
 }
 // Plugins the user switched on for this bot, as Claude Code MCP server configs.
 // claude.ai connectors (Gmail etc.) aren't listed: Claude Code loads those itself.
@@ -874,7 +921,8 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
                 fullPrompt += '\n\n(The user can’t open files on your computer. To show or give them a page, picture or document you have, run this ready-made script, never change it: node /config/work/send-file.mjs <file> "<caption>")';
             // Grok runs without asking, so it is always boxed where the box works; elsewhere it has to confine itself (providers.ts).
             const inBox = !remote && (sandboxed(botId) || forceBox || (prov === 'grok' && bwrapWorks()));
-            const pc = prov ? buildCommand(prov, { boxed: inBox, prompt: fullPrompt, cwd, model: bot.model || '', missionMode: mission ? mode : '', networkOff: netOff, resume: session, images: [...new Set([...attachmentPaths(prompt), ...attachmentPaths(fullPrompt).reverse()])].filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
+            const connectors = prov && !netOff && (!mission || mode === 'normal') ? providerConnectors(prov, botId, ownDir, inBox) : null;
+            const pc = prov ? buildCommand(prov, { connectors, boxed: inBox, prompt: fullPrompt, cwd, model: bot.model || '', missionMode: mission ? mode : '', networkOff: netOff, resume: session, images: [...new Set([...attachmentPaths(prompt), ...attachmentPaths(fullPrompt).reverse()])].filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
             const hookPath = remote ? '/opt/nimbus/approval-hook.js' : HOOK;
             if (mission && preference === 'economy')
                 bot.effort = 'low';
@@ -951,7 +999,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
                 netPorts.push(Number(process.env.PORT || 8787));
             }
             const boxNet = netOff && provider !== 'openai' ? { netOff: true, ports: netPorts } : {};
-            const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: PROVIDERS[prov].homes || (PROVIDERS[prov].home ? [PROVIDERS[prov].home] : []), homeLock: PROVIDERS[prov].lock || [], ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? boxClaude(args, ownDir, botId, { files: boxFiles, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
+            const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: PROVIDERS[prov].homes || (PROVIDERS[prov].home ? [PROVIDERS[prov].home] : []), homeLock: PROVIDERS[prov].lock || [], homeFiles: connectors && prov === 'grok' ? grokConfig(connectors, botId) : {}, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? boxClaude(args, ownDir, botId, { files: boxFiles, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
             q('INSERT OR REPLACE INTO run_models VALUES (?,?,?)').run(runId, bot.provider === 'local' && !activeLocalUrl() ? 'claude' : bot.provider || 'claude', routed || bot.model || 'default');
             const env = remote ? {} : botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov === 'grok' ? GROK_PRIVACY : {}), ...(prov ? {} : modelEnv(runId, inBox, bot.provider === 'local', bot.model)), ...hookEnv, NIMBUS_URL: LOCAL_URL, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox);
             const wasEarly = warm.has(runId);
