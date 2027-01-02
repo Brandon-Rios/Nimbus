@@ -15,7 +15,7 @@ import { startLive, liveThread, livePc } from './live.js';
 import { initSounds, sound, soundsPane } from './sounds.js';
 import { LANGS, LANG_NAMES, uiLang, setUiLang, startI18n, setI18nNames } from './i18n.js';
 import { initPages, usagePage, statusPage, updatesPage, updateCard, whatsNew, searchPage, tour, friendly, setConnected, queueSend } from './pages.js';
-import { codeBack, initCode, codeSidebar, codeProject, codeThreadOpened, toggleCodePane, toggleBotTile, syncBotBtns, onCodeChanged, renderChanges, codeStepHtml, codeProjectModal, runInTerminal, botWorkspaceUpdate, CODE_ICON, CM, setCodeMode, codeModeSide, newCodeThread, codeDraftMain, codeDraftSend, deleteCodeProject } from './codeui.js';
+import { codeBack, initCode, codeSidebar, codeProject, codeThreadOpened, toggleCodePane, toggleBotTile, syncBotBtns, onCodeChanged, renderChanges, codeStepHtml, codeProjectModal, runInTerminal, botWorkspaceUpdate, CODE_ICON, CM, setCodeMode, codeModeSide, newCodeThread, openCode, codeDraftMain, codeDraftSend, deleteCodeProject } from './codeui.js';
 import { highlight } from './hl.js';
 import { gitAccountsModal } from './gitpages.js';
 import { initCodeIde, renderTestRun, fileMatches } from './codeide.js';
@@ -38,12 +38,18 @@ import { initFeatures, feat, actOn, slashOn, applyFeatures, featuresPage, offToa
 import { initDrive, openDrive, closeDrive, driveIsOpen, driveChanged } from './drive.js';
 import { initJournal, journalPage, routingPage, PLAN_TAG, planButton, approvePlan } from './journal.js';
 import { initAutomation, watchdogPage, playbooksPage, chainsPage, factsPage, budgetsPage, laterModal, saveAsPlaybook, postMortemPrompt, digestCard, learnCard } from './automation.js';
+import { initWindows, restoreWindows, openWindow, drawWindows, windowHost, sharedEvents, isChat, FLOAT_ICON } from './windows.js';
 import { initDictation, toggleDictation, finishDictation, leaveDictation, mountDictation, dictating } from './dictation-ui.js';
 import { dictationModal } from './panels.js';
 const $ = (s, el: ParentNode = document) => el.querySelector<HTMLElement>(s);
 // Split panes: an extra pane is this same app in a frame (?pane=<id>), showing one chat without the sidebar.
-const EMBED = new URLSearchParams(location.search).get('pane') || '';
+// A floating window (?win=<id>, windows.ts) is a frame too, or a browser window of its own, but shows pages as well as chats.
+const WIN = new URLSearchParams(location.search).get('win') || '';
+const EMBED = WIN || new URLSearchParams(location.search).get('pane') || '';
+const PAGES = !EMBED || !!WIN;
+const HUBS: any[] = ['projects', 'automations', 'memory']; // the sidebar's menus, also pages (renderHub)
 if (EMBED) document.documentElement.classList.add('embed');
+if (WIN) { document.documentElement.classList.add('win'); window.NimbusPane = true; }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const EFFORTS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']];
 let MODELS = null; // the plan's model list, loaded once per page
@@ -514,6 +520,14 @@ function userName() {
 
 // ---------- sidebar ----------
 let sideQuery = '', chatsOnly = false;
+const floatBtn = (route, name) => `<span class="fw-open" data-float="${route}" role="button" tabindex="0" title="Open in its own window" aria-label="Open ${esc(name)} in its own window">${FLOAT_ICON}</span>`;
+// Before the row's own click. Enter and Space work too: it isn't a real button, as it sits inside one.
+function onFloat(e) {
+  if (e.type === 'keydown' && !['Enter', ' '].includes(e.key)) return;
+  const f = closestHtml(e.target, '[data-float]'); if (!f) return;
+  e.preventDefault(); e.stopPropagation(); closePopover(); $('#side').classList.remove('open'); openWindow(f.dataset.float);
+}
+document.addEventListener('click', onFloat, true); document.addEventListener('keydown', onFloat, true);
 function workspaceNav(key) {
   if (chatsOnly) return `<div class="ws-nav">
     <button class="ws-link" data-act="nav-back" title="Back to workspace" aria-label="Back to workspace">${ICON.back}<span>Workspace</span></button>
@@ -522,9 +536,10 @@ function workspaceNav(key) {
   const { bots, routines } = S.data;
   const unread = SIDE_ITEMS.filter(isUnread).length;
   const busy = bots.filter(b => b.status.state !== 'idle').length;
+  const floats = { drive: 'files', 'nav-projects': 'projects', 'nav-code': 'code', images: 'images', assets: 'assets', studio: 'studio', 'nav-automations': 'automations', 'nav-memory': 'memory', help: 'help' };
   const entry = (action, label, icon, count = 0, active = false, extra = '') =>
     `<button class="ws-link" data-act="${action}" title="${label}" aria-label="${label}" ${active ? 'aria-current="page"' : ''} ${extra}>
-      ${icon}<span>${label}</span>${count ? `<small>${count}</small>` : ''}</button>`;
+      ${icon}<span>${label}</span>${floats[action] ? floatBtn(floats[action], label) : ''}${count ? `<small>${count}</small>` : ''}</button>`;
   function branch(id, label, icon, html) {
     const expanded = sideOpen.section === id;
     return entry('nav-' + id, label, icon, 0, false, `aria-expanded="${expanded}" aria-controls="ws-${id}"`) +
@@ -581,7 +596,7 @@ document.addEventListener('pointerout', (e) => {
 function renderSideContents() {
   const d = S.data;
   const key = threadKey();
-  if (CM.on && !EMBED) { $('#side').innerHTML = codeModeSide(key); return; }
+  if (CM.on && PAGES) { $('#side').innerHTML = codeModeSide(key); return; }
   const items = [
     ...d.bots.map((b) => ({ key: 'bot:' + b.id, bot: b, name: b.name, av: avatar(b, 38), state: b.status.state, last: botKeys(b.id).map((k) => d.last[k]).filter(Boolean).sort((x, y) => y.at - x.at)[0], fallback: b.role, created: b.created_at })),
     ...d.rooms.map((r) => ({ key: 'room:' + r.id, name: r.name, av: roomAvatar(r, 38), state: r.members.some((id) => bot(id)?.status.state === 'working') ? 'working' : 'idle', last: d.last['room:' + r.id], fallback: `${r.members.length} bots`, created: r.created_at }))
@@ -611,6 +626,7 @@ function renderSideContents() {
             <span class="row1"><span class="name">${esc(it.name)}</span><span class="time">${it.last ? stamp(it.last.at) : ''}</span>${isUnread(it) ? '<i class="unread-dot" aria-label="Unread"></i>' : ''}</span>
             <span class="sub">${esc(it.last ? (it.last.author === 'user' ? 'You: ' : '') + it.last.text : it.fallback || 'Say hi')}</span>
           </span>
+          ${floatBtn(it.key, it.name)}
           ${it.bot ? `<span class="side-caret ${sideIsOpen(it.bot.id) ? 'open' : ''}" data-expand="${it.bot.id}" role="button" tabindex="0" aria-expanded="${sideIsOpen(it.bot.id)}" aria-label="Show ${esc(it.bot.name)}’s threads">${TI.chev}</span>` : ''}
         </button>${it.bot && !sideQuery && sideIsOpen(it.bot.id) ? sideTree(it.bot, key) : ''}`).join('') + (g ? '</div>' : '')).join('') + (sideQuery ? '' : d.sideOrder ? '<button class="side-reset" data-act="side-recent">↺ Sort by recent activity</button>'
           : items.length > 1 ? '<div class="side-hint">Tip: drag chats to arrange them</div>' : '')
@@ -629,6 +645,8 @@ function renderSideContents() {
 
 function renderSide() {
   if (drag?.started) return; // don't rebuild the list under your finger mid-drag
+  if (WIN) { windowHost()?.route(WIN, routeNow()); document.title = describe(routeNow()).title + ' · Nimbus'; } else if (!EMBED) drawWindows();
+  if (!S.current && HUBS.includes(S.home) && $('.hub-page')) renderMain(); // the same lists as the sidebar
   renderSideContents(); if (sideQuery.length >= 2) searchMessages(); // keep message hits after re-renders
 };
 
@@ -793,6 +811,7 @@ document.addEventListener('contextmenu', (e) => {
   const groups = S.data.sideGroups || [], inGroup = groups.find((g) => g.keys.includes('bot:' + b.id));
   const el = menuAt(e.clientX, e.clientY, `
     <div class="ctx-title">${avatar(b, 20)}<span>${esc(b.name)}</span></div>
+    <button data-bm="float">${FLOAT_ICON}<span>Open in its own window</span></button>
     <button data-bm="pane">${ICON.split}<span>Open in a new pane</span></button>
     <button data-bm="thread">${ICON.compose}<span>New thread</span></button>
     <button data-bm="project">${ICON.folder}<span>New project</span></button>
@@ -807,6 +826,7 @@ document.addEventListener('contextmenu', (e) => {
     ev.stopPropagation();
     if (a === 'move') return moveMenu('bot:' + b.id, b.name, el.getBoundingClientRect());
     closePopover();
+    if (a === 'float') return openWindow('bot:' + b.id);
     if (a === 'pane') return paneCmd('split-right', { key: 'bot:' + b.id });
     if (a === 'thread') return newThread(b.id);
     if (a === 'project') return projectModal(null, { ownerBotId: b.id });
@@ -874,6 +894,7 @@ document.addEventListener('contextmenu', (e) => {
   const key = 'room:' + r.id, inGroup = (S.data.sideGroups || []).find((g) => g.keys.includes(key));
   const el = menuAt(e.clientX, e.clientY, `
     <div class="ctx-title">${roomAvatar(r, 20)}<span>${esc(r.name)}</span></div>
+    <button data-rm="float">${FLOAT_ICON}<span>Open in its own window</span></button>
     <button data-rm="pane">${ICON.split}<span>Open in a new pane</span></button>
     <hr>
     <button data-rm="rename">${ICON.compose}<span>Rename…</span></button>
@@ -886,6 +907,7 @@ document.addEventListener('contextmenu', (e) => {
     ev.stopPropagation();
     if (a === 'move') return moveMenu(key, r.name, el.getBoundingClientRect());
     closePopover();
+    if (a === 'float') return openWindow(key);
     if (a === 'pane') return paneCmd('split-right', { key });
     if (a === 'rename') return renameBot(r, 'group chat', `/api/rooms/${r.id}`);
     if (a === 'settings') return roomModal(r);
@@ -1029,16 +1051,17 @@ function renderMain() {
   const vk = S.current ? threadKey() : S.home === true ? 'home' : S.home || '';
   if (vk !== viewKey) { viewKey = vk; requestAnimationFrame(() => { main.classList.remove('view-in'); void main.offsetWidth; main.classList.add('view-in'); }); }
   if (CM.draft) { main.innerHTML = codeDraftMain(); attachAutocorrect($('#msg')); autosize($('#msg')); return; }
-  if (!S.current && S.home === 'documents' && !EMBED) return renderLibrary(main);
-  if (!S.current && S.home === 'images' && !EMBED) return renderGallery(main);
-  if (!S.current && S.home === 'assets' && !EMBED) return renderAssets(main);
-  if (!S.current && S.home === 'studio' && !EMBED) return renderStudio(main);
-  if (!S.current && S.home === 'help' && !EMBED) {
+  if (!S.current && S.home === 'documents' && PAGES) return renderLibrary(main);
+  if (!S.current && S.home === 'images' && PAGES) return renderGallery(main);
+  if (!S.current && S.home === 'assets' && PAGES) return renderAssets(main);
+  if (!S.current && S.home === 'studio' && PAGES) return renderStudio(main);
+  if (!S.current && S.home === 'help' && PAGES) {
     // Live updates redraw the page; keep the guide page (and where you were reading) as it is.
     if (main.querySelector(`.help-page[data-page="${S.helpPage}"]`)) return;
     return renderHelp(main, { api, esc, page: S.helpPage, at: S.helpAt }).then(() => { const hp = main.querySelector('.help-page'); if (hp) (hp as HTMLElement).dataset.page = S.helpPage; });
   }
-  if (!S.current && S.home && !EMBED) {
+  if (!S.current && HUBS.includes(S.home) && PAGES) { const at = $('.thread.home', main)?.scrollTop || 0; main.innerHTML = renderHub(S.home); $('.thread.home', main).scrollTop = at; return; }
+  if (!S.current && S.home && PAGES) {
     const scroll = $('.team-home', main)?.parentElement.scrollTop || 0;
     // Live updates redraw Home; keep what you were typing (and which bot) in the quick-ask box.
     const q = $('#home-q'), keep = q && { v: (q as HTMLInputElement).value, f: document.activeElement === q, s: (q as HTMLInputElement).selectionStart, bot: ($('#home-bot') as HTMLInputElement)?.value };
@@ -1050,7 +1073,8 @@ function renderMain() {
   }
   if (!S.current) {
     const none = !S.data.bots.length;
-    if (EMBED) { main.innerHTML = `<header class="head"><b class="pane-pick-title">Pick a chat for this pane</b><div class="actions">${paneBtns()}</div></header>
+    if (WIN && CM.on) { main.innerHTML = `<header class="head"><button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button><b class="home-title">Nimbus Code</b></header><div class="thread"><div class="empty"><h2>No code project yet</h2><p>Start with a new repo, a GitHub clone or a folder on the server.</p><div class="row"><button class="btn primary" data-code-new>${ICON.plus} New project</button></div></div></div>`; return; }
+    if (EMBED) { main.innerHTML = `<header class="head"><b class="pane-pick-title">Pick a chat for this ${WIN ? 'window' : 'pane'}</b><div class="actions">${paneBtns()}</div></header>
       <div class="thread"><div class="pane-pick">${pickList()}</div></div>`; return; }
     main.innerHTML = `<header class="head"><button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button><div class="actions" style="margin-left:auto">${paneBtns()}</div></header>
       <div class="thread"><div class="empty">
@@ -1078,6 +1102,7 @@ function renderMain() {
       ${isBot ? `<button class="th-crumb" data-act="thread-menu" title="Thread options">${crumbHtml()}</button>` : ''}
       <div class="actions">
         ${EMBED || leaves().length > 1 ? paneBtns() : ''}
+        ${WIN ? '' : `<button class="icon-btn ph-hide" data-act="float" title="Open in its own window" aria-label="Open in its own window">${FLOAT_ICON}</button>`}
         ${isBot ? `
           <button class="icon-btn" data-act="new-thread" title="New thread" aria-label="New thread">${ICON.compose}</button>
           ${codeProject(threadKey()) ? BT_BTNS : ''}
@@ -1300,7 +1325,7 @@ const SLASH: [string, string, string, ((args:string, current:ReturnType<typeof b
   ['/project', '', 'Move this thread into a project', () => { const t = threadOf(threadKey()); if (t?.kind !== 'chat') return toast('Start a thread with /thread first: General, Inbox and Routines stay where they are'); moveThreadModal(t); }],
   ['/browser', '', 'Open the bot’s browser', (a, b) => openBrowser(b.id)],
   ['/split', '[down]', 'Split the view into another pane', (a) => paneCmd(/^d/i.test(a) ? 'split-down' : 'split-right')],
-  ['/shortcuts', '', 'Keyboard shortcuts', () => EMBED ? paneCmd('shortcuts') : shortcutsModal()],
+  ['/shortcuts', '', 'Keyboard shortcuts', () => EMBED && !WIN ? paneCmd('shortcuts') : shortcutsModal()],
   ['/api-tools', '[scan]', 'This bot’s API tools: quick commands that run without Claude (scan = have the bot set them up)', (a, b) => /^scan/i.test(a) ? apiToolsScan(b) : apiToolsModal(b)]
 ];
 const botCmds = new Map(); // bot id -> { at, list } (skills and custom commands, fetched when you type /)
@@ -1953,11 +1978,11 @@ async function openThread(key, again = false) {
   const prev = threadKey();
   if (prev) sessionDraft.set(prev, ($('#msg') as HTMLTextAreaElement)?.value || '');
   S.current = { type, id: Number(id), ...(thread ? { thread } : {}) }; S.home = false;
-  CM.draft = null; setCodeMode(!!codeProject(key) && !EMBED); if (!CM.on) S.lastPlain = key;
+  CM.draft = null; setCodeMode(!!codeProject(key) && PAGES); if (!CM.on) S.lastPlain = key;
   // The browser pane follows the chat: switching bots shows the new bot's own browser.
   if (BR.bot && !(type === 'bot' && Number(id) === BR.bot)) { if (type === 'bot') openBrowser(Number(id)); else closeDoc(); }
   history.replaceState(null, '', '#' + key);
-  if (EMBED) parent.postMessage({ nimbusPane: 'key', id: EMBED, key }, location.origin); else paneMainKey(key);
+  if (WIN) {} else if (EMBED) parent.postMessage({ nimbusPane: 'key', id: EMBED, key }, location.origin); else paneMainKey(key);
   if (infoBot) { if (type === 'bot') { if (infoBot !== Number(id)) { $('#info').innerHTML = ''; openInfo({ id: Number(id) }); } } else closeInfo(); }
   // The last chats you opened show at once from memory while the fresh copy loads.
   if (prev && prev !== key && S.messages.length && !S.loadingThread) { threadCache.delete(prev); threadCache.set(prev, S.messages.slice(-PAGE)); if (threadCache.size > 12) threadCache.delete(threadCache.keys().next().value); }
@@ -2075,7 +2100,10 @@ function renderDock() {
 }
 
 // ---------- live updates ----------
-const APP_ID = 'a' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+const OWN_ID = 'a' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+let HOST = WIN ? windowHost() : null;
+let shared = !!HOST?.es; // this window uses the main page's connection
+let APP_ID = shared ? `${HOST.appId}.${WIN}` : OWN_ID;
 const LIVE = new Map<number, Live>(); // replies being written in the open chat (livesync.ts)
 let liveAt = 0, liveTimer;
 // Shows them below the last message. Redrawing gets slower as a reply grows, so it also happens less often then.
@@ -2106,8 +2134,22 @@ async function refetchMessage(id, use) {
   if (refetching.has(id)) return; refetching.add(id);
   try { const m = await api(`/api/messages/${id}`); refetching.delete(id); use(m); } catch {} finally { refetching.delete(id); }
 }
+// A window whose main page is closed or loading: asks for changes every few seconds, and shares its connection again once
+// it's back. Connections of their own would use up the few a browser allows, and then nothing loads anywhere.
+function awaitHost() {
+  shared = false; APP_ID = OWN_ID;
+  const catchUp = () => { refreshState().catch(() => {}); if (S.current && !S.loadingThread) reloadThread(threadKey(), true).catch(() => {}); };
+  let n = 0;
+  const t = setInterval(() => {
+    const h = windowHost();
+    if (h?.es) { clearInterval(t); HOST = h; shared = true; APP_ID = `${h.appId}.${WIN}`; connect(); return catchUp(); }
+    if (++n % 6 === 0) catchUp();
+  }, 500);
+}
 function connect() {
-  const es = new EventSource(`/api/events?c=${APP_ID}&t=${encodeURIComponent(threadKey() || '')}`);
+  if (WIN && !shared) return void awaitHost();
+  const es = shared ? sharedEvents(HOST, awaitHost)
+    : new EventSource(`/api/events?c=${APP_ID}&t=${encodeURIComponent(threadKey() || '')}`);
   es.addEventListener('reply_live', (e) => {
     const l = JSON.parse(e.data); if (l.thread !== threadKey()) return;
     if (S.loadingThread) return void lateLive.push(l);
@@ -2226,6 +2268,7 @@ function connect() {
     if (!resumed) refreshState().then(() => { if (S.current) updateHeaderBits(); }).catch(() => {});
     if (load && S.current) openThread(threadKey(), true).catch(() => {});
   });
+  return es;
 }
 // New replies fade in word by word (about a second at most; code blocks fade in whole). Skipped with reduced motion.
 function revealWords(el) {
@@ -2833,6 +2876,7 @@ document.addEventListener('click', async (e) => {
   if (act?.startsWith('home-pick:')) { localStorage.homeBot = act.slice(10); const hbIn = $('#home-bot'); if (hbIn) { (hbIn as HTMLInputElement).value = act.slice(10); renderMain(); $('#home-q')?.focus(); } return; }
   switch (act) {
     case 'side-slim': return toggleSlim();
+    case 'float': return EMBED ? parent.NimbusHost?.open(threadKey()) : floatThis();
     case 'dashboard': return dashboard({ flashMessage, key:threadKey(), refreshState, S, api, esc, bot, avatar, modal, closeModal, ICON, toast, askConfirm, openThread, roomModal });
     case 'home-bots': e.stopPropagation(); return popover(t, S.data.bots.map((b) => ['home-pick:' + b.id, esc(b.name), avatar(b, 20)]));
     case 'new-menu': e.stopPropagation(); return popover(t, [...(cur ? [['new-thread', `New thread with ${esc(cur.name)}`, TI.chat]] : []), ['new-bot', 'New bot', ICON.plus], ['new-room', 'New group chat', ICON.compose], ['new-side-group', 'New sidebar group', ICON.folder], ['new-shared-project', 'New shared project', ICON.folder], ['new-code-project', 'New Nimbus Code project', CODE_ICON], ['market', 'Browse Connectors', ICON.grid]]);
@@ -2949,7 +2993,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'menu': e.stopPropagation(); if (innerWidth > 760) return setSideCollapsed(false); return $('#side').classList.toggle('open');
     case 'side-collapse': return setSideCollapsed(true);
-    case 'shortcuts': return EMBED ? paneCmd('shortcuts') : shortcutsModal();
+    case 'shortcuts': return EMBED && !WIN ? paneCmd('shortcuts') : shortcutsModal();
     case 'panel': closeComputer(); closeDrive(); e.stopPropagation(); $('#side').classList.remove('open'); closeInfo(); return $('#aside').classList.toggle('open');
     case 'browser': return BR.bot === S.current.id ? closeDoc() : openBrowser(S.current.id);
     case 'widgets': closeDoc(); closeInfo(); $('#aside').classList.remove('open'); return openWidgets(S.current.id);
@@ -3058,7 +3102,7 @@ function sendError(msg) {
   $('#msg')?.addEventListener('input', () => el.remove(), { once: true });
 }
 // Leaving with an unsent message (or an unsaved file edit) asks first.
-addEventListener('beforeunload', (e) => { if (($('#msg') as HTMLTextAreaElement)?.value.trim() || ($('#home-q') as HTMLInputElement)?.value.trim() || V.dirty) { e.preventDefault(); e.returnValue = ''; } });
+addEventListener('beforeunload', (e) => { if (window.NimbusWin?.kept && !V.dirty) return; if (($('#msg') as HTMLTextAreaElement)?.value.trim() || ($('#home-q') as HTMLInputElement)?.value.trim() || V.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
 // Paste images/files into the message box, or drop them anywhere on the chat.
 document.addEventListener('paste', (e) => {
@@ -3078,8 +3122,8 @@ window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
   if (/^(bot|room|t):\d+$/.test(h) && h !== threadKey()) openThread(h);
   else if (h === 'home' && S.home !== true) openHome();
-  else if (['documents', 'images', 'assets', 'studio'].includes(h) && !EMBED) openHome(h);
-  else if (/^help(\/|$)/.test(h) && !EMBED) { const [, p, a] = h.split('/'); if (S.home !== 'help' || (p || 'index') !== S.helpPage || (a || '') !== S.helpAt) openHelp(p, a); }
+  else if (['documents', 'images', 'assets', 'studio', ...HUBS].includes(h) && PAGES) openHome(h);
+  else if (/^help(\/|$)/.test(h) && PAGES) { const [, p, a] = h.split('/'); if (S.home !== 'help' || (p || 'index') !== S.helpPage || (a || '') !== S.helpAt) openHelp(p, a); }
   else if (h === 'files') openDrive();
 });
 
@@ -3347,19 +3391,20 @@ applyTheme();
   const hash = location.hash.slice(1);
   const first = Object.entries<{at:number}>(S.data.last).sort((a, b) => b[1].at - a[1].at)[0]?.[0];
   if (/^(bot|room|t):\d+$/.test(hash)) openThread(hash);
-  else if (hash === 'files' && !EMBED) { openHome(); openDrive({ view: 'files' }); }
-  else if (!EMBED && ['documents','images','assets','studio'].includes(hash)) openHome(hash);
-  else if (!EMBED && /^help(\/|$)/.test(hash)) { const [, p, a] = hash.split('/'); openHelp(p, a); }
-  else if (!EMBED && (hash === 'home' || !hash)) openHome();
+  else if (hash === 'files' && PAGES) { openHome(); openDrive({ view: 'files' }); }
+  else if (PAGES && ['documents','images','assets','studio', ...HUBS].includes(hash)) openHome(hash);
+  else if (PAGES && /^help(\/|$)/.test(hash)) { const [, p, a] = hash.split('/'); openHelp(p, a); }
+  else if (PAGES && (hash === 'home' || (!hash && !WIN))) openHome();
+  else if (hash === 'code' && WIN) openCode();
   else if (hash === 'code' && !EMBED) newCodeThread();
   else if (EMBED) renderMain();
   else if (/^doc:d_[0-9a-f]+$/.test(hash)) { openHome(); openDoc(hash.slice(4)); }
   else if (matchMedia('(min-width: 761px)').matches && (first || S.data.bots[0])) openThread(first || 'bot:' + S.data.bots[0].id);
   else renderMain();
-  connect();
+  const es = connect();
   setI18nNames(() => [userName() === 'You' ? '' : userName(), ...S.data.bots.map((b) => b.name), ...S.data.rooms.map((r) => r.name), ...(S.data.threads || []).map((t) => t.title), ...(S.data.projects || []).map((p) => p.name), ...(S.data.sideGroups || []).map((g) => g.name)].filter(Boolean));
   startI18n();
-  if (!EMBED) panesRestore();
+  if (!EMBED) { panesRestore(); restoreWindows(es as EventSource); }
 })();
 
 // ---------- sidebar size: drag its edge (200–520px, double-click resets), collapse with its button or Ctrl+B ----------
@@ -3513,6 +3558,7 @@ const keyName = (key) => { if (!key) return 'Empty pane'; const t = threadOf(key
   const b = t ? bot(t.bot_id) : key.startsWith('bot:') ? bot(Number(key.slice(4))) : null; return r ? r.name : b ? b.name + (t ? ' · ' + threadName(t) : '') : key; };
 
 function paneBtns() {
+  if (WIN) return '';
   const multi = EMBED || leaves().length > 1;
   return `<button class="icon-btn" data-act="pane-menu" title="Split pane (${esc(kbLabel(kbGet('split-right')))} right, ${esc(kbLabel(kbGet('split-down')))} down)" aria-label="Split pane">${ICON.split}</button>`
     + (multi ? `<button class="icon-btn" data-act="pane-close" title="Close pane (${esc(kbLabel(kbGet('close')))})" aria-label="Close pane">${ICON.close}</button>` : '');
@@ -3523,6 +3569,7 @@ function pickList() {
 }
 // A frame asks its parent; the parent acts.
 function paneCmd(cmd, extra = {}) {
+  if (WIN) { if (cmd === 'close') windowHost()?.close(WIN); return; } // a window has no panes
   if (EMBED) return parent.postMessage({ nimbusPane: cmd, id: EMBED, ...extra }, location.origin);
   paneDo(cmd, PN.focus, extra);
 }
@@ -3566,6 +3613,8 @@ function paneRemove(id) {
 }
 // Clicking a chat in the sidebar opens it in the focused pane.
 function paneOpen(key) {
+  // From a list (Projects) in a window, a chat gets its own window and the list stays.
+  if (WIN && !S.current && !CM.on && HUBS.includes(S.home) && windowHost()) return windowHost().open(key, window.opener ? window : undefined);
   closeDrive();
   if (EMBED || PN.focus === 'main' || !findLeaf(PN.focus)) return openThread(key);
   const l = findLeaf(PN.focus); l.key = key;
@@ -3648,7 +3697,17 @@ document.addEventListener('click', (e) => {
   if (a.dataset.act === 'pane-close') return paneCmd('close');
   if (EMBED) paneCmd('menu', { x: r.right, y: r.bottom + 4 }); else paneDo('menu', 'main', { x: r.right, y: r.bottom + 4 });
 }, true);
-if (EMBED) {
+const routeNow = () => (driveIsOpen() ? 'files' : S.current ? threadKey() : CM.on ? 'code' : S.home === true ? 'home' : S.home === 'help' && S.helpPage && S.helpPage !== 'index' ? 'help/' + S.helpPage : S.home || '');
+function floatThis() { const r = routeNow(); if (r && !WIN) openWindow(r); }
+if (WIN) {
+  window.NimbusWin = { draft: () => { const text = ($('#msg') as HTMLTextAreaElement)?.value || ''; window.NimbusWin.kept = true; return S.current && text ? { key: threadKey(), text } : null; } };
+  const d = HOST?.draft(WIN); if (d) sessionDraft.set(d.key, d.text);
+  const front = () => windowHost()?.focus(WIN);
+  if (window.opener) setInterval(() => { if (S.data) windowHost()?.hello(WIN, routeNow(), window); }, 1000);
+  addEventListener('pointerdown', front, true); addEventListener('focusin', front, true);
+  addEventListener('storage', (e) => { if (e.key === null || e.key === 'nimbus.appearance') applyTheme(); }); // a new theme or accent in the main page
+}
+else if (EMBED) {
   // Tell the parent which pane you're using, so the sidebar and shortcuts act on it.
   addEventListener('pointerdown', () => parent.postMessage({ nimbusPane: 'focus', id: EMBED }, location.origin), true);
   addEventListener('focusin', () => parent.postMessage({ nimbusPane: 'focus', id: EMBED }, location.origin), true);
@@ -3672,7 +3731,7 @@ document.addEventListener('keydown', (e) => {
   if (!hit) return;
   if (hit[0] === 'sidebar' && closestHtml(e.target, '[contenteditable="true"]')) return; // Ctrl+B is bold in the editor
   e.preventDefault(); e.stopPropagation();
-  if (hit[0] === 'shortcuts') return EMBED ? paneCmd('shortcuts') : shortcutsModal();
+  if (hit[0] === 'shortcuts') return EMBED && !WIN ? paneCmd('shortcuts') : shortcutsModal();
   if (hit[0] === 'settings') return openSettings();
   if (hit[0] === 'search') return searchPage();
   if (hit[0] === 'new-thread') return $('[data-act="new-thread"]')?.click();
@@ -3682,6 +3741,7 @@ document.addEventListener('keydown', (e) => {
     const n = list[(i + (hit[0] === 'next-chat' ? 1 : list.length - 1)) % list.length]; (n as HTMLElement).click(); n.scrollIntoView({ block: 'nearest' }); return;
   }
   if (hit[0] === 'sidebar') return EMBED ? paneCmd('sidebar') : (innerWidth > 760 && setSideCollapsed(!document.body.classList.contains('side-collapsed')));
+  if (hit[0] === 'float') return floatThis();
   paneCmd(hit[0]);
 }, true);
 function shortcutsModal() {
@@ -3745,14 +3805,45 @@ document.addEventListener('click', (e) => {
   openHelp(a.dataset.help, a.dataset.helpAt);
 });
 
+// ---------- Projects, Automations and Memory as pages (the sidebar's menus, for a floating window) ----------
+function hubOn(id) { return id === 'projects' ? feat('projects') || feat('code') : id === 'automations' ? feat('routines') || feat('playbooks') : feat('memory'); }
+function renderHub(id) {
+  const card = (title, body) => `<section class="home-card wide"><h3>${title}</h3><div class="ws-children">${body}</div></section>`;
+  const byBot = (tool) => S.data.bots.map((b) => { const n = tool === 'routines' ? S.data.routines.filter((r) => r.bot_id === b.id && r.enabled).length : 0;
+    return `<button data-nav-bot="${b.id}" data-tool="${tool}">${avatar(b, 20)}<span>${esc(b.name)}</span>${n ? `<small>${n} active</small>` : ''}</button>`; }).join('') || '<button data-act="new-bot">Create a bot</button>';
+  const body = id === 'projects' ? (feat('projects') ? card('Shared projects', '<button data-act="new-shared-project">New shared project</button>' + sidebarProjects(null)) : '') + (feat('code') ? card('Code projects', codeSidebar()) : '')
+    : id === 'automations' ? (feat('playbooks') ? card('Team', '<button data-ex-open="playbooks">Playbooks</button><button data-ex-open="handoffs">Hand-offs</button>') : '') + (feat('routines') ? card('Routines by bot', byBot('routines')) : '')
+    : card('Team', '<button data-ex-open="you">About you</button><button data-ex-open="facts">Team memory</button>') + card('Bot memory', byBot('memory'));
+  return `<header class="head"><button class="icon-btn menu-btn" data-act="menu" aria-label="Menu">${ICON.menu}</button><b class="home-title">${describe(id).title}</b></header>
+    <div class="thread home"><div class="home-inner hub-page">${body}</div></div>`;
+}
+// A route's name and picture, for a floating window's title and its button in the bar.
+function describe(route) {
+  const [kind, id] = route.split(':');
+  if (isChat(route)) {
+    const t = kind === 't' ? threadOf(route) : null, b = kind === 'room' ? null : bot(t ? t.bot_id : id), r = kind === 'room' ? room(id) : null;
+    return { title: keyName(route), icon: b ? avatar(b, 18) : r ? roomAvatar(r, 18) : TI.chat, busy: t ? (S.data.busyThreads || []).includes(route) : b ? b.status.state === 'working' : !!r?.members.some((m) => bot(m)?.status.state === 'working') };
+  }
+  const p = { home: ['Home', ICON.home], projects: ['Projects', ICON.folder], code: ['Code', CODE_ICON], files: ['Files', TI.inbox], images: ['Images', IMG_ICON], assets: ['Assets', ASSET_ICON], studio: ['3D Studio', CUBE],
+    automations: ['Automations', ICON.clock], memory: ['Memory', ICON.book], help: ['Help', HELP_ICON] }[kind.split('/')[0]];
+  return p ? { title: p[0], icon: p[1] } : { title: 'Nimbus', icon: ICON.home };
+}
+function canFloat(route) {
+  const [kind, id] = route.split(':');
+  if (isChat(route)) return !!(kind === 'room' ? room(id) : kind === 't' ? threadOf(route) : bot(id));
+  const k = route.split('/')[0];
+  return HUBS.includes(k) ? hubOn(k) : ['code', 'files', 'images', 'assets', 'studio'].includes(k) ? feat(k) : true;
+}
+if (!EMBED) initWindows({ describe, esc, toast, appId: APP_ID, ready: canFloat });
+
 // ---------- Home ----------
 export function openHome(page = 'home', keepWindow = false) {
-  if (EMBED && page !== 'home') { parent.location.hash = page; return; } // a split pane shows chats only: pages open in the main window
+  if (!PAGES && page !== 'home') { parent.location.hash = page; return; } // a split pane shows chats only: pages open in the main window
   // Documents moved into Files: old links and shortcuts open Files → Documents.
   if (page === 'documents') { openHome(); return openDrive({ view: 'documents' }); }
   chatsOnly = false;
   closeDrive(); if (!keepWindow) closeModal(true); // Settings and other windows would stay on top of the page
-  const section = page === 'documents' || (['images', 'assets', 'studio'].includes(page) && feat(page)) || page === 'help' ? page : 'home';
+  const section = page === 'documents' || (['images', 'assets', 'studio'].includes(page) && feat(page)) || page === 'help' || (HUBS.includes(page) && hubOn(page)) ? page : 'home';
   const prev = threadKey(); if (prev) sessionDraft.set(prev, ($('#msg') as HTMLTextAreaElement)?.value || '');
   if (BR.bot) closeDoc();
   if ($('#home-q')) S.homeDraft = ($('#home-q') as HTMLInputElement).value;

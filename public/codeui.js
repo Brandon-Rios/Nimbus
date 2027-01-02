@@ -114,6 +114,18 @@ export function newCodeThread(projectId) {
     X.renderMain();
     document.getElementById('msg')?.focus();
 }
+// Nimbus Code: the newest session, or a new one.
+export function openCode() {
+    const x = codeThreads()[0];
+    setCodeMode(true);
+    if (x)
+        return X.openThread(x.k);
+    if (!codeProjects().length) {
+        X.renderSide();
+        X.renderMain();
+    }
+    return newCodeThread();
+}
 export function codeDraftMain() {
     const d = CM.draft, ps = codeProjects(), p = ps.find((x) => x.id === d.project) || ps[0];
     d.bot = X.S.data.codeAgent?.id;
@@ -1489,12 +1501,7 @@ document.addEventListener('click', async (e) => {
         }
         if (t.dataset.codeMode !== undefined) {
             e.stopPropagation();
-            const x = codeThreads()[0];
-            if (x) {
-                setCodeMode(true);
-                return X.openThread(x.k);
-            }
-            return newCodeThread();
+            return openCode();
         }
         if (t.dataset.codeExit !== undefined) {
             e.stopPropagation();

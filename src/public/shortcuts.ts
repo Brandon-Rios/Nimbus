@@ -3,6 +3,7 @@ export const KB: [string,string,string][] = [
   ['split-right', 'Split pane right', 'Ctrl+Alt+Backslash'], ['split-down', 'Split pane down', 'Ctrl+Alt+Minus'],
   ['close', 'Close pane', 'Ctrl+Alt+KeyW'], ['zoom', 'Zoom pane / show all', 'Ctrl+Alt+Enter'],
   ['next', 'Next pane', 'Ctrl+Alt+ArrowRight'], ['prev', 'Previous pane', 'Ctrl+Alt+ArrowLeft'],
+  ['float', 'Open this in its own window', 'Ctrl+Alt+KeyO'],
   ['sidebar', 'Show / hide the sidebar', 'Ctrl+KeyB'], ['shortcuts', 'Keyboard shortcuts', 'Ctrl+Slash'],
   ['new-thread', 'New thread', 'Ctrl+Alt+KeyN'], ['next-chat', 'Next chat', 'Alt+ArrowDown'], ['prev-chat', 'Previous chat', 'Alt+ArrowUp'],
   ['settings', 'Settings', 'Ctrl+Comma'], ['search', 'Search messages', 'Ctrl+Shift+KeyF']

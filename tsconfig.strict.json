@@ -39,6 +39,7 @@
     "src/public/markdown.ts",
     "src/public/missions.ts",
     "src/public/shortcuts.ts",
+    "src/public/windows.ts",
     "types/**/*.ts",
     "tools/**/*.mts",
     "src/bin/ask-bot.mts",

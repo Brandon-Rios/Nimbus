@@ -89,6 +89,13 @@ export function newCodeThread(projectId?) {
   X.renderSide(); X.renderMain();
   document.getElementById('msg')?.focus();
 }
+// Nimbus Code: the newest session, or a new one.
+export function openCode() {
+  const x = codeThreads()[0]; setCodeMode(true);
+  if (x) return X.openThread(x.k);
+  if (!codeProjects().length) { X.renderSide(); X.renderMain(); }
+  return newCodeThread();
+}
 export function codeDraftMain() {
   const d = CM.draft, ps = codeProjects(), p = ps.find((x) => x.id === d.project) || ps[0];
   d.bot = X.S.data.codeAgent?.id;
@@ -838,7 +845,7 @@ document.addEventListener('click', async (e) => {
     if (t.dataset.codeThread) { e.stopPropagation(); return newCodeThread(Number(t.dataset.codeThread)); }
     if (t.dataset.cmNew !== undefined) { e.stopPropagation(); return newCodeThread(Number(t.dataset.cmNew) || null); }
     if (t.dataset.cmFold) { const k = 'cm' + t.dataset.cmFold; X.sideOpen[k] = X.sideOpen[k] === false; return X.renderSide(); }
-    if (t.dataset.codeMode !== undefined) { e.stopPropagation(); const x = codeThreads()[0]; if (x) { setCodeMode(true); return X.openThread(x.k); } return newCodeThread(); }
+    if (t.dataset.codeMode !== undefined) { e.stopPropagation(); return openCode(); }
     if (t.dataset.codeExit !== undefined) { e.stopPropagation(); setCodeMode(false); closeCodePane(); const k = X.S.lastPlain; return k ? X.openThread(k) : X.S.data.bots[0] ? X.openThread('bot:' + X.S.data.bots[0].id) : (X.renderSide(), X.renderMain()); }
     if (t.dataset.codeMenu) {
       e.stopImmediatePropagation(); const p = X.S.data.projects.find((x) => x.id === Number(t.dataset.codeMenu));

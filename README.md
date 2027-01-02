@@ -44,6 +44,7 @@ Everything is on the [latest release page](https://github.com/Brandon-Rios/nimbu
 
 - Chat with each bot and watch a live work trace of every tool call, with a label that says what it is doing right now
 - Run each bot on your Claude plan, your ChatGPT plan, your Google (Gemini) plan, your Grok plan, or a model host on your own network
+- Floating windows: open any section or chat in its own window, on any monitor, or dock it inside Nimbus ([guide](docs/guide/chats.md#floating-windows))
 - Group chats where bots @mention each other to hand off work
 - Approvals: risky actions (send, pay, delete, push, merge) pause until you approve
 - Effort per bot (Low → Max) to control how much of your plan each one uses

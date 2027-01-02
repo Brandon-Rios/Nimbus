@@ -22,7 +22,7 @@ import { createControl } from './deskcontrol.js';
 import * as CompSetup from './computersetup.js';
 import os from 'node:os';
 import { redact } from './redact.js';
-import { addClient, broadcast, watch, appId } from './events.js';
+import { addClient, broadcast, watch, unwatch, appId } from './events.js';
 import { usingPc, kindOf } from './pcuse.js';
 import { createSync } from './statesync.js';
 import { liveReplies } from './livereply.js';
@@ -223,8 +223,9 @@ route('GET', '/api/events', (req, res, p, url) => {
   // ?c=: the Nimbus app itself, showing chat ?t= (events.ts). Text a bot is writing there right now comes along.
   const id = appId(url.searchParams.get('c')), thread = url.searchParams.get('t') || '';
   const app = addClient(res, { id, thread, last: String(req.headers['last-event-id'] || '') });
-  if (app) for (const e of liveReplies(app.thread)) app.send('reply_live', e);
+  if (app) for (const t of app.threads) for (const e of liveReplies(t)) app.send('reply_live', e);
 });
+route('POST', '/api/events/leave', async (req, res) => { const id = appId((await body(req)).id); if (id) unwatch(id); json(res, 200, { ok: true }); });
 
 route('GET', '/api/threads/:thread/messages', (req, res, p, url) => {
   if (hiddenThread(decodeURIComponent(p.thread))) return json(res, 403, { error: Features.offMessage('code'), feature: 'code' });

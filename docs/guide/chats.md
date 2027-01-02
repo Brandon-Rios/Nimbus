@@ -70,6 +70,17 @@ Nimbus plays short, soft sounds that belong together: rising when something star
 
 Turn each group on or off, set the volume and try every sound under **Settings → Sounds**. It's set for each device. Browsers stay silent until you've clicked or typed on the page once.
 
+## Floating windows
+
+Open Projects, Code, Files, Images, Assets, 3D Studio, Automations, Memory, Help or any chat in its own window. It's a real window, so you can drag it anywhere, including to another monitor, and minimize or maximize it like any other.
+
+- **Open one**: point at it in the sidebar and click the window icon. In a chat, use the same icon at the top, or press **Ctrl+Alt+O**. Right-clicking a bot or thread has it too. The first time, your browser may ask you to allow pop-ups for Nimbus.
+- **The bar at the bottom** of Nimbus lists your windows. Click one to bring it to the front. A green dot means the bot is working.
+- **Dock inside Nimbus**: the arrow in the bar puts a window inside the Nimbus page. There you drag its title bar or edges, double-click the title bar to fill the page, and minimize it to the bar. The arrow in its title bar moves it back out.
+- **On a phone or tablet** windows open inside Nimbus and the icon always shows. On a phone a window fills the screen; minimize it to get back.
+
+You can have up to 10 at once. Nimbus remembers where each one was. After you restart the browser, separate windows wait in the bar: click one to open it again. Keep the main Nimbus page open while you use them; without it they only update every few seconds.
+
 ## Usage strip
 
 The strip along the bottom of every screen shows how much of your Claude plan you've used and how much is left: the 5-hour limit, the weekly limit, and any separate weekly limit for a model. In a bot's chat it also names the bot's model. It turns amber at 70% used and red at 90%. Click it for details. **Settings → Usage** shows each limit with its exact reset time.

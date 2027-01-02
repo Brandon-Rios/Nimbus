@@ -1,0 +1,82 @@
+/* Floating windows (windows.ts): over the page and its side panels, under Settings, menus and messages.
+   The bar sits on the usage strip and raises --ub, so everything pinned to the bottom stops above both. */
+:root { --fw-bar: 40px; }
+html.has-fw { --ub: var(--fw-bar); }
+html.has-ub.has-fw { --ub: calc(26px + var(--fw-bar) + env(safe-area-inset-bottom)); }
+html.has-ub.has-fw #usage-bar { height: calc(26px + env(safe-area-inset-bottom)); }
+html.has-fw .app { height: calc(100dvh - var(--ub)); }
+
+#fw-layer { position: fixed; inset: 0 0 var(--ub); z-index: 46; pointer-events: none; overflow: hidden; }
+.fw { position: absolute; display: flex; flex-direction: column; pointer-events: auto; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0,0,0,.28); animation: fw-in .16s ease-out both; }
+.fw[hidden] { display: none; }
+.fw.front { box-shadow: 0 18px 56px rgba(0,0,0,.45); }
+.fw.max { border-radius: 0; border-width: 0 0 1px; }
+@keyframes fw-in { from { opacity: 0; transform: translateY(10px) scale(.985); } }
+.fw-head { display: flex; align-items: center; gap: 2px; height: 38px; flex: none; padding: 0 5px 0 12px; background: var(--side); border-bottom: 1px solid var(--line); border-radius: 11px 11px 0 0; cursor: grab; user-select: none; touch-action: none; color: var(--muted); }
+.fw.max .fw-head { border-radius: 0; cursor: default; }
+.fw.front .fw-head { color: var(--text); }
+.fw-head:focus-visible { outline-offset: -2px; }
+.fw-ic { display: grid; place-items: center; flex: none; margin-right: 7px; }
+.fw-ic svg, #fw-bar .fw-chip > button:first-child > svg { width: 16px; height: 16px; }
+.fw-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fw-head button { width: 30px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); flex: none; }
+.fw-head button:hover { background: var(--active); color: var(--text); }
+.fw-head button[data-fwa="close"]:hover { background: var(--bad); color: #fff; }
+.fw iframe { flex: 1; min-height: 0; width: 100%; border: 0; border-radius: 0 0 11px 11px; background: var(--bg); }
+.fw.max iframe { border-radius: 0; }
+body.fw-drag iframe { pointer-events: none; }
+body.fw-drag { user-select: none; }
+body.fw-drag .fw-head { cursor: grabbing; }
+
+.fw-rs { position: absolute; touch-action: none; }
+.fw-rs.n, .fw-rs.s { left: 10px; right: 10px; height: 8px; cursor: ns-resize; } .fw-rs.n { top: -4px; } .fw-rs.s { bottom: -4px; }
+.fw-rs.e, .fw-rs.w { top: 10px; bottom: 10px; width: 8px; cursor: ew-resize; } .fw-rs.e { right: -4px; } .fw-rs.w { left: -4px; }
+.fw-rs:is(.ne, .nw, .se, .sw) { width: 16px; height: 16px; }
+.fw-rs.ne { top: -5px; right: -5px; cursor: nesw-resize; } .fw-rs.sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
+.fw-rs.nw { top: -5px; left: -5px; cursor: nwse-resize; } .fw-rs.se { bottom: -5px; right: -5px; cursor: nwse-resize; }
+.fw.max .fw-rs { display: none; }
+
+#fw-bar { position: fixed; left: 0; right: 0; bottom: calc(var(--ub) - var(--fw-bar)); height: var(--fw-bar); z-index: 49; display: flex; align-items: center; gap: 6px; padding: 0 10px; overflow-x: auto; scrollbar-width: none; background: var(--side); border-top: 1px solid var(--line); }
+#fw-bar[hidden] { display: none; }
+.fw-chip { display: flex; align-items: center; flex: 0 1 210px; min-width: 104px; height: 30px; border-radius: 8px; background: var(--btn); border: 1px solid transparent; }
+.fw-chip.on { border-color: var(--accent); }
+.fw-chip.min { background: transparent; border-color: var(--line-strong); color: var(--muted); }
+.fw-chip:hover { background: var(--btn-hover); color: var(--text); }
+.fw-chip button { height: 100%; display: flex; align-items: center; flex: none; padding: 0 5px; border-radius: 7px; color: var(--muted); }
+.fw-chip button:hover { color: var(--text); }
+.fw-chip button:first-child { flex: 1; min-width: 0; gap: 7px; padding-left: 8px; color: inherit; font-size: 12.5px; text-align: left; }
+.fw-chip button:first-child > span:not(.avatar) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fw-busy { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--ok); animation: pulse 1.4s infinite; }
+.fw-all { margin-left: auto; flex: none; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.fw-all:hover { background: var(--hover); color: var(--text); }
+
+/* The "open in a window" button on sidebar rows: on hover or keyboard focus, always where there is no hover. */
+.fw-open { display: none; place-items: center; width: 24px; height: 24px; margin: -3px 0; flex: none; border-radius: 6px; color: var(--muted); }
+.fw-open:hover { background: var(--active); color: var(--text); }
+.ws-link > .fw-open { margin-left: auto; overflow: visible; }
+.ws-link > .fw-open ~ small { margin-left: 0; }
+.ws-link[aria-expanded] > .fw-open + ::after, .ws-link[aria-expanded]:has(> .fw-open):is(:hover, :focus-within)::after { margin-left: 2px; }
+:is(.ws-link, .side-item):is(:hover, :focus-visible, :focus-within) > .fw-open { display: grid; }
+@media (hover: none) { :is(.ws-link, .side-item) > .fw-open { display: grid; } .ws-link[aria-expanded]:has(> .fw-open)::after { margin-left: 2px; } }
+body.side-slim .fw-open { display: none !important; }
+
+/* Inside a window: no second sidebar, approvals box or close button. Nimbus Code keeps its list of sessions. */
+html.win .dock, html.win [data-code-exit], html.win #drive [data-dv="close"] { display: none !important; }
+html.win body.code-mode .side { display: flex !important; }
+html.win body.code-mode .menu-btn { display: none !important; }
+@media (max-width: 760px) { html.win body.code-mode .menu-btn { display: inline-grid !important; } }
+html.win body.drive-open .panes { display: none; }
+html.win .app > #drive { position: relative; inset: auto; flex: 1; margin: 0; border: 0; border-radius: 0; }
+.hub-page .home-card .ws-children { margin: 0; padding: 0; border: 0; }
+.hub-page .ws-children > button { width: 100%; }
+
+@media (max-width: 760px) {
+  .fw { border-radius: 0; border-width: 0; }
+  .fw-head { border-radius: 0; height: 44px; cursor: default; }
+  .fw-head button { width: 40px; height: 40px; }
+  .fw-head button[data-fwa="max"], .fw-rs { display: none; }
+  .fw iframe { border-radius: 0; }
+  .fw-all span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .fw, .fw-busy { animation: none; } }

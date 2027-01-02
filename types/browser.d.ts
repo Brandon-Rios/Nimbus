@@ -3,6 +3,8 @@ interface Window {
   NimbusApp?: {checkUpdate?(): void; changeServer?(): void; saveFile?(name: string, mime: string, base64: string): void};
   NimbusDesktop?: { linked: boolean; settings?: number };
   NimbusPane?: boolean;
+  NimbusHost?: import('../src/public/windows.js').WindowHost; // the main page, for its floating windows
+  NimbusWin?: { draft(): import('../src/public/windows.js').Draft | null; kept?: boolean }; // a floating window, for the main page
   nimbusShare?: (share: {text?: string; files?: {name?:string; type?:string; data:string}[]}) => void;
   nimbusSettingsBack?: () => boolean;
   DocsAPI?: { DocEditor: new (id:string, options:object) => {destroyEditor():void} };
