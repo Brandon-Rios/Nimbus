@@ -38,3 +38,7 @@ On a build host with both private signing and Windows build prerequisites, run
 to publish packages for explicitly approved server origins. Run the same script without arguments to refresh the configured set on subsequent releases. Individual platform builds only refresh the generic files. The server uses app-downloads/current when present. Keep the original Host header at the reverse proxy. A host with no matching build gets the generic app.
 
 Windows Client and Android prefill the server for confirmation on first use. A saved connection takes priority. No credentials or certificate pins travel in the installers. Standard GitHub downloads remain generic. Uninstall removes desktop program files and shortcuts and keeps workspace data and the Windows service.
+
+## Separate windows
+
+Sections and chats opened with the window icon are `FloatWindow.cs` forms. `node test/smoke-desktop.mjs <Nimbus.exe>` checks them on a throwaway Windows machine: it overwrites the app's settings.

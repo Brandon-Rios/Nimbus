@@ -18,6 +18,7 @@ public class Config
     public string SoloPassword { get; set; } = ""; // the window's sign-in for that local server
     public List<FolderGrant> Folders { get; set; } = new();
     public StudioSettings Studio { get; set; } = new(); // 3D apps bots may use (DesktopSettings.cs)
+    public Dictionary<string, int[]> Windows { get; set; } = new(); // where each separate window was: x, y, width, height, maximized (FloatWindow.cs)
     public Dictionary<string, string> Pins { get; set; } = new(); // host -> SHA-256 of its self-signed certificate
 
     public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Nimbus");

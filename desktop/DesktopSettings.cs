@@ -19,13 +19,13 @@ public partial class MainForm
     {
         try { var a = new Uri(source); var b = new Uri(cfg.Server); return a.Scheme == b.Scheme && a.Authority.Equals(b.Authority, StringComparison.OrdinalIgnoreCase) && a.AbsolutePath is ("/" or "/index.html"); } catch { return false; }
     }
-    async Task Settings(CoreWebView2WebMessageReceivedEventArgs e, JsonNode m)
+    async Task Settings(CoreWebView2 page, CoreWebView2WebMessageReceivedEventArgs e, JsonNode m)
     {
         if (!FromNimbus(e.Source) || m["desktop"] is not JsonValue n || !n.TryGetValue<int>(out var id)) return;
         var reply = new JsonObject { ["desktop"] = id };
         try { reply["value"] = await Do((string)m["op"] ?? "", m) ?? State(); reply["ok"] = true; }
         catch (Exception x) { reply.Remove("value"); reply["ok"] = false; reply["error"] = x.Message; }
-        if (!IsDisposed && web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsJson(reply.ToJsonString());
+        try { if (!IsDisposed) page.PostWebMessageAsJson(reply.ToJsonString()); } catch (Exception x) when (x is InvalidOperationException or ObjectDisposedException) { } // that window was closed meanwhile
     }
     void Rescan() { if (scanning is { IsCompleted: false }) return; var at = Studio.WanGp; scanning = Task.Run(() => { try { found = ToolScan.Scan(at); } catch { found ??= new(); } }).ContinueWith(_ => BeginInvoke(Adopt)); }
     // What was found fills in what you haven't chosen yourself.

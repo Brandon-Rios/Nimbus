@@ -59,8 +59,9 @@ public partial class MainForm : Form
         var timer = new System.Windows.Forms.Timer { Interval = 60_000 };
         timer.Tick += (_, _) =>
         {
-            // A downloaded update installs when the window is closed, or after 2 minutes without keyboard or mouse use.
-            if (updater.Ready && !Installer.Machine && (!Visible || IdleFor() > TimeSpan.FromMinutes(2))) { QuietRestart(); return; }
+            // A downloaded update installs when the window is closed, or after 2 minutes without keyboard or mouse use,
+            // but not while a section or chat is open in its own window.
+            if (updater.Ready && !Installer.Machine && floats.Count == 0 && (!Visible || IdleFor() > TimeSpan.FromMinutes(2))) { QuietRestart(); return; }
             if (cfg.AutoUpdate && DateTime.Now >= nextCheck) { nextCheck = DateTime.Now.AddHours(1); CheckUpdates(false); }
         };
         timer.Start();
@@ -98,7 +99,7 @@ public partial class MainForm : Form
     bool asking;
     async void QuietRestart()
     {
-        if (asking) return; asking = true;
+        if (asking || floats.Count > 0) return; asking = true;
         try { if (await Working()) return; } finally { asking = false; }
         if (!quitting && !IsDisposed) RestartForUpdate();
     }
@@ -107,6 +108,60 @@ public partial class MainForm : Form
         try { if (Installer.Machine) updater.ApplyShared(!Visible); else if (updater.Apply()) Updater.Restart(!Visible); else return; }
         catch (Exception e) { updater.Failed(e.Message); UpdateMenu(); Toast("Couldn't update: " + e.Message); return; } // tried again at the next check
         quitting = true; Close();
+    }
+
+    const string CaptionScript = "addEventListener('DOMContentLoaded',()=>{const s=()=>{const c=getComputedStyle(document.body).getPropertyValue('--side').trim();if(c)chrome.webview.postMessage({caption:c})};s();new MutationObserver(s).observe(document.documentElement,{attributes:true,subtree:false});new MutationObserver(s).observe(document.body,{attributes:true});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',s)})";
+    string DesktopScript => "window.NimbusDesktop = { linked: " + (string.IsNullOrEmpty(cfg.Token) ? "false" : "true") + ", settings: 2, name: " + System.Text.Json.JsonSerializer.Serialize(Environment.MachineName) + " };";
+
+    // What every Nimbus page here gets, in the main window and in windows of its own.
+    void Guard(CoreWebView2 core, Form window)
+    {
+        // Nimbus's HTTPS port uses its own certificate: trust it only for the server you set.
+        core.ServerCertificateErrorDetected += (_, e) =>
+        {
+            if (!SameHost(e.RequestUri)) return;
+            var host = new Uri(e.RequestUri).Host.ToLowerInvariant();
+            var fp = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(e.ServerCertificate.ToX509Certificate2().GetRawCertData()));
+            string pin; lock (cfg.Pins) cfg.Pins.TryGetValue(host, out pin);
+            if (pin == fp) { e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow; return; }
+            var msg = pin == null
+                ? $"{host} uses its own certificate. Trust it on this PC?\n\nFingerprint:\n{fp}"
+                : $"WARNING: the certificate of {host} changed since you last connected. Only trust it if you just changed Nimbus's address or certificate.\n\nNew fingerprint:\n{fp}";
+            if (MessageBox.Show(window, msg, "Nimbus", MessageBoxButtons.YesNo, pin == null ? MessageBoxIcon.Question : MessageBoxIcon.Warning) != DialogResult.Yes) { e.Action = CoreWebView2ServerCertificateErrorAction.Cancel; return; }
+            lock (cfg.Pins) cfg.Pins[host] = fp;
+            cfg.Save();
+            e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
+        };
+        // Links to other sites open in your normal browser; Nimbus pages stay here.
+        core.NewWindowRequested += (_, e) =>
+        {
+            if (!SameHost(e.Uri)) { e.Handled = true; OpenExternal(e.Uri); }
+            else if (FloatWindow.Is(e.Uri)) OpenFloat(core, e);
+        };
+        core.NavigationStarting += (_, e) =>
+        {
+            if (!SameHost(e.Uri) && e.Uri.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !e.Uri.StartsWith("about:")) { e.Cancel = true; OpenExternal(e.Uri); }
+        };
+        // Notifications and microphone (voice dictation) for your Nimbus only.
+        core.PermissionRequested += (_, e) =>
+        {
+            if (SameHost(e.Uri) && (e.PermissionKind == CoreWebView2PermissionKind.Notifications || e.PermissionKind == CoreWebView2PermissionKind.Microphone || e.PermissionKind == CoreWebView2PermissionKind.ClipboardRead))
+                e.State = CoreWebView2PermissionState.Allow;
+        };
+    }
+    readonly List<FloatWindow> floats = new();
+    async void OpenFloat(CoreWebView2 opener, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        e.Handled = true; // without a window of ours there is none
+        using var wait = e.GetDeferral();
+        try
+        {
+            var f = await FloatWindow.Open(cfg, opener.Environment, e, floats.Count, CaptionScript, DesktopScript);
+            floats.Add(f); f.FormClosed += (_, _) => floats.Remove(f);
+            Guard(f.Core, f);
+            f.Core.WebMessageReceived += (_, m) => OnWebMessage(f.Core, f, m);
+        }
+        catch (Exception x) { Toast("Couldn't open the window: " + x.Message); }
     }
 
     async Task InitWeb()
@@ -124,41 +179,11 @@ public partial class MainForm : Form
         }
         var core = web.CoreWebView2;
         core.Settings.IsStatusBarEnabled = false;
-        // Nimbus's HTTPS port uses its own certificate: trust it only for the server you set.
-        core.ServerCertificateErrorDetected += (_, e) =>
-        {
-            if (!SameHost(e.RequestUri)) return;
-            var host = new Uri(e.RequestUri).Host.ToLowerInvariant();
-            var fp = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(e.ServerCertificate.ToX509Certificate2().GetRawCertData()));
-            string pin; lock (cfg.Pins) cfg.Pins.TryGetValue(host, out pin);
-            if (pin == fp) { e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow; return; }
-            var msg = pin == null
-                ? $"{host} uses its own certificate. Trust it on this PC?\n\nFingerprint:\n{fp}"
-                : $"WARNING: the certificate of {host} changed since you last connected. Only trust it if you just changed Nimbus's address or certificate.\n\nNew fingerprint:\n{fp}";
-            if (MessageBox.Show(this, msg, "Nimbus", MessageBoxButtons.YesNo, pin == null ? MessageBoxIcon.Question : MessageBoxIcon.Warning) != DialogResult.Yes) { e.Action = CoreWebView2ServerCertificateErrorAction.Cancel; return; }
-            lock (cfg.Pins) cfg.Pins[host] = fp;
-            cfg.Save();
-            e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
-        };
-        // Links to other sites open in your normal browser; Nimbus pages stay here.
-        core.NewWindowRequested += (_, e) =>
-        {
-            if (!SameHost(e.Uri)) { e.Handled = true; OpenExternal(e.Uri); }
-        };
-        core.NavigationStarting += (_, e) =>
-        {
-            if (!SameHost(e.Uri) && e.Uri.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !e.Uri.StartsWith("about:")) { e.Cancel = true; OpenExternal(e.Uri); }
-        };
-        // Notifications and microphone (voice dictation) for your Nimbus only.
-        core.PermissionRequested += (_, e) =>
-        {
-            if (SameHost(e.Uri) && (e.PermissionKind == CoreWebView2PermissionKind.Notifications || e.PermissionKind == CoreWebView2PermissionKind.Microphone || e.PermissionKind == CoreWebView2PermissionKind.ClipboardRead))
-                e.State = CoreWebView2PermissionState.Allow;
-        };
+        Guard(core, this);
         core.DocumentTitleChanged += (_, _) => Text = string.IsNullOrEmpty(core.DocumentTitle) ? "Nimbus" : core.DocumentTitle;
-        core.WebMessageReceived += (_, e) => OnWebMessage(e);
+        core.WebMessageReceived += (_, e) => OnWebMessage(core, this, e);
         // Paint the Windows title bar in the page's sidebar color so it blends in (light and dark theme).
-        await core.AddScriptToExecuteOnDocumentCreatedAsync("addEventListener('DOMContentLoaded',()=>{const s=()=>{const c=getComputedStyle(document.body).getPropertyValue('--side').trim();if(c)chrome.webview.postMessage({caption:c})};s();new MutationObserver(s).observe(document.documentElement,{attributes:true,subtree:false});new MutationObserver(s).observe(document.body,{attributes:true});matchMedia('(prefers-color-scheme: dark)').addEventListener('change',s)})");
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(CaptionScript);
         // A failed startup should always offer a way to correct a stale host or port.
         int attempts = 0;
         ulong navigation = 0;
@@ -189,7 +214,7 @@ public partial class MainForm : Form
             });
         };
         // Tell the page it's inside the Windows app, so Server settings can offer one-click linking.
-        await core.AddScriptToExecuteOnDocumentCreatedAsync("window.NimbusDesktop = { linked: " + (string.IsNullOrEmpty(cfg.Token) ? "false" : "true") + ", settings: 2, name: " + System.Text.Json.JsonSerializer.Serialize(Environment.MachineName) + " };");
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(DesktopScript);
         // Solo mode: the local server has the app's password, so the window gets its session cookie directly.
         if (cfg.Solo)
         {
@@ -200,22 +225,22 @@ public partial class MainForm : Form
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
-    void SetCaption(string css)
+    public static void SetCaption(Form window, string css)
     {
         try
         {
             var c = ColorTranslator.FromHtml(css.StartsWith('#') ? css : "#161617");
             bool dark = c.GetBrightness() < 0.5f;
             int on = dark ? 1 : 0, bgr = c.R | (c.G << 8) | (c.B << 16), text = dark ? 0xECECEC : 0x1A1A1A;
-            DwmSetWindowAttribute(Handle, 20, ref on, 4);     // dark title bar (Windows 10 20H1+)
-            DwmSetWindowAttribute(Handle, 35, ref bgr, 4);    // caption color (Windows 11)
-            DwmSetWindowAttribute(Handle, 34, ref bgr, 4);    // border color
-            DwmSetWindowAttribute(Handle, 36, ref text, 4);   // caption text
-            BackColor = c;
+            DwmSetWindowAttribute(window.Handle, 20, ref on, 4);     // dark title bar (Windows 10 20H1+)
+            DwmSetWindowAttribute(window.Handle, 35, ref bgr, 4);    // caption color (Windows 11)
+            DwmSetWindowAttribute(window.Handle, 34, ref bgr, 4);    // border color
+            DwmSetWindowAttribute(window.Handle, 36, ref text, 4);   // caption text
+            window.BackColor = c;
         }
         catch { }
     }
-    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); SetCaption("#161617"); }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); SetCaption(this, "#161617"); }
 
     bool SameHost(string uri)
     {
@@ -263,7 +288,7 @@ public partial class MainForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); if (updater.Ready && !Installer.Machine) BeginInvoke(QuietRestart); return; }
-        pc.Stop(); tray.Visible = false;
+        pc.Stop(); tray.Visible = false; foreach (var f in floats.ToArray()) f.End();
         try { updater?.Apply(); } catch { } // a downloaded update is there the next time you open Nimbus
         base.OnFormClosing(e);
     }
@@ -290,13 +315,14 @@ public partial class MainForm : Form
         ShowMain();
         await web.CoreWebView2.ExecuteScriptAsync(LinkScript);
     }
-    async void OnWebMessage(CoreWebView2WebMessageReceivedEventArgs e)
+    async void OnWebMessage(CoreWebView2 core, Form window, CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (!SameHost(e.Source)) return;
         System.Text.Json.Nodes.JsonNode m;
         try { m = System.Text.Json.Nodes.JsonNode.Parse(e.WebMessageAsJson); } catch { return; }
-        if (m?["caption"] != null) { SetCaption((string)m["caption"]); return; }
-        if (m?["desktop"] != null) { await Settings(e, m); return; }
+        if (m?["caption"] != null) { SetCaption(window, (string)m["caption"]); return; }
+        if (m?["front"] != null) { (window as FloatWindow)?.Front(); return; }
+        if (m?["desktop"] != null) { await Settings(core, e, m); return; }
         if (m?["linkPc"] != null) { LinkPc(); return; }
         if (m?["pcError"] != null) { await LinkByApproval(); return; }
         var code = (string)m?["pcCode"];
