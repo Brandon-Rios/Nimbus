@@ -10,9 +10,11 @@ Nimbus for Linux, Windows and Android.
 
 ## What's new
 
-- **Deleted threads stay deleted:** a thread you delete leaves the sidebar at once. Before, it came back for a few seconds, and it was never deleted if you closed or reloaded Nimbus right away. Undo works for about 5 seconds while you stay on the page.
-- **Local bots can use their own computer again:** a bot on your own model host stopped with "There's an issue with the selected model" when it had its own computer. It now uses your model.
-- **Ajax on a Windows PC:** a setup script and [guide](https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/local-models.md#ajax-on-a-windows-pc) for running this 9B model as your local model host.
+- **Bots with their own computer can send you files:** web pages show in the chat as a live preview with their styles, scripts and pictures, and other files up to 50 MB work too. A page the bot made but forgot to send goes to the chat when it is done.
+- **Skills work on bot computers:** bots with their own computer now get the skills saved in Nimbus and those of the plugins you install.
+- **Commands run as commands:** a message that starts with a `/command` now loads that skill. Before, it could be ignored.
+- **Better with smaller local models:** models with a context under 100K have more room before a chat is compacted. Bots on llama.cpp no longer get a web search that always came back empty; install Brave Search under **Plugins** for those.
+- **Ajax on a Windows PC:** a new script finds the fastest settings for your card, and Ajax no longer fails on tool search results. Already set up? Run the setup script from the [guide](https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/local-models.md#ajax-on-a-windows-pc) again to get the fix.
 
 **Coming from a version before 2.11.1 and using bot computers?** After updating Nimbus, press **Update computers** in Settings → Bot computers. Files and sign-ins stay. Programs installed outside a bot's home folder need to be installed again. From before 2.11.0, also run the setup command from Settings → Bot computers again on their machine.
 
