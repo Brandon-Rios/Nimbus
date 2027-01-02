@@ -10,11 +10,10 @@ Nimbus for Linux, Windows and Android.
 
 ## What's new
 
-- **Separate windows:** open any section or chat in its own window and put it on any monitor. Point at it in the sidebar and click the window icon, or press **Ctrl+Alt+O** in a chat. A bar at the bottom lists your windows and can dock them inside Nimbus. [How it works](https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/chats.md#floating-windows)
-- **Windows app:** each window has its own taskbar button and stays open when you close the main window to the tray. App updates wait until you close them.
-- **Connectors for ChatGPT, Gemini and Grok bots:** plugins and custom connectors you switch on for a bot now work there too, and your **Ask first** rules apply. Grok needs the sandbox for this. Connectors from your Claude account still work only on Claude.
-- **New message-sent sound:** louder and shorter.
-- **Usage strip:** the limits now sit next to the model name instead of at the far right.
+- **Set up a local model from Nimbus (preview):** open **Settings → Local model host → Set up a model**. Nimbus checks the hardware, recommends a model, then installs, starts and connects it on your server or a linked Windows PC. Works with Ollama, llama.cpp, Strata and PolyStrata; for vLLM, it writes the start command for you. [Guide](https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/local-models.md#set-it-up-from-nimbus)
+- **Always allow a command on your PC:** when a bot wants to run a PowerShell command on a linked PC, you can now allow that exact command for that bot for good. Listing or reading files with PowerShell asks for the folder instead.
+
+Setting up a model on a Windows PC was not tested on a real one before this release. Ollama and llama.cpp hosts set up this way have no password, so other devices on your network may be able to use them; use a firewall rule to limit that.
 
 **Coming from a version before 2.11.1 and using bot computers?** After updating Nimbus, press **Update computers** in Settings → Bot computers. Files and sign-ins stay. Programs installed outside a bot's home folder need to be installed again. From before 2.11.0, also run the setup command from Settings → Bot computers again on their machine.
 
