@@ -23,23 +23,23 @@ public sealed class ModelLauncher
     {
         if (string.IsNullOrEmpty(cfg.Token))
         {
-            MessageBox.Show(owner, "Link this PC to Nimbus first.", "PolyStrata");
+            MessageBox.Show(owner, "Link this PC to Nimbus first.", "Local model");
             return;
         }
         if (cfg.Model?.Running == true)
         {
-            MessageBox.Show(owner, "Stop the managed model before changing its launcher.", "PolyStrata");
+            MessageBox.Show(owner, "Stop the managed model before changing its launcher.", "Local model");
             return;
         }
         if (cfg.Model != null && cfg.Model.Link == Identity(cfg))
         {
-            var choice = MessageBox.Show(owner, "Change your PolyStrata launcher?\n\nYes chooses a new launcher. No turns off remote control. Cancel keeps the current launcher.",
-                "PolyStrata", MessageBoxButtons.YesNoCancel);
+            var choice = MessageBox.Show(owner, "Change your model launcher?\n\nYes chooses a new launcher. No turns off remote control. Cancel keeps the current launcher.",
+                "Local model", MessageBoxButtons.YesNoCancel);
             if (choice == DialogResult.Cancel) return;
             if (choice == DialogResult.No) { cfg.Model = null; cfg.Save(); return; }
         }
         using var picker = new OpenFileDialog {
-            Title = "Choose your PolyStrata launcher", Filter = "Windows launcher|*.lnk;*.bat;*.cmd;*.exe",
+            Title = "Choose your model launcher", Filter = "Windows launcher|*.lnk;*.bat;*.cmd;*.exe",
             DereferenceLinks = false, CheckFileExists = true, RestoreDirectory = true
         };
         if (picker.ShowDialog(owner) != DialogResult.OK) return;
@@ -54,13 +54,13 @@ public sealed class ModelLauncher
         }
         if (!File.Exists(model.FileName) || new Uri(model.FileName).IsUnc ||
             Path.GetExtension(model.FileName).ToLowerInvariant() is not (".exe" or ".bat" or ".cmd"))
-            throw new IOException("Choose a local PolyStrata executable, batch file or shortcut to one.");
+            throw new IOException("Choose a local model executable, batch file or shortcut to one.");
         if (string.IsNullOrWhiteSpace(model.DirectoryName)) model.DirectoryName = Path.GetDirectoryName(model.FileName);
-        if (MessageBox.Show(owner, $"Allow signed-in users of {cfg.Server} to start and stop this PolyStrata launcher while PC access is on?\n\n{model.FileName}\n{model.Arguments}\n\nOnly choose a launcher you trust. Stop ends its whole process tree.",
+        if (MessageBox.Show(owner, $"Allow signed-in users of {cfg.Server} to start and stop this model launcher while PC access is on?\n\n{model.FileName}\n{model.Arguments}\n\nOnly choose a launcher you trust. Stop ends its whole process tree.",
             "Allow model control", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         cfg.Model = model;
         cfg.Save();
-        MessageBox.Show(owner, "In Settings → Local model host, choose this PC. It may take up to 30 seconds to appear.", "PolyStrata");
+        MessageBox.Show(owner, "In Settings → Local model host, choose this PC. It may take up to 30 seconds to appear.", "Local model");
     }
 
     public static string State(Config cfg)
@@ -73,7 +73,7 @@ public sealed class ModelLauncher
     {
         var model = cfg.Model;
         if (model == null || cfg.PcPaused || string.IsNullOrEmpty(cfg.Token) || model.Link != Identity(cfg))
-            throw new InvalidOperationException("Choose a PolyStrata launcher on the linked PC: Settings → Your PC in the Nimbus app.");
+            throw new InvalidOperationException("Choose a model launcher on the linked PC: Settings → Your PC in the Nimbus app.");
         bool matches = Environment.MachineName.Equals(host, StringComparison.OrdinalIgnoreCase)
             || (IPAddress.TryParse(host, out var ip) && !IPAddress.IsLoopback(ip) &&
                 NetworkInterface.GetAllNetworkInterfaces().Any(n => n.GetIPProperties().UnicastAddresses.Any(a => a.Address.Equals(ip))));
@@ -107,7 +107,7 @@ public sealed class ModelLauncher
     [System.Text.Json.Serialization.JsonIgnore] IntPtr owned;
     void Start()
     {
-        if (Running) throw new InvalidOperationException("PolyStrata is already running under Nimbus.");
+        if (Running) throw new InvalidOperationException("The model is already running under Nimbus.");
         if (owned != IntPtr.Zero) CloseHandle(owned);
         owned = CreateJobObject(IntPtr.Zero, Group);
         if (owned == IntPtr.Zero) throw new Win32Exception();

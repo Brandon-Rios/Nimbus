@@ -14,4 +14,4 @@ Download the Android app from your Nimbus at `/nimbus.apk`, for example `https:/
 
 ## Windows app
 
-The Windows app (`desktop/`) can optionally let chosen bots use your PC. It asks you before each folder, command or screen they use.
+The Windows app (`desktop/`) can optionally let chosen bots use your PC. It asks you the first time a bot uses a folder or runs a command, and before it controls the screen. **Always allow** remembers that folder or that exact command.

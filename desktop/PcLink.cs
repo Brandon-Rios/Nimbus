@@ -10,6 +10,7 @@ namespace NimbusDesktop;
 
 // The PC link: connects out to Nimbus (/api/pc/poll), runs bot requests on this PC and sends results back.
 // You're asked here before a bot uses a folder, runs a command, replaces a file or controls the screen.
+// Always allow is remembered for that folder or that exact command.
 public class PcLink
 {
     readonly Config cfg;
@@ -38,6 +39,16 @@ public class PcLink
     readonly HttpClient longHttp; // renders and big files take longer than 45 seconds
     HttpRequestMessage Signed(HttpMethod how, string path) { var r = new HttpRequestMessage(how, cfg.Server + path); r.Headers.Add("x-nimbus-pc", cfg.Token); return r; }
     void SetStatus(string s) { if (s != Status) { Status = s; StatusChanged?.Invoke(); } }
+    async Task Report(string id, string text)
+    {
+        try
+        {
+            using var post = new HttpRequestMessage(HttpMethod.Post, cfg.Server + "/api/pc/progress") { Content = new StringContent(new JsonObject { ["id"] = id, ["message"] = new JsonObject { ["text"] = text } }.ToJsonString(), Encoding.UTF8, "application/json") };
+            post.Headers.Add("x-nimbus-pc", cfg.Token);
+            await http.SendAsync(post, stop.Token);
+        }
+        catch { }
+    }
 
     public void Start() => Task.Run(Loop);
     public void Stop() { stop.Cancel(); Studio.Dispose(); }
@@ -92,6 +103,7 @@ public class PcLink
                 using var req = new HttpRequestMessage(HttpMethod.Get, cfg.Server + "/api/pc/poll");
                 req.Headers.Add("x-nimbus-pc", cfg.Token);
                 req.Headers.Add("x-nimbus-polystrata", ModelLauncher.State(cfg));
+                req.Headers.Add("x-nimbus-setup", "1");
                 req.Headers.Add("x-nimbus-apps", Studio.Header);
                 using var r = await http.SendAsync(req, stop.Token);
                 if (r.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -118,14 +130,20 @@ public class PcLink
     async Task Answer(JsonNode job)
     {
         var bridge = StudioBridge.Handles((string)job["cmd"] ?? "");
-        if (!bridge) await oneAtATime.WaitAsync();
+        var setup = (string)job["cmd"] == "model-setup";
+        if (!bridge && !setup) await oneAtATime.WaitAsync();
         try
         {
                 JsonObject result;
                 if (cfg.PcPaused) result = new JsonObject { ["ok"] = false, ["error"] = "The user paused PC access" };
                 else
                 {
-                    try { result = bridge ? await Studio.Run((string)job["id"], (string)job["bot"] ?? "A bot", (string)job["cmd"], job["args"] as JsonObject ?? new JsonObject()) : Run(job); result["ok"] = true; }
+                    try
+                    {
+                        if (setup) result = await ModelSetup.Run(cfg, ui, job["args"] as JsonObject ?? new JsonObject(), text => Report((string)job["id"], text));
+                        else result = bridge ? await Studio.Run((string)job["id"], (string)job["bot"] ?? "A bot", (string)job["cmd"], job["args"] as JsonObject ?? new JsonObject()) : Run(job);
+                        result["ok"] = true;
+                    }
                     catch (Exception e) { result = new JsonObject { ["ok"] = false, ["error"] = e.Message }; }
                 }
                 result["id"] = (string)job["id"];
@@ -134,7 +152,7 @@ public class PcLink
                 using var done = await longHttp.SendAsync(post, stop.Token);
         }
         catch { } // Nimbus stops waiting on its own
-        finally { if (!bridge) oneAtATime.Release(); }
+        finally { if (!bridge && !setup) oneAtATime.Release(); }
     }
 
     // ---------- permissions ----------
@@ -165,6 +183,111 @@ public class PcLink
             throw new Exception("The user didn't allow screen control");
         screenUntil[bot] = DateTime.Now.AddMinutes(30);
         ui.BeginInvoke(() => ui.Toast($"{bot} can control your screen for 30 minutes. Pause PC access in the tray to stop it."));
+    }
+    void NeedCommand(string bot, string command)
+    {
+        command = (command ?? "").Trim();
+        lock (cfg) { cfg.Commands ??= new(); if (cfg.Commands.Any(g => g.Bot == bot && g.Command == command)) return; }
+        var show = command.Length > 4000 ? command[..4000] + "…" : command;
+        var a = ui.Ask(bot, "wants to run a PowerShell command", show, "Always allow covers this exact command for this bot.", new[] { "Always allow", "Just this once", "Don't allow" }, true);
+        if (a == 2) throw new Exception("The user didn't allow it");
+        if (a == 0) { lock (cfg) { cfg.Commands ??= new(); cfg.Commands.Add(new CommandGrant { Bot = bot, Command = command }); } cfg.Save(); }
+    }
+    // Listing or reading files with PowerShell is folder access. Only a few exact shapes skip the command prompt.
+    static readonly Regex NamePipe = new(@"^\s*(%|ForEach-Object|foreach|Select-Object|select)\s+(-ExpandProperty\s+)?Name\s*$", RegexOptions.IgnoreCase);
+    static bool Tokens(string s, out List<string> tokens)
+    {
+        tokens = new();
+        for (int i = 0; i < s.Length;)
+        {
+            while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+            if (i >= s.Length) break;
+            if (s[i] is '\'' or '"')
+            {
+                var q = s[i++]; var start = i;
+                while (i < s.Length && s[i] != q) i++;
+                if (i >= s.Length) return false;
+                tokens.Add(s[start..i]); i++;
+                if (i < s.Length && !char.IsWhiteSpace(s[i])) return false;
+            }
+            else
+            {
+                var start = i;
+                while (i < s.Length && !char.IsWhiteSpace(s[i])) i++;
+                tokens.Add(s[start..i]);
+            }
+        }
+        return true;
+    }
+    static bool TryPeek(string command, out string path, out bool list, out bool namesOnly)
+    {
+        path = ""; list = false; namesOnly = false;
+        var c = (command ?? "").Trim();
+        if (c.Length == 0 || c.IndexOfAny(new[] { ';', '&', '`', '$', '(', ')', '{', '}', '<', '>', '\n', '\r' }) >= 0) return false;
+        var parts = c.Split('|');
+        if (parts.Length > 2) return false;
+        if (parts.Length == 2)
+        {
+            if (!NamePipe.IsMatch(parts[1])) return false;
+            namesOnly = true;
+        }
+        if (!Tokens(parts[0], out var tokens) || tokens.Count == 0) return false;
+        var cmd = tokens[0];
+        list = cmd.Equals("Get-ChildItem", StringComparison.OrdinalIgnoreCase) || cmd.Equals("gci", StringComparison.OrdinalIgnoreCase) || cmd.Equals("dir", StringComparison.OrdinalIgnoreCase) || cmd.Equals("ls", StringComparison.OrdinalIgnoreCase);
+        var read = cmd.Equals("Get-Content", StringComparison.OrdinalIgnoreCase) || cmd.Equals("gc", StringComparison.OrdinalIgnoreCase) || cmd.Equals("type", StringComparison.OrdinalIgnoreCase) || cmd.Equals("cat", StringComparison.OrdinalIgnoreCase);
+        if (!list && !read) return false;
+        if (read && namesOnly) return false;
+        string found = null;
+        for (int i = 1; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if (list && t.Equals("-Name", StringComparison.OrdinalIgnoreCase)) { namesOnly = true; continue; }
+            if (list && t.Equals("-Force", StringComparison.OrdinalIgnoreCase)) continue;
+            if ((t.Equals("-Path", StringComparison.OrdinalIgnoreCase) || t.Equals("-LiteralPath", StringComparison.OrdinalIgnoreCase)) && i + 1 < tokens.Count)
+            {
+                if (found != null) return false;
+                found = tokens[++i]; continue;
+            }
+            if (t.StartsWith("-") || found != null) return false;
+            found = t;
+        }
+        path = found ?? (list ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : "");
+        return path.Length > 0;
+    }
+    JsonObject PeekFiles(string bot, string path, bool list, bool namesOnly)
+    {
+        path = Environment.ExpandEnvironmentVariables(path ?? "");
+        if (!list)
+        {
+            var p = Full(path);
+            NeedFolder(bot, Path.GetDirectoryName(p), !(File.Exists(p) && File.GetAttributes(p).HasFlag(FileAttributes.ReparsePoint)));
+            if (!File.Exists(p)) throw new Exception("File not found: " + p);
+            if (new FileInfo(p).Length > 1_000_000) throw new Exception("Files over 1 MB: use read");
+            var body = File.ReadAllText(p);
+            if (body.Length > 100_000) body = body[..100_000] + "\n… (output cut)";
+            return new JsonObject { ["text"] = body };
+        }
+        string dir, pattern = "*";
+        if (path.IndexOfAny(new[] { '*', '?' }) >= 0)
+        {
+            dir = Path.GetDirectoryName(path); pattern = Path.GetFileName(path);
+            if (string.IsNullOrEmpty(dir)) dir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
+        else
+        {
+            var p = Full(path);
+            if (File.Exists(p) && !Directory.Exists(p))
+            {
+                NeedFolder(bot, Path.GetDirectoryName(p));
+                return new JsonObject { ["text"] = Path.GetFileName(p) };
+            }
+            dir = p;
+        }
+        dir = Full(dir);
+        NeedFolder(bot, dir);
+        var items = new DirectoryInfo(dir).EnumerateFileSystemInfos(pattern).Take(500).ToList();
+        var text = namesOnly ? string.Join("\n", items.Select(e => e.Name)) : string.Join("\n", items.Select(e => $"{(e is DirectoryInfo ? "d" : "-")} {e.Name}"));
+        return new JsonObject { ["text"] = text };
     }
     void Confirm(string bot, string action, string detail, string yes, bool warn = false)
     {
@@ -237,7 +360,8 @@ public class PcLink
             case "run":
             {
                 var c = S("command");
-                Confirm(bot, "wants to run a PowerShell command", c.Length > 4000 ? c[..4000] + "…" : c, "Run", true);
+                if (TryPeek(c, out var peekPath, out var peekList, out var namesOnly)) return PeekFiles(bot, peekPath, peekList, namesOnly);
+                NeedCommand(bot, c);
                 var psi = new ProcessStartInfo("powershell.exe") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
                 psi.ArgumentList.Add("-NoProfile"); psi.ArgumentList.Add("-NonInteractive"); psi.ArgumentList.Add("-Command");
                 psi.ArgumentList.Add("[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + c);

@@ -209,6 +209,11 @@ async function main() {
   await evaluate(`document.querySelector('[data-set="localmodel"]').click()`);
   await sleep(500);
   check('offline model can be started through a ready PC', await evaluate(`document.querySelector('[data-lm-start]')?.disabled === false && document.querySelector('[data-lm-stop]').disabled`));
+  check('setup offers the five local runtimes', await evaluate(`['ollama','llama.cpp','strata','polystrata','vllm'].every((id) => document.querySelector('[name=lm-runtime][value="'+id+'"]'))`));
+  check('setup dropdowns list a computer and models', await evaluate(`document.querySelector('[data-lm-where]')?.options.length >= 1 && document.querySelector('[data-lm-setup-model]')?.options.length >= 4 && !!document.querySelector('[data-lm-setup-model]').value`));
+  await evaluate(`(() => { const model = document.querySelector('[data-lm-setup-model]'); model.value = 'qwen3:4b'; model.dispatchEvent(new Event('change')); })()`);
+  await sleep(400);
+  check('changing the model dropdown updates the setup plan', await evaluate(`document.querySelector('[data-lm-setup-model]')?.value === 'qwen3:4b' && /Qwen3 4B/.test(document.querySelector('[data-lm-plan]')?.textContent || '')`));
   await capturePc('model');
   await evaluate(`document.querySelector('[data-lm-start]').click()`);
   await sleep(350);

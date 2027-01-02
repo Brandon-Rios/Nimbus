@@ -543,22 +543,41 @@ export function providerModal(id) {
 function localModelModal({ setup = false } = {}) {
     const el = modal(`<div class="modal-head"><h2>Local model host</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div>
     <p class="lm-status">Loading…</p>
+    <section class="lm-setup pc-settings">
+      <div class="pc-box">
+        <div class="pc-row"><strong class="pc-fill">Set up a model</strong><button class="btn small" data-lm-setup-refresh>Refresh</button></div>
+        <p class="muted small">Pick the app and the computer. Nimbus installs it, downloads a model that can use tools, starts it and connects it. The first download can take a while.</p>
+        <div class="lm-runtimes" data-lm-runtimes></div>
+        <div class="pc-row lm-actions">
+          <select aria-label="Computer to run the model" class="pc-fill" data-lm-where><option value="server">This server</option></select>
+          <select aria-label="Model to download" class="pc-fill" data-lm-setup-model><option value="">Loading models…</option></select>
+        </div>
+        <p class="muted small" data-lm-hw></p>
+        <p class="muted small" data-lm-plan></p>
+        <pre class="lm-cmd" data-lm-cmd hidden></pre>
+        <div class="row" style="gap:8px;margin-top:8px">
+          <button class="btn primary" data-lm-setup-go>Set up</button>
+          <button class="btn" data-lm-setup-copy hidden>Copy command</button>
+        </div>
+        <small data-lm-setup-info role="status"></small>
+      </div>
+    </section>
     <label class="toggle-row lm-only"><span class="p-icon" style="width:34px;height:34px;background:#1f5b46">${ICON.lock}</span>
       <span class="m-text"><b>Local models only</b><span class="lm-only-note">No bot or helper uses a cloud model. No Claude account needed.</span></span>
       <input type="checkbox" class="switch" id="lm-only" disabled></label>
     <div class="lm-only-more" hidden></div>
     <section class="lm-control pc-settings" hidden>
       <div class="pc-box">
-        <div class="pc-row"><strong class="pc-fill">PolyStrata on Windows</strong><button class="btn small" data-lm-refresh>Refresh</button></div>
+        <div class="pc-row"><strong class="pc-fill">Start and stop the model</strong><button class="btn small" data-lm-refresh>Refresh</button></div>
         <div class="pc-row lm-actions">
-          <select aria-label="Windows PC running PolyStrata" class="pc-fill" data-lm-pc></select>
+          <select aria-label="Computer running the model" class="pc-fill" data-lm-pc></select>
           <button class="btn primary" data-lm-start disabled>Start host</button>
           <button class="btn" data-lm-stop disabled>Stop host</button>
         </div>
         <small data-lm-info role="status">Checking linked PCs…</small>
         <details><summary>Set up host control</summary>
           <ol><li>Install the latest Windows client on the model PC and link it in Settings → Your PC.</li>
-          <li>Open the Nimbus app on that PC and go to <b>Settings → Your PC</b>. Press <b>Choose…</b> next to PolyStrata launcher and select your shortcut, batch file or executable.</li>
+          <li>Open the Nimbus app on that PC and go to <b>Settings → Your PC</b>. Press <b>Choose…</b> next to Model launcher and select your shortcut, batch file or executable. Setup writes this for you when it can.</li>
           <li>Keep Nimbus running with PC access on. Use the PC’s LAN IP or computer name as the saved host address.</li></ol>
           <p>Close any manually started model once before using Start host. Stop host ends only the launcher and processes Nimbus started, leaving Windows on.</p>
         </details>
@@ -628,22 +647,24 @@ function localModelModal({ setup = false } = {}) {
     const control = $('.lm-control', el), picker = $('[data-lm-pc]', el), note = $('[data-lm-info]', el);
     const start = $('[data-lm-start]', el), stop = $('[data-lm-stop]', el);
     let devices = [], sending = false;
+    const serverPc = () => ({ id: 'server', name: 'This server', online: true, modelControl: last?.managed || '' });
     function modelButtons() {
-        const pc = devices.find(p => String(p.id) === picker.value);
+        const id = picker.value;
+        const pc = id === 'server' ? serverPc() : devices.find(p => String(p.id) === id);
         const ready = pc?.online && pc.modelControl === 'ready';
         const running = pc?.online && pc.modelControl === 'running';
         start.disabled = sending || !ready || last?.configuredUp || last?.keyRejected;
         stop.disabled = sending || !running;
-        picker.disabled = sending || !devices.length;
+        picker.disabled = sending;
         if (sending)
             return;
-        note.textContent = !pc ? 'Link the Windows model PC to enable controls.'
-            : !pc.online ? 'Open Nimbus on the model PC and resume PC access.'
-                : !pc.modelControl ? 'Update the Windows client on this PC to enable host controls.'
+        note.textContent = !pc ? 'Set up a model above, or link the Windows model PC.'
+            : id !== 'server' && !pc.online ? 'Open Nimbus on the model PC and resume PC access.'
+                : id !== 'server' && !pc.modelControl ? 'Update the Windows client on this PC to enable host controls.'
                     : pc.modelControl === 'setup' ? 'Choose its launcher in the Nimbus app on this PC: Settings → Your PC.'
                         : running ? (last?.configuredUp ? 'Running under Nimbus.' : 'Launcher running. The model may still be loading.')
-                            : last?.configuredUp || last?.keyRejected ? 'This host is already responding outside Nimbus. Stop it on the PC before switching to Nimbus control.'
-                                : 'Ready to start PolyStrata on the selected PC.';
+                            : last?.configuredUp || last?.keyRejected ? 'This host is already responding outside Nimbus. Stop it before switching to Nimbus control.'
+                                : 'Ready to start the model on the selected computer.';
     }
     async function refreshDevices() {
         if (!el.isConnected || control.hidden || sending)
@@ -653,9 +674,10 @@ function localModelModal({ setup = false } = {}) {
             if (sending)
                 return;
             const selected = picker.value || localStorage.lmPc;
-            if (JSON.stringify(pcs.map(p => [p.id, p.name])) !== JSON.stringify(devices.map(p => [p.id, p.name])) || !picker.options.length) {
-                picker.replaceChildren(...(pcs.length ? pcs.map(p => new Option(p.name, p.id)) : [new Option('No linked PC', '')]));
-                if (pcs.some(p => String(p.id) === selected))
+            const opts = [...(last?.managed ? [new Option('This server', 'server')] : []), ...pcs.map(p => new Option(p.name, p.id))];
+            if (JSON.stringify([last?.managed, ...pcs.map(p => [p.id, p.name])]) !== JSON.stringify([last?.managed, ...devices.map(p => [p.id, p.name])]) || !picker.options.length) {
+                picker.replaceChildren(...(opts.length ? opts : [new Option('No computer yet', '')]));
+                if ([...picker.options].some(o => o.value === selected))
                     picker.value = selected;
             }
             devices = pcs;
@@ -666,6 +688,118 @@ function localModelModal({ setup = false } = {}) {
             start.disabled = stop.disabled = true;
         }
     }
+    // Guided setup: pick a runtime and a computer, then Nimbus installs and connects it.
+    const runtimesEl = $('[data-lm-runtimes]', el), whereEl = $('[data-lm-where]', el), modelEl = $('[data-lm-setup-model]', el);
+    const hwEl = $('[data-lm-hw]', el), planEl = $('[data-lm-plan]', el), cmdEl = $('[data-lm-cmd]', el), setupInfo = $('[data-lm-setup-info]', el);
+    const setupGo = $('[data-lm-setup-go]', el), setupCopy = $('[data-lm-setup-copy]', el);
+    let setupState = null, setupPick = 'ollama', setupTimer = null, setupBusy = false;
+    function drawSetup() {
+        if (!setupState)
+            return;
+        const hw = setupState.hardware, pcs = setupState.pcs || [];
+        runtimesEl.innerHTML = setupState.runtimes.map((r) => `<label class="lm-host"><input type="radio" name="lm-runtime" value="${esc(r.id)}" ${r.id === setupPick ? 'checked' : ''}><span><b>${esc(r.name)}</b> <span class="muted">${esc(r.blurb)}</span></span></label>`).join('');
+        const where = whereEl.value || 'server';
+        whereEl.replaceChildren(new Option('This server', 'server'), ...pcs.map((p) => new Option(`${p.name}${p.online ? '' : ' (offline)'}`, String(p.id))));
+        whereEl.value = [...whereEl.options].some((o) => o.value === where) ? where : 'server';
+        modelEl.replaceChildren(...(setupState.models || []).map((m) => new Option(`${m.name} · about ${m.diskGb} GB`, m.id)));
+        const plan = setupState.runtimes.find((r) => r.id === setupPick)?.plan;
+        const keepModel = modelEl.dataset.touched ? modelEl.value : '';
+        if (plan && [...modelEl.options].some((o) => o.value === (keepModel || plan.model)))
+            modelEl.value = keepModel || plan.model;
+        const chosen = (setupState.models || []).find((m) => m.id === modelEl.value);
+        const gpu = whereEl.value === 'server' ? (hw.gpu ? `${hw.gpu}, ${hw.vramGb} GB` : 'no NVIDIA card') : (pcs.find((p) => String(p.id) === whereEl.value)?.gpu ? `${pcs.find((p) => String(p.id) === whereEl.value).gpu.name}` : 'GPU unknown until the Windows app reports it');
+        hwEl.textContent = whereEl.value === 'server'
+            ? `${hw.ramGb} GB RAM · ${hw.diskGb} GB free · ${gpu}`
+            : `Linked PC · ${gpu}. Setup asks for permission on that PC.`;
+        planEl.textContent = plan ? `${chosen?.name || plan.modelName}, ${Math.round(plan.context / 1024)}K context, port ${plan.port}. ${plan.warn.join(' ')} ${plan.ok ? '' : plan.reason}` : '';
+        const vllm = setupPick === 'vllm';
+        cmdEl.hidden = !vllm;
+        setupCopy.hidden = !vllm;
+        if (vllm)
+            cmdEl.textContent = plan?.command || '';
+        setupGo.textContent = vllm ? 'I’ve started it' : 'Set up';
+        setupGo.disabled = setupBusy || setupState.job?.status === 'running' || (!vllm && plan && !plan.ok);
+        const job = setupState.job;
+        setupInfo.textContent = job ? (job.status === 'running' ? job.step : job.status === 'ok' ? `Ready at ${job.url}` : job.error || job.step) : '';
+        if (job?.status === 'running')
+            setupTimer = setTimeout(loadSetup, 1500);
+        if (job?.status === 'ok')
+            load();
+    }
+    async function loadSetup() {
+        clearTimeout(setupTimer);
+        const q = new URLSearchParams();
+        if (whereEl.value)
+            q.set('where', whereEl.value);
+        if (modelEl.dataset.touched && modelEl.value)
+            q.set('model', modelEl.value);
+        try {
+            setupState = await api('/api/local-models/setup' + (q.size ? `?${q}` : ''));
+            if (el.isConnected)
+                drawSetup();
+        }
+        catch (e) {
+            setupInfo.textContent = e.message === 'not found' ? 'Setup is not available on this server yet. Restart Nimbus, then open Local model host again.' : e.message;
+            if (!whereEl.options.length)
+                whereEl.replaceChildren(new Option('This server', 'server'));
+        }
+    }
+    runtimesEl.addEventListener('change', (e) => { const t = e.target; if (t.name === 'lm-runtime') {
+        setupPick = t.value;
+        modelEl.dataset.touched = '';
+        loadSetup();
+    } });
+    whereEl.onchange = () => loadSetup();
+    modelEl.onchange = () => { modelEl.dataset.touched = '1'; loadSetup(); };
+    $('[data-lm-setup-refresh]', el).onclick = () => loadSetup();
+    setupCopy.onclick = async () => { try {
+        await navigator.clipboard.writeText(cmdEl.textContent);
+        toast('Command copied');
+    }
+    catch {
+        toast('Copy the command from the box');
+    } };
+    setupGo.onclick = async () => {
+        if (setupBusy)
+            return;
+        const runtime = setupPick, where = whereEl.value || 'server', model = modelEl.value;
+        if (runtime === 'vllm') {
+            setupBusy = true;
+            setupGo.disabled = true;
+            setupInfo.textContent = 'Looking for vLLM…';
+            try {
+                const plan = setupState?.runtimes.find((r) => r.id === 'vllm')?.plan;
+                const url = plan?.url || 'http://127.0.0.1:8000';
+                const r = await api('/api/local-models/test', { method: 'POST', body: { url } });
+                if (!r.ok)
+                    throw new Error(r.steps?.at(-1)?.fix || r.steps?.at(-1)?.text || 'vLLM isn’t answering yet.');
+                await save({ local_model_url: r.url }, 'Connected. Set a bot’s Provider to Local model host to use it.');
+            }
+            catch (e) {
+                setupInfo.textContent = e.message;
+            }
+            finally {
+                setupBusy = false;
+                setupGo.disabled = false;
+            }
+            return;
+        }
+        if (!await askConfirm(`Set up ${setupState?.runtimes.find((r) => r.id === runtime)?.name || runtime} on ${where === 'server' ? 'this server' : 'the selected PC'}? This downloads software and a model.`, { ok: 'Set up' }))
+            return;
+        setupBusy = true;
+        setupGo.disabled = true;
+        try {
+            setupState = { ...setupState, ...(await api('/api/local-models/setup', { method: 'POST', body: { runtime, where, model } })) };
+            await loadSetup();
+        }
+        catch (e) {
+            setupInfo.textContent = e.message;
+        }
+        finally {
+            setupBusy = false;
+        }
+    };
+    loadSetup();
     picker.onchange = () => { localStorage.lmPc = picker.value; modelButtons(); };
     $('[data-lm-refresh]', el).onclick = async () => {
         try {
@@ -679,11 +813,11 @@ function localModelModal({ setup = false } = {}) {
         if (sending || !last?.configured)
             return;
         const pc = picker.value, url = last.configured;
-        if (action === 'stop' && !await askConfirm('Stop the PolyStrata launcher and its child processes? Active model requests will be interrupted. Windows stays on.', { ok: 'Stop host' }))
+        if (action === 'stop' && !await askConfirm('Stop the model and its child processes? Active model requests will be interrupted.', { ok: 'Stop host' }))
             return;
         sending = true;
         modelButtons();
-        note.textContent = action === 'start' ? 'Starting PolyStrata…' : 'Stopping PolyStrata…';
+        note.textContent = action === 'start' ? 'Starting the model…' : 'Stopping the model…';
         try {
             await api('/api/local-models/control', { method: 'POST', body: { pc, action, url } });
             toast(action === 'start' ? 'Launcher started. The model may take a few minutes to load.' : 'Stop request delivered.');
@@ -868,7 +1002,7 @@ function localModelModal({ setup = false } = {}) {
         last = s;
         drawOnly(s);
         drawOptions(s);
-        control.hidden = !s.configured;
+        control.hidden = !s.configured && !s.managed;
         if (!control.hidden)
             refreshDevices();
         if (!host?.switching)
@@ -1484,8 +1618,9 @@ function thisPc(box) {
             const s = await desktop(op, more), html = `<div class="pc-row pc-heading"><strong class="pc-fill">This PC</strong><span>${esc(s.name)}</span></div><div class="pc-box">
         ${s.linked ? row('Bots may use this PC', s.paused ? 'Paused. Bots can’t use this PC.' : esc(s.status), sw('pause', !s.paused, 'Bots may use this PC')) : ''}
         ${row('Allowed folders', s.folders ? `${s.folders} saved. Bots use these without asking.` : 'None saved. Bots ask the first time.', s.folders ? btn('forget-folders', 'Forget all') : '')}
+        ${row('Allowed commands', s.commands ? `${s.commands} saved. Bots run these without asking.` : 'None saved. Bots ask the first time, then Always allow remembers that command.', s.commands ? btn('forget-commands', 'Forget all') : '')}
         ${row('Blender, Unreal, WanGP and more', 'Find, install and connect your 3D tools.', '<button class="btn small" data-studio-tab="setup">3D Studio settings</button>')}
-        ${s.linked ? row('PolyStrata launcher', s.launcher === 'setup' ? 'Not chosen. Lets Nimbus start your local AI model.' : 'Chosen. Start it from the local model settings.', btn('launcher', s.launcher === 'setup' ? 'Choose…' : 'Change…')) : ''}
+        ${s.linked ? row('Model launcher', s.launcher === 'setup' ? 'Not chosen. Lets Nimbus start your local AI model.' : 'Chosen. Start it from the local model settings.', btn('launcher', s.launcher === 'setup' ? 'Choose…' : 'Change…')) : ''}
         ${row('Start with Windows', 'Opens Nimbus in the background when you sign in.', sw('startup', s.startup, 'Start with Windows'))}
         ${row('Update automatically', updateNote(s), sw('auto-update', s.autoUpdate, 'Update automatically') + updateButton(s))}
         ${s.solo ? '' : row('Server address', esc(s.server), btn('server', 'Change…'))}

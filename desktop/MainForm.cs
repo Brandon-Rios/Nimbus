@@ -210,7 +210,7 @@ public partial class MainForm : Form
             cfg.AskedLink = true; cfg.Save();
             BeginInvoke(() =>
             {
-                if (MessageBox.Show(this, "Let your Nimbus bots work on this PC?\n\nYou choose which bots in Server settings → Your PC, and this PC asks you before a bot uses a folder, runs a command or controls the screen. You can pause it any time in Settings → Your PC or from the tray icon.", "Nimbus", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) LinkPc();
+                if (MessageBox.Show(this, "Let your Nimbus bots work on this PC?\n\nYou choose which bots in Server settings → Your PC, and this PC asks you the first time a bot uses a folder or runs a command, and before it controls the screen. You can pause it any time in Settings → Your PC or from the tray icon.", "Nimbus", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) LinkPc();
             });
         };
         // Tell the page it's inside the Windows app, so Server settings can offer one-click linking.
@@ -266,6 +266,7 @@ public partial class MainForm : Form
             cfg.Token = "";
             cfg.AskedLink = false;
             cfg.Folders.Clear();
+            cfg.Commands?.Clear();
             foreach (var g in cfg.Studio.Apps) g.Bots.Clear(); cfg.Studio.Convert.Clear();
             cfg.Server = next;
             cfg.Save();

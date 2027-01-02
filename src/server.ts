@@ -48,6 +48,7 @@ import { getAiUsage, forgetAiUsage } from './aiusage.js';
 import { usageLoginState, startUsageLogin, sendUsageLoginCode, cancelUsageLogin, removeUsageLogin } from './usagelogin.js';
 import { localOnlyStatus, setLocalOnly, startLocalOnly } from './localonly.js';
 import { activeLocalUrl, saveModelOptions, startLocalHosts, testHost, hostModels, switchModel, metrics as localMetrics, status as localStatus, check as checkLocal, scan as scanLocal } from './localhost.js';
+import { setupStatus, startSetup, notePcProgress, controlLocal, localHostState } from './localsetup.js';
 import { registerPages } from './pages.js';
 import { registerUpdates, startUpdates } from './updates.js';
 import { registerAutomation, startAutomation, moods } from './automation.js';
@@ -366,7 +367,7 @@ route('POST', '/api/pc/requests/:id', async (req, res, p) => {
 route('GET', '/api/pc/poll', async (req, res) => {
   const pc = pcAuth(req);
   if (!pc) return json(res, 401, { error: 'This PC isn’t linked (or was removed). Link it again.' });
-  const job = await PC.poll(pc, req.headers['x-nimbus-polystrata'], req.headers['x-nimbus-apps']);
+  const job = await PC.poll(pc, req.headers['x-nimbus-polystrata'], req.headers['x-nimbus-apps'], req.headers['x-nimbus-setup']);
   json(res, 200, { job });
 });
 route('POST', '/api/pc/result', async (req, res) => {
@@ -376,7 +377,7 @@ route('POST', '/api/pc/result', async (req, res) => {
 });
 route('POST', '/api/pc/progress', async (req, res) => {
   const pc = pcAuth(req); if (!pc) return json(res, 401, { error: 'not linked' });
-  const b = await body(req); Apps.progress(pc, b.id, b.message); json(res, 200, { ok: true });
+  const b = await body(req); Apps.progress(pc, b.id, b.message); notePcProgress(pc, b.id, b.message); json(res, 200, { ok: true });
 });
 // Big files between here and a linked PC (pcapps.js hands out one-time tickets).
 for (const m of ['GET', 'POST']) route(m, '/api/pc/blob/:id', (req, res, p) => { const pc = pcAuth(req); return pc ? Apps.blobRoute(req, res, pc, p.id) : json(res, 401, { error: 'not linked' }); });
@@ -739,7 +740,7 @@ route('GET', '/api/models', async (req, res, p, url) => {
   json(res, 200, await getModels(claudeEnv().CLAUDE_CODE_OAUTH_TOKEN || null, ''));
 });
 // Local model hosts (localhost.js): what is found and in use, re-check now, scan the network.
-route('GET', '/api/local-models', (req, res) => json(res, 200, { ...localStatus(), only: localOnlyStatus() }));
+route('GET', '/api/local-models', (req, res) => json(res, 200, { ...localStatus(), only: localOnlyStatus(), managed: localHostState() }));
 // Local models only: { on, move } (move: cloud bots switch to the host, and back when it is turned off). Cloud runs under way are stopped.
 route('PUT', '/api/local-models/only', async (req, res) => {
   const { on, move = true, smartApprove } = await body(req);
@@ -765,10 +766,22 @@ route('POST', '/api/local-models/control', async (req, res) => {
   const current = localStatus();
   if (!current.configured || current.configured !== url)
     return json(res, 409, { error: 'The saved host changed. Reopen Local model host.' });
+  if (!pc || pc === 'server' || pc === '0') {
+    try { const result = await controlLocal(action); json(res, 200, result); checkLocal().catch(() => {}); }
+    catch (e) { json(res, e.status || 409, { error: e.message }); }
+    return;
+  }
   const result = await PC.controlModel(Number(pc), action, current.configured, current.configuredUp || current.keyRejected);
   if (!result.ok) return json(res, 409, { error: result.error || 'The model command failed.' });
   json(res, 200, { state: result.state });
   checkLocal().catch(() => {});
+});
+route('GET', '/api/local-models/setup', (req, res, _p, url) => json(res, 200, { ...setupStatus({ where: url.searchParams.get('where') || 'server', model: url.searchParams.get('model') || '' }), local: localHostState() }));
+route('POST', '/api/local-models/setup', async (req, res) => {
+  if (!loggedIn(req)) return json(res, 403, { error: 'Sign in to set up a local model.' });
+  const { runtime = '', where = 'server', model = '' } = await body(req);
+  try { json(res, 200, await startSetup(String(runtime), String(where), String(model))); }
+  catch (e) { json(res, e.status || 400, { error: e.message }); }
 });
 // Which of the host's installed models is loaded (PolyStrata), and switching to another: { url, model, bot? } (bot: set to that model once it is loaded). The switch goes on in the background.
 route('GET', '/api/local-models/switch', async (req, res) => json(res, 200, await hostModels()));

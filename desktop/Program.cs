@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace NimbusDesktop;
 
 // Settings in %APPDATA%\Nimbus\config.json: server address, this PC's link token, and the folders
-// you've allowed each bot to use.
+// and commands you've allowed each bot to use.
 public class Config
 {
     public string Server { get; set; } = "";
@@ -17,6 +17,7 @@ public class Config
     public bool Solo { get; set; }          // Nimbus runs on this PC (Solo.cs) instead of a server you connect to
     public string SoloPassword { get; set; } = ""; // the window's sign-in for that local server
     public List<FolderGrant> Folders { get; set; } = new();
+    public List<CommandGrant> Commands { get; set; } = new();
     public StudioSettings Studio { get; set; } = new(); // 3D apps bots may use (DesktopSettings.cs)
     public Dictionary<string, int[]> Windows { get; set; } = new(); // where each separate window was: x, y, width, height, maximized (FloatWindow.cs)
     public Dictionary<string, string> Pins { get; set; } = new(); // host -> SHA-256 of its self-signed certificate
@@ -58,6 +59,7 @@ public static class Pins
     }
 }
 public class FolderGrant { public string Bot { get; set; } = ""; public string Path { get; set; } = ""; }
+public class CommandGrant { public string Bot { get; set; } = ""; public string Command { get; set; } = ""; }
 
 static class Program
 {

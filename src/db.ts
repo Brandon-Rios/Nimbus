@@ -93,8 +93,10 @@ function pcSection(bot, remote) {
 - You can work on the user's own Windows PC: node ${BIN}/pc.mjs (run with no args for help).
   Files: ls, read (copies into ./pc/), write, open. Commands: run "<PowerShell>". Screen: screenshot (open the
   saved image with Read), click x y, type, key, scroll; coordinates are the screenshot's.
-- The user is asked on the PC before you use a folder, run a command or control the screen. A "didn't allow"
-  error is their answer: don't retry; say what you need in chat. Take a screenshot after each screen action to check it.
+- To look at files, use ls and read. They ask once per folder. Use run only when you need a real PowerShell command.
+- The user is asked on the PC the first time you use a folder or run a command, and before you control the screen.
+  Always allow is remembered. A "didn't allow" error is their answer: don't retry; say what you need in chat.
+  Take a screenshot after each screen action to check it.
 - Use it only when the task needs the PC. Prefer files and commands over clicking when they can do the job.
 `;
 }

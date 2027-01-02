@@ -10,10 +10,23 @@ Nimbus works with the common ones:
 | **LM Studio** | 0.4.1 or newer | 1234 |
 | **llama.cpp** (`llama-server`) | builds from 2026 | 8080 |
 | **vLLM** | recent releases | 8000 |
+| **Strata** | any | 8080 |
 | **PolyStrata** | any | 8080 |
 | **LiteLLM** | any | 4000 |
 
 Any other server works too if it has Anthropic's API (`/v1/models` and `/v1/messages`).
+
+## Set it up from Nimbus
+
+Open **Settings → Local model host → Set up a model**. Pick **Ollama**, **llama.cpp**, **Strata**, **PolyStrata** or **vLLM**, then pick **This server** or a linked Windows PC.
+
+Nimbus reads the graphics card, memory and free disk, and recommends a model that can use tools with at least 32K context. Press **Set up**. On a linked PC, that PC asks you to allow the install. Nimbus downloads the app and the model, starts the host on the network, tests it and saves it.
+
+- **Ollama**, **llama.cpp**, **Strata** and **PolyStrata** can be installed this way.
+- **vLLM** is not installed for you. Copy the command Nimbus writes, start it on the GPU machine, then press **I've started it**.
+- After setup, **Start host** and **Stop host** work for the host Nimbus started, on this server or the linked PC.
+
+You can still connect a host you started yourself, below.
 
 ## 1. Set up your app
 
@@ -57,6 +70,10 @@ Bots with their own computer connect from the machine that runs those computers,
 ```bash
 vllm serve <model> --host 0.0.0.0 --max-model-len 32768
 ```
+
+### Strata
+
+On Windows, clone [Strata](https://github.com/Niko1221/Strata) and run `START-HERE.bat`. Make it listen on the network if Nimbus is on another computer.
 
 ### PolyStrata and LiteLLM
 

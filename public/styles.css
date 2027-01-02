@@ -2250,6 +2250,12 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offs
 .lm-check li::before { margin-right:6px; }
 .lm-check li.ok::before { content:'✓'; color:#34c759; } .lm-check li.bad::before { content:'✗'; color:#ff453a; } .lm-check li.run::before { content:'…'; }
 .lm-check li span { display:block; color:var(--muted); font-size:12px; margin:2px 0 0 18px; }
+.lm-setup { margin:8px 0 14px; }
+.lm-setup [hidden] { display:none !important; }
+.lm-setup .lm-actions { margin: 12px 0; gap: 8px; }
+.lm-setup .lm-actions select { background: var(--bg); color: var(--text); border: 1px solid var(--line-strong); padding: 9px; border-radius: 9px; font: inherit; min-width: 0; }
+.lm-runtimes { display:grid; gap:6px; margin:8px 0; }
+.lm-cmd { white-space:pre-wrap; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 10px; font-size:12px; margin:8px 0 0; }
 /* Help: the user guide (help.js) */
 .help-page { display:grid; grid-template-columns:220px minmax(0, 760px); gap:32px; padding:24px 28px 60px; margin:0 auto; max-width:1040px; }
 .help-toc { position:sticky; top:16px; align-self:start; display:flex; flex-direction:column; gap:2px; }

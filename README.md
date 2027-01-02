@@ -68,7 +68,7 @@ Everything is on the [latest release page](https://github.com/Brandon-Rios/nimbu
   ([guide](docs/guide/3d-studio.md))
 - Tools: change journal (undo for file edits), plan-first mode, model routing
 - Apps: Android (`android/`, with approvals and a status widget) and Windows (`desktop/`, with an optional link that
-  lets chosen bots use your PC, asking you per folder, command and screen)
+  lets chosen bots use your PC, asking you the first time per folder or command, and before screen control)
 - Voice dictation transcribed on your own server (whisper.cpp), file and image attachments, bots that message each other
 
 **New here?** Read the [user guide](docs/guide/index.md). It's also under **Help** in the app.
@@ -264,8 +264,9 @@ tags and captions, the most common tags sit above the grid as filters, and the v
 
 ### Local model hosts
 
-**Settings → Local model host** runs Claude bots on an Anthropic-compatible server instead, such as PolyStrata or
-LiteLLM, on this machine or another one on your network.
+**Settings → Local model host** runs Claude bots on an Anthropic-compatible server instead, such as Ollama,
+llama.cpp, Strata, PolyStrata, vLLM or LiteLLM, on this machine or another one on your network.
+**Set up a model** installs Ollama, llama.cpp, Strata or PolyStrata, or writes the vLLM start command.
 
 - **Scan network** checks this server and its local networks (private /24 ranges) on ports 8080, 4000, 8000, 11434
   and 1234. A host only counts if it lists models and answers Anthropic-style `/v1/messages`; OpenAI-only servers are skipped.

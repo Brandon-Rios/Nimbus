@@ -1,6 +1,6 @@
 # Nimbus PC: lets your Nimbus bots work on this Windows PC, with your OK on this screen.
-# It connects out to your Nimbus server (nothing listens on this PC) and asks you before a bot
-# touches a folder, runs a command or uses the screen. Close this window to stop all PC access.
+# It connects out to your Nimbus server (nothing listens on this PC) and asks you the first time a bot
+# uses a folder or runs a command, and before it uses the screen. Close this window to stop all PC access.
 #
 #   First run (links the PC: approve it in Nimbus under Server settings -> Your PC):
 #     powershell -ExecutionPolicy Bypass -File nimbus-pc.ps1
@@ -44,10 +44,11 @@ if ($Reset) { Remove-Item $ConfigFile -ErrorAction SilentlyContinue; Write-Host 
 
 function Load-Config {
   if (Test-Path $ConfigFile) { return Get-Content $ConfigFile -Raw | ConvertFrom-Json }
-  return [pscustomobject]@{ server = ''; token = ''; folders = @() }
+  return [pscustomobject]@{ server = ''; token = ''; folders = @(); commands = @() }
 }
 function Save-Config($c) { $c | ConvertTo-Json -Depth 5 | Set-Content -Path $ConfigFile -Encoding UTF8 }
 $Config = Load-Config
+if (-not $Config.PSObject.Properties['commands'] -or $null -eq $Config.commands) { $Config | Add-Member -Force -NotePropertyName commands -NotePropertyValue @() }
 function Sync-Pin {
   if ($Config.server) { try { [NimbusPin]::Host = ([Uri]$Config.server).Host } catch {} }
   if ($Config.PSObject.Properties['pin'] -and $Config.pin) { [NimbusPin]::Pin = $Config.pin }
@@ -134,6 +135,77 @@ function Need-Screen($bot) {
   if ($a -ne 'Yes') { throw "The user didn't allow screen control" }
   $ScreenUntil[$bot] = (Get-Date).AddMinutes(30)
 }
+function Need-Command($bot, $command) {
+  $command = ([string]$command).Trim()
+  foreach ($g in @($Config.commands)) { if ($g.bot -eq $bot -and $g.command -eq $command) { return } }
+  $show = if ($command.Length -gt 1500) { $command.Substring(0, 1500) + '…' } else { $command }
+  $a = Ask "$bot wants to run this PowerShell command on your PC:`n`n$show`n`nYes = always allow this exact command`nNo = allow just this once`nCancel = don't allow" 'YesNoCancel' 'Warning'
+  if ($a -eq 'Cancel') { throw "The user didn't allow the command" }
+  if ($a -eq 'Yes') { $Config.commands = @($Config.commands) + [pscustomobject]@{ bot = $bot; command = $command }; Save-Config $Config }
+}
+# Listing or reading files with PowerShell is folder access. Only a few exact shapes skip the command prompt.
+function Try-Peek($command) {
+  $c = ([string]$command).Trim()
+  if (-not $c -or $c -match '[;&`$(){}<>\r\n]') { return $null }
+  $parts = $c.Split('|')
+  if ($parts.Count -gt 2) { return $null }
+  $namesOnly = $false
+  if ($parts.Count -eq 2) {
+    if ($parts[1] -notmatch '^\s*(%|ForEach-Object|foreach|Select-Object|select)\s+(-ExpandProperty\s+)?Name\s*$') { return $null }
+    $namesOnly = $true
+  }
+  $tokens = @([regex]::Matches($parts[0], '''([^'']*)''|"([^"]*)"|(\S+)') | ForEach-Object { if ($_.Groups[1].Success) { $_.Groups[1].Value } elseif ($_.Groups[2].Success) { $_.Groups[2].Value } else { $_.Groups[3].Value } })
+  if ($tokens.Count -lt 1) { return $null }
+  $cmd = [string]$tokens[0]
+  $list = $cmd -match '^(Get-ChildItem|gci|dir|ls)$'
+  $read = $cmd -match '^(Get-Content|gc|type|cat)$'
+  if (-not $list -and -not $read) { return $null }
+  if ($read -and $namesOnly) { return $null }
+  $found = $null
+  for ($i = 1; $i -lt $tokens.Count; $i++) {
+    $t = [string]$tokens[$i]
+    if ($list -and $t -match '^-Name$') { $namesOnly = $true; continue }
+    if ($list -and $t -match '^-Force$') { continue }
+    if ($t -match '^-(Path|LiteralPath)$' -and $i + 1 -lt $tokens.Count) {
+      if ($null -ne $found) { return $null }
+      $found = [string]$tokens[++$i]; continue
+    }
+    if ($t.StartsWith('-') -or $null -ne $found) { return $null }
+    $found = $t
+  }
+  if (-not $found) { if ($list) { $found = $env:USERPROFILE } else { return $null } }
+  return @{ path = $found; list = [bool]$list; namesOnly = $namesOnly }
+}
+function Peek-Files($bot, $peek) {
+  $path = [Environment]::ExpandEnvironmentVariables([string]$peek.path)
+  if (-not $peek.list) {
+    $p = Full $path
+    Need-Folder $bot (Split-Path $p)
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "File not found: $p" }
+    if ((Get-Item -LiteralPath $p).Length -gt 1MB) { throw 'Files over 1 MB: use read' }
+    $body = [IO.File]::ReadAllText($p)
+    if ($body.Length -gt 100000) { $body = $body.Substring(0, 100000) + "`n… (output cut)" }
+    return @{ text = $body }
+  }
+  $pattern = '*'
+  if ($path -match '[*?]') {
+    $dir = Split-Path $path
+    $pattern = Split-Path $path -Leaf
+    if (-not $dir) { $dir = $env:USERPROFILE }
+  } else {
+    $p = Full $path
+    if ((Test-Path -LiteralPath $p -PathType Leaf) -and -not (Test-Path -LiteralPath $p -PathType Container)) {
+      Need-Folder $bot (Split-Path $p)
+      return @{ text = [IO.Path]::GetFileName($p) }
+    }
+    $dir = $p
+  }
+  $dir = Full $dir
+  Need-Folder $bot $dir
+  $items = @(Get-ChildItem -LiteralPath $dir -Filter $pattern -Force | Select-Object -First 500)
+  $text = if ($peek.namesOnly) { ($items | ForEach-Object { $_.Name }) -join "`n" } else { ($items | ForEach-Object { "$(if ($_.PSIsContainer) { 'd' } else { '-' }) $($_.Name)" }) -join "`n" }
+  return @{ text = $text }
+}
 
 # ---------- keyboard ----------
 $VK = @{ enter = 0x0D; return = 0x0D; tab = 0x09; esc = 0x1B; escape = 0x1B; space = 0x20; backspace = 0x08; delete = 0x2E; del = 0x2E; insert = 0x2D
@@ -198,8 +270,9 @@ function Do-Job($job) {
     }
     'run' {
       $cmd = [string]$a.command
-      $show = if ($cmd.Length -gt 1500) { $cmd.Substring(0, 1500) + '…' } else { $cmd }
-      if ((Ask "$bot wants to run this PowerShell command on your PC:`n`n$show`n`nRun it?" 'YesNo' 'Warning') -ne 'Yes') { throw "The user didn't allow the command" }
+      $peek = Try-Peek $cmd
+      if ($peek) { return Peek-Files $bot $peek }
+      Need-Command $bot $cmd
       $j = Start-Job -ScriptBlock { param($c) Set-Location $env:USERPROFILE; Invoke-Expression $c 2>&1 | Out-String -Width 200 } -ArgumentList $cmd
       if (-not (Wait-Job $j -Timeout 300)) { Stop-Job $j; Remove-Job $j -Force; throw 'The command ran over 5 minutes and was stopped' }
       $out = Receive-Job $j 2>&1 | Out-String; Remove-Job $j -Force

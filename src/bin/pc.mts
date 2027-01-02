@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Work on the user's Windows PC through the Nimbus PC helper. The user is asked on the PC before
-// you touch a folder, run a command or use the screen; a "no" comes back as an error: don't retry, ask in chat.
+// Work on the user's Windows PC through the Nimbus PC helper. The user is asked on the PC the first time
+// you touch a folder or run a command, and before you use the screen; a "no" comes back as an error: don't retry, ask in chat.
+// To look at files, use ls and read. Use run only for a real PowerShell command.
 // Only works inside a Nimbus bot run, for bots allowed in Server settings → Your PC.
 import path from 'node:path';
 const HELP = `Usage: node pc.mjs <command> [args]   (add --pc <name> to pick a PC when several are linked)
   list                         linked PCs and whether they're online
   info                         PC name, user, screens, and folders you've been allowed
-  ls <folder>                  list a folder, e.g. ls "C:\\Users\\me\\Documents"
+  ls <folder>                  list a folder, e.g. ls "C:\\Users\\me\\Documents" (asks once per folder)
   read <file>                  copy a file from the PC into your workspace (./pc/); prints the local path
   write <local-file> <pc-path> copy a file from your workspace to the PC (pc-path = folder or full file path)
   open <path-or-url>           open a file, folder or web address on the PC for the user

@@ -29,6 +29,7 @@ static class Setup
             {
                 cfg.Token = "";
                 cfg.Folders.Clear();
+                cfg.Commands?.Clear();
                 cfg.AskedLink = false;
             }
             cfg.Solo = solo;

@@ -18,13 +18,14 @@ const modelStates = new Map();
 export type PcApp = { id: string; name: string; open: boolean; auto?: boolean };
 export type PcStudio = { apps: PcApp[]; gpu: { name: string; total: number; free: number } | null; convert: boolean; craftFolder: string };
 const studioStates = new Map<number, PcStudio>(); // pc id -> the 3D apps its owner allowed, whether each is open, its GPU
+const setupStates = new Map<number, boolean>(); // pc id -> the Windows app can install a local model
 const online = new Map(); // pc id -> last poll time (ms)
 
 export const CMDS = new Set(['info', 'ls', 'read', 'write', 'run', 'screenshot', 'click', 'move', 'type', 'key', 'scroll', 'open']);
 export function pcBots() { return String(getSetting('pc_bots', 'NIMBUS_PC_BOTS') || '').split(/[\s,]+/).filter(Boolean); }
 export function pcList() {
   return q('SELECT id, name, created_at, last_seen FROM pcs ORDER BY id').all()
-    .map((p) => ({ ...p, modelControl: modelStates.get(p.id) || null, studio: studioStates.get(p.id) || null, online: Date.now() - (online.get(p.id) || 0) < 60_000 }));
+    .map((p) => ({ ...p, modelControl: modelStates.get(p.id) || null, modelSetup: !!setupStates.get(p.id), studio: studioStates.get(p.id) || null, online: Date.now() - (online.get(p.id) || 0) < 60_000 }));
 }
 export function newCode() {
   const code = String(crypto.randomInt(100000, 1000000));
@@ -88,10 +89,11 @@ export function readStudio(header): PcStudio | null {
       gpu: j.gpu?.total ? { name: String(j.gpu.name || 'GPU').slice(0, 80), total: n(j.gpu.total), free: n(j.gpu.free) } : null, convert: j.convert === true, craftFolder: typeof j.craftFolder === 'string' && j.craftFolder.length <= 300 && !/[\x00-\x1f"%]/.test(j.craftFolder) ? j.craftFolder : '' };
   } catch { return null; }
 }
-export function poll(pc, modelState, studio = null) {
+export function poll(pc, modelState, studio = null, setup = '') {
   const seen = readStudio(studio); if (seen) studioStates.set(pc.id, seen); else studioStates.delete(pc.id);
   if (['setup', 'ready', 'running'].includes(modelState)) modelStates.set(pc.id, modelState);
   else modelStates.delete(pc.id);
+  if (setup === '1') setupStates.set(pc.id, true); else setupStates.delete(pc.id);
   online.set(pc.id, Date.now());
   q('UPDATE pcs SET last_seen=unixepoch() WHERE id=?').run(pc.id);
   const qu = queues.get(pc.id) || [];
@@ -119,16 +121,24 @@ export function controlModel(pcId, action, configured, up) {
   if (!['start', 'stop'].includes(action) || !configured) throw Object.assign(new Error('Invalid model action or missing host.'), { status: 400 });
   if (!pc?.online || !pollers.has(pcId)) throw Object.assign(new Error('PC is offline or busy. Open Nimbus on that PC and try again.'), { status: 409 });
   if (pc.modelControl !== (action === 'start' ? 'ready' : 'running'))
-    throw Object.assign(new Error('Check the PolyStrata launcher and refresh its status.'), { status: 409 });
+    throw Object.assign(new Error('Check the model launcher and refresh its status.'), { status: 409 });
   if (action === 'start' && up) throw Object.assign(new Error('A model is already answering at this address.'), { status: 409 });
   const host = new URL(configured).hostname.replace(/^\[|\]$/g, '');
   return sendJob(pcId, { cmd: 'model-control', args: { action, host } }, 15000);
 }
 
+// Install and start a local model on a linked PC. The Windows app asks its owner, then runs a built-in recipe.
+export function setupModel(pcId, args) {
+  const pc = pcList().find(p => p.id === pcId);
+  if (!pc?.online || !pollers.has(pcId)) throw Object.assign(new Error('PC is offline or busy. Open Nimbus on that PC and try again.'), { status: 409 });
+  if (!pc.modelSetup) throw Object.assign(new Error('Update the Nimbus Windows app on that PC to set up a model from here.'), { status: 409 });
+  return sendJob(pcId, { cmd: 'model-setup', args }, 3 * 60 * 60_000);
+}
+
 // A bot's request. Waits for the PC (including the time you take to answer its prompt).
 export function sendJob(pcId, job, timeoutMs = 6 * 60_000, id = crypto.randomBytes(8).toString('hex')) {
   const full = { id, ...job };
-  return new Promise<{ok:boolean;error?:string;data?:string;ext?:string;saved?:unknown;state?:string;out?:string;code?:number;replies?:any[];status?:number;body?:string;blob?:string}>((resolve) => {
+  return new Promise<{ok:boolean;error?:string;data?:string;ext?:string;saved?:unknown;state?:string;out?:string;code?:number;replies?:any[];status?:number;body?:string;blob?:string;url?:string;key?:string}>((resolve) => {
     // A job nobody waits for any more must not run later, when the PC wakes up.
     const timer = setTimeout(() => { pending.delete(id); const left = (queues.get(pcId) || []).filter((j) => j.id !== id); if (left.length) queues.set(pcId, left); else queues.delete(pcId); resolve({ ok: false, error: 'The PC didn’t answer in time (asleep, Nimbus PC closed, or the prompt wasn’t answered).' }); }, timeoutMs);
     pending.set(id, { resolve, timer, pc: pcId });

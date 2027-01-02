@@ -53,7 +53,7 @@ public partial class MainForm
         return new JsonObject
         {
             ["name"] = Environment.MachineName, ["craftFolder"] = pc.Studio.CraftFolder, ["scanned"] = found != null, ["scanning"] = scanning is { IsCompleted: false }, ["tools"] = tools, ["wangp"] = pc.Studio.Wan.State(),
-            ["linked"] = !string.IsNullOrEmpty(cfg.Token), ["status"] = pc.Status, ["paused"] = cfg.PcPaused, ["folders"] = cfg.Folders.Count, ["startup"] = startWithWindows, ["autoUpdate"] = cfg.AutoUpdate, ["version"] = Updater.Current,
+            ["linked"] = !string.IsNullOrEmpty(cfg.Token), ["status"] = pc.Status, ["paused"] = cfg.PcPaused, ["folders"] = cfg.Folders.Count, ["commands"] = cfg.Commands?.Count ?? 0, ["startup"] = startWithWindows, ["autoUpdate"] = cfg.AutoUpdate, ["version"] = Updater.Current,
             ["latest"] = updater?.Latest ?? "", ["restart"] = updater?.Ready == true, ["update"] = updater?.State(), ["solo"] = cfg.Solo, ["server"] = cfg.Server, ["launcher"] = ModelLauncher.State(cfg),
         };
     }
@@ -116,6 +116,7 @@ public partial class MainForm
                 wan.Stop(); wan.Set(S("key"), S("value")); return null; // it reads them the next time it starts
             case "pause": if (cfg.PcPaused != on) TogglePc(); return null;
             case "forget-folders": lock (cfg) cfg.Folders.Clear(); cfg.Save(); return null;
+            case "forget-commands": lock (cfg) { cfg.Commands ??= new(); cfg.Commands.Clear(); } cfg.Save(); return null;
             case "startup": SetStartup(on); return null;
             case "auto-update": cfg.AutoUpdate = on; cfg.Save(); return null;
             case "update": BeginInvoke(UpdateNow); await Task.Delay(150); return null;
