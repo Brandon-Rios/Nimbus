@@ -10,11 +10,11 @@ Nimbus for Linux, Windows and Android.
 
 ## What's new
 
-- **Grok bots:** use your Grok plan next to Claude, ChatGPT and Gemini. Install the Grok CLI on your server, sign in under Settings → Grok plan, then pick Grok for any bot. They always run in the sandbox. [Set it up](https://github.com/Brandon-Rios/Nimbus/blob/main/README.md#ai-providers)
-- **Grok usage:** your plan's limit shows in the usage strip and on the Usage page, like the others.
-- **Disconnect a provider:** ChatGPT, Gemini and Grok now have a **Disconnect** button in Settings. It signs out on the server and moves their bots to Claude.
-- **Tune your local model:** set thinking, temperature, top P, top K, the context limit and the longest reply under Settings → Local model host → Model settings.
-- **Small local models get further:** on a model with a small context, a big file is now read in parts. Before, one file could end the task.
+- **Separate windows:** open any section or chat in its own window and put it on any monitor. Point at it in the sidebar and click the window icon, or press **Ctrl+Alt+O** in a chat. A bar at the bottom lists your windows and can dock them inside Nimbus. [How it works](https://github.com/Brandon-Rios/Nimbus/blob/main/docs/guide/chats.md#floating-windows)
+- **Windows app:** each window has its own taskbar button and stays open when you close the main window to the tray. App updates wait until you close them.
+- **Connectors for ChatGPT, Gemini and Grok bots:** plugins and custom connectors you switch on for a bot now work there too, and your **Ask first** rules apply. Grok needs the sandbox for this. Connectors from your Claude account still work only on Claude.
+- **New message-sent sound:** louder and shorter.
+- **Usage strip:** the limits now sit next to the model name instead of at the far right.
 
 **Coming from a version before 2.11.1 and using bot computers?** After updating Nimbus, press **Update computers** in Settings → Bot computers. Files and sign-ins stay. Programs installed outside a bot's home folder need to be installed again. From before 2.11.0, also run the setup command from Settings → Bot computers again on their machine.
 
