@@ -22,7 +22,7 @@ export const SOUNDS = {
     made: { group: 'replies', label: 'Picture, video or model ready', notes: [[FS5, 0, .3, .34], [A5, .09, .3, .34], [B5, .18, .3, .32], [D6, .27, 1.3, .36]], pad: [[D4, .1, 1.3, .1]] },
     ask: { group: 'alerts', label: 'A bot needs you', notes: [[B4, 0, .35, .46], [E5, .13, .6, .5], [B4, .52, .35, .4], [E5, .65, 1.1, .46]] },
     failed: { group: 'alerts', label: 'Something failed', notes: [[FS4, 0, .35, .5], [D4, .16, 1, .56]], pad: [[A3, .05, 1, .16]] },
-    send: { group: 'touches', label: 'Message sent', notes: [[A4, 0, .12, .16], [E5, .05, .3, .15]], air: [900, 3000, 0, .14, .04] },
+    send: { group: 'touches', label: 'Message sent', notes: [[D5, 0, .08, .32], [FS5, .04, .16, .3]] },
     'mic-on': { group: 'touches', label: 'Dictation on', notes: [[D5, 0, .16, .28], [A5, .07, .4, .26]] },
     'mic-off': { group: 'touches', label: 'Dictation off', notes: [[A5, 0, .16, .24], [D5, .07, .4, .28]] },
 };
