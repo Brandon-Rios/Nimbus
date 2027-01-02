@@ -12,7 +12,7 @@ import { createStreamReader, toolText, summarizeTool } from './stream.js';
 import { buildCommand, createProviderReader, PROVIDERS, GROK_PRIVACY, codexImages, missionSupports } from './providers.js';
 import { saveUpload, addVersion, uploadPath, readUpload } from './files.js';
 import { commandFirst } from './slash.js';
-import { activeLocalUrl, localKey, contextEnv, optionsEnv, hostSearches, realWindow } from './localhost.js';
+import { activeLocalUrl, localKey, contextEnv, optionsEnv, toolsLeftOut, realWindow } from './localhost.js';
 import { localGuard, localOnlyEnv, HOST_DOWN, Refused } from './localonly.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import path from 'node:path';
@@ -545,9 +545,10 @@ function claudeArgs(bot, { hookPath = HOOK, showLive = true, streamIn = true, se
     ...(showLive ? ['--include-partial-messages'] : []),
     ...(streamIn ? ['--input-format', 'stream-json'] : [])];
 }
+const leftOut = (bot) => { const url = bot.provider === 'local' && activeLocalUrl(), names = url ? toolsLeftOut(url, bot.model) : []; return names.length ? ['--disallowedTools', names.join(',')] : []; };
 const modelArgs = (bot, routed, session) => [
   ...(routed ? ['--model', routed] : bot.model && !(bot.provider === 'local' && !activeLocalUrl()) ? ['--model', bot.model] : []), // a Local bot on Claude fallback: Claude's default model
-  ...(bot.provider === 'local' && activeLocalUrl() && !hostSearches(activeLocalUrl()) ? ['--disallowedTools', 'WebSearch'] : []),
+  ...leftOut(bot),
   ...(session ? ['--resume', session] : [])];
 const warm = createWarmPool<ChildProcessWithoutNullStreams>();
 const slotOf = (botId, thread) => `${Number(botId)}|${thread}`;

@@ -37,20 +37,21 @@ export function hostModel(url, wanted = '') {
 // How many tokens this model holds on this host, or 0 when the host doesn't say. A name the host doesn't list is answered by the loaded model.
 const contextOf = (m) => [m.max_model_len, m.context_length, m.max_context_length, m.meta?.n_ctx].map(Number).find((n) => n > 0) || 0;
 export const hostContext = (url, model = '') => state.contexts.get(url)?.[model] || Number(state.info.get(url)?.context) || 0;
-// Claude Code assumes 1M tokens for a model it doesn't know, so it would never compact in time. This tells it the real size, and
-// keeps the longest reply to a quarter of it: some hosts refuse a prompt that leaves no room for the whole reply. Under 100K it is an
-// eighth: Claude Code compacts that much earlier, and at 32K a quarter left no room beyond a bot's own instructions (about 16K).
+// Claude Code assumes 1M tokens for a model it doesn't know, so it would never compact in time. This tells it the size, and keeps the
+// longest reply to part of it: some hosts refuse a prompt that leaves no room for the whole reply.
 // Your own limits (modelOptions) can lower the context, or give it when the host doesn't say, but never raise it past what the host holds.
-// What a run may use here: its context (0: unknown) and its longest reply (0: Claude Code's own default).
+// What a run may use here: its context (0: unknown) and its longest reply (0: Claude Code's own default). A small model gets up to
+// 8,192 tokens for a reply: a web page is written in one, and half of that cut it off.
 function limits(url, model) {
   const o = modelOptions(), real = hostContext(url, model), n = o.context && real ? Math.min(o.context, real) : o.context || real;
-  return { n, reply: o.reply ? (n ? Math.min(o.reply, Math.floor(n / 2)) : o.reply) : n ? Math.min(32000, Math.floor(n / (n < 100_000 ? 8 : 4))) : 0 };
+  const auto = n < 100_000 ? Math.max(Math.floor(n / 8), Math.min(8192, Math.floor(n / 4))) : Math.min(32000, Math.floor(n / 4));
+  return { n, reply: o.reply ? (n ? Math.min(o.reply, Math.floor(n / 2)) : o.reply) : n ? auto : 0 };
 }
-// Claude Code compacts once a chat is within the longest reply + 13,000 tokens of the window. At 32K that is about 16K, where a bot's
-// instructions take 12K, so one file set it off again and again until it gave up ("Autocompact is thrashing"). A small model only needs
-// room for the reply, the summary (as long as a reply) and its instructions (1,500), so Claude Code is told a window that much bigger.
-// One tool result may be no longer than an eighth of the context: then nothing lands past the real limit, and big files are read in parts.
-const told = ({ n, reply }) => (n && n < 100_000 ? n + Math.max(0, 11_500 - reply) : n);
+// Claude Code compacts once a chat is within the longest reply + 13,000 tokens of the window. At 32K that was about 16K, where a bot's
+// instructions took 12K, so one file set it off again and again until it gave up ("Autocompact is thrashing"). A small model only needs
+// room for one tool result (an eighth of the context at most, so big files are read in parts), what asks for the summary (1,500) and
+// the reply, so Claude Code is told a window that much bigger.
+const told = ({ n }) => (n && n < 100_000 ? n + Math.max(0, 11_500 - Math.floor(n / 8)) : n);
 export function contextEnv(url, model = ''): Record<string, string> {
   const l = limits(url, model), part = Math.floor(l.n / 8);
   return { ...(l.n ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(told(l)) } : {}), ...(l.reply ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(l.reply) } : {}),
@@ -104,7 +105,14 @@ export function optionsEnv(url, model = '', quiet = false): Record<string, strin
 }
 // Claude Code's own web search is done by the model's server. llama.cpp accepts the request but finds nothing, without an error,
 // and a model then searches again and again. Its bots don't get that tool; a search plugin and the browser still work.
-export const hostSearches = (url) => state.info.get(url)?.kind !== 'llama.cpp';
+const hostSearches = (url) => state.info.get(url)?.kind !== 'llama.cpp';
+// Tools a bot on this host goes without: that search, and under 48K also the ones whose descriptions take the most room (5,000 tokens
+// together, of the 12,000 a bot starts with) and that a small model on one slot gets little from: sub-agents, workflows, timers.
+const BIG_TOOLS = ['Workflow', 'Agent', 'ScheduleWakeup', 'ReportFindings', 'ListAgents'];
+export function toolsLeftOut(url, model = ''): string[] {
+  const { n } = limits(url, model);
+  return [...(hostSearches(url) ? [] : ['WebSearch']), ...(n && n < 48_000 ? BIG_TOOLS : [])];
+}
 const mayUse = (url) => !localOnly() || isPrivateUrl(url);
 
 const keyRejected = new Set(); // hosts that answered 401/403: up, but the key is missing or wrong
