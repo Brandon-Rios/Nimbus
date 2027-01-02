@@ -1488,7 +1488,7 @@ function modelMenu(btn, b) {
       offered = models || [];
       list.innerHTML = [{ id: '', name: 'Default' }, ...offered].map((m) => `<button type="button" data-model="${esc(m.id)}" aria-pressed="${mine === m.id}"${m.problem ? ` disabled title="${esc(m.problem)}"` : ''}>${mine === m.id ? ICON.check : '<i></i>'}<span>${esc(m.name)}${m.load ? ` <small class="muted">${m.problem ? 'can’t run' : 'not loaded'}</small>` : ''}</span></button>`).join('');
       hint.textContent = error ? 'Couldn’t load the model list. You can still pick Default.' : (['openai', 'gemini', 'grok'].includes(id)
-        ? `${provName(id)} works in ${b.name}’s own folder. It can’t use connected apps${b.plugins?.includes('unreal') ? ' like Unreal Engine' : ''}, and doesn’t ask for approvals.`
+        ? `${provName(id)} works in ${b.name}’s own folder, and doesn’t ask before running commands or changing files there. Nimbus plugins work${id === 'grok' ? ' if the sandbox is on' : ''}; apps from your Claude account don’t.`
         : id === now ? `Used in all of ${b.name}’s chats, from the next message.` : `Switching keeps this chat going, from the next message.`);
     }
     placePop(el, r);
