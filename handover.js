@@ -1,6 +1,6 @@
 // Generated from src/handover.ts by npm run build. Edit the TypeScript source.
 // Switching a bot to another AI account in the middle of a chat. Each command-line tool keeps its own conversation:
-// Claude Code (Claude and Local) under the chat's key, Codex and Antigravity under "<chat>#<provider>". So whichever
+// Claude Code (Claude and Local) under the chat's key, Codex, Antigravity and Grok under "<chat>#<provider>". So whichever
 // one answers next is told what was said while another one was answering, or the chat so far when it has no conversation yet.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,20 +20,20 @@ export function sessionFile(sid) {
     catch { }
     return null;
 }
-const OTHERS = ['openai', 'gemini'];
+export const OTHERS = ['openai', 'gemini', 'grok'];
 export const FRESH = 'Started a fresh conversation in this thread. Memory is kept.';
-const MAX_ALL = 24000, MAX_ONE = 4000; // characters: Gemini takes the whole message as one argument, which has a size limit
+const MAX_ALL = 24000, MAX_ONE = 4000; // characters: Gemini and Grok take the whole message as one argument, which has a size limit
 export const sessionKey = (thread, prov) => prov ? `${thread}#${prov}` : thread;
 export const getSession = (botId, thread, prov) => q('SELECT session_id FROM sessions WHERE bot_id=? AND thread=?').get(botId, sessionKey(thread, prov))?.session_id || '';
 export function saveSession(botId, thread, prov, id) {
     q('INSERT INTO sessions (bot_id, thread, session_id) VALUES (?,?,?) ON CONFLICT(bot_id, thread) DO UPDATE SET session_id=excluded.session_id').run(botId, sessionKey(thread, prov), id);
 }
 export const dropSession = (botId, thread, prov) => q('DELETE FROM sessions WHERE bot_id=? AND thread=?').run(botId, sessionKey(thread, prov));
-// Codex's and Antigravity's conversations of a chat; returns how many there were.
+// Codex's, Antigravity's and Grok's conversations of a chat; returns how many there were.
 export const dropOtherSessions = (thread) => Number(q(`DELETE FROM sessions WHERE thread IN (${OTHERS.map(() => '?').join(',')})`).run(...OTHERS.map((p) => sessionKey(thread, p))).changes);
 // This bot's messages in a chat with the run that wrote them, and which tool that run used ('' = Claude Code).
 const ANSWERS = 'SELECT t.id, t.run_id FROM messages t JOIN runs r ON r.id=t.run_id LEFT JOIN run_models m ON m.run_id=r.id WHERE t.thread=? AND r.bot_id=?';
-const TOOL = "CASE WHEN m.provider IN ('openai','gemini') THEN m.provider ELSE '' END";
+const TOOL = "CASE WHEN m.provider IN ('openai','gemini','grok') THEN m.provider ELSE '' END";
 const clip = (s) => s.length > MAX_ONE ? s.slice(0, MAX_ONE) + ' […]' : s;
 // What the tool about to answer hasn't seen of this chat, as text to put before the message ('' when it is up to date).
 // skip: the messages being answered now.

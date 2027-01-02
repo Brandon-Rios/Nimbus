@@ -1,9 +1,9 @@
-// Sign-in for the OpenAI (Codex CLI) and Gemini (Antigravity CLI) plans, started from Settings → Account. Each CLI keeps its own login
-// (ChatGPT for Codex, Google for Gemini). This module starts the CLI's own sign-in, reads the link and code it prints,
+// Sign-in for the OpenAI (Codex CLI), Gemini (Antigravity CLI) and Grok (Grok CLI) plans, started from Settings → Account. Each CLI keeps its own login
+// (ChatGPT for Codex, Google for Gemini, xAI for Grok). This module starts the CLI's own sign-in, reads the link and code it prints,
 // passes the pasted code back to it, and reports when the login is saved. Nothing secret is stored here.
 import { spawn } from 'node:child_process';
 import os from 'node:os';
-import { PROVIDERS, signedIn, geminiSignedIn, forgetGeminiSignIn } from './providers.js';
+import { PROVIDERS, GROK_PRIVACY, signedIn, geminiSignedIn, forgetGeminiSignIn, forgetGrokSignIn } from './providers.js';
 
 const runs = new Map(); // provider id -> { status, url, code, message, out, child }
 const ANSI = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07/g;
@@ -28,7 +28,7 @@ function refresh(run, id) {
   else if (run.url) run.status = 'waiting';
 }
 
-// Starts the CLI's sign-in. Codex prints a code to type at its link. Antigravity (Gemini), asked for one short answer while
+// Starts the CLI's sign-in. Codex and Grok print a link and a code to confirm there. Antigravity (Gemini), asked for one short answer while
 // signed out, prints a Google link and asks for the code shown after you sign in; it runs under `script` to get a terminal.
 export function startSignIn(id) {
   if (!PROVIDERS[id] || id === 'claude') throw new Error('This provider has no sign-in here');
@@ -36,7 +36,10 @@ export function startSignIn(id) {
   if (cur?.child) return signInState(id);
   let child;
   if (id === 'openai') child = spawn(PROVIDERS.openai.bin, ['login', '--device-auth'], { detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } });
-  else {
+  else if (id === 'grok') {
+    forgetGrokSignIn();
+    child = spawn(PROVIDERS.grok.bin, ['login', '--device-auth'], { detached: true, cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1', ...GROK_PRIVACY } });
+  } else {
     forgetGeminiSignIn();
     child = spawn('script', ['-qfc', `${JSON.stringify(PROVIDERS.gemini.bin)} -p "Reply with OK" --print-timeout 900s`, '/dev/null'], { detached: true, cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NO_BROWSER: 'true' } });
   }
@@ -51,6 +54,7 @@ export function startSignIn(id) {
     if (run.child !== child) return; // cancelled or replaced
     run.child = null;
     if (id === 'gemini') forgetGeminiSignIn();
+    if (id === 'grok') forgetGrokSignIn();
     if (signedIn(id) === true) { run.status = 'done'; return; }
     run.status = 'failed';
     run.message = stripAnsi(run.out).split('\n').map((l) => l.trim()).filter(Boolean).pop() || 'Sign-in did not finish. Try again.';

@@ -186,6 +186,10 @@ try {
         assert.ok(!g.args.includes('--disable-slash-commands'));
         assert.throws(() => buildCommand('gemini', { prompt: 'x', cwd: '/tmp', networkOff: true }), /network off/);
         assert.throws(() => buildCommand('openai', { prompt: 'x', cwd: '/tmp', missionMode: 'off' }));
+        const k = buildCommand('grok', { prompt: 'x', cwd: '/tmp', missionMode: 'observe', boxed: true });
+        assert.equal(k.args[k.args.indexOf('--tools') + 1], 'read_file,grep,list_dir');
+        assert.ok(!k.args.includes('--always-approve') && !missionSupports('grok', 'off') && !missionSupports('grok', 'ask'));
+        assert.throws(() => buildCommand('grok', { prompt: 'x', cwd: '/tmp', networkOff: true }), /network off/);
     }
     {
         // Server-side checks gate COMPLETE: file, loopback health, and refusals for unsafe inputs.

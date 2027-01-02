@@ -65,7 +65,7 @@ function modelName(id) {
   return [...(MODELS || []), ...Object.values(PROV_MODELS).flat()].find((m) => m.id === id)?.name || id;
 }
 // The other AI accounts a bot can run on, and the models each one offers (loaded when first needed).
-const PROVS = [['claude', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemini'], ['local', 'Local']];
+const PROVS = [['claude', 'Claude'], ['openai', 'ChatGPT'], ['gemini', 'Gemini'], ['grok', 'Grok'], ['local', 'Local']];
 const provName = (id) => PROVS.find(([p]) => p === id)?.[1] || 'Claude';
 const PROV_MODELS: Record<string, any[]> = {};
 const provAsked = new Set();
@@ -1461,7 +1461,7 @@ function modelMenu(btn, b) {
     else {
       offered = models || [];
       list.innerHTML = [{ id: '', name: 'Default' }, ...offered].map((m) => `<button type="button" data-model="${esc(m.id)}" aria-pressed="${mine === m.id}"${m.problem ? ` disabled title="${esc(m.problem)}"` : ''}>${mine === m.id ? ICON.check : '<i></i>'}<span>${esc(m.name)}${m.load ? ` <small class="muted">${m.problem ? 'can’t run' : 'not loaded'}</small>` : ''}</span></button>`).join('');
-      hint.textContent = error ? 'Couldn’t load the model list. You can still pick Default.' : (['openai', 'gemini'].includes(id)
+      hint.textContent = error ? 'Couldn’t load the model list. You can still pick Default.' : (['openai', 'gemini', 'grok'].includes(id)
         ? `${provName(id)} works in ${b.name}’s own folder. It can’t use connected apps${b.plugins?.includes('unreal') ? ' like Unreal Engine' : ''}, and doesn’t ask for approvals.`
         : id === now ? `Used in all of ${b.name}’s chats, from the next message.` : `Switching keeps this chat going, from the next message.`);
     }
@@ -2453,7 +2453,7 @@ function botModal(b?) {
     <label class="field">Role (one line)<input id="f-role" value="${esc(b.role)}" placeholder="Gets my inbox to zero and drafts replies"></label>
     <label class="field">Instructions<textarea id="f-instr" rows="6" placeholder="What this bot is for, how it should work, what tools or folders to use…">${esc(b.instructions)}</textarea></label>
     <div class="two">
-      <label class="field">Provider<select id="f-provider">${[['claude', 'Claude'], ['local', 'Local model host'], ['openai', 'OpenAI (ChatGPT plan)'], ['gemini', 'Gemini (Google plan)']].filter(([v]) => !S.data.localOnly || v === 'local' || v === was).map(([v, l]) => `<option value="${v}" ${was === v ? 'selected' : ''}>${l}${S.data.localOnly && v !== 'local' ? ' (off)' : ''}</option>`).join('')}</select><span class="hint">${S.data.localOnly ? 'Local models only is on, so bots run on your own host.' : 'OpenAI and Gemini bots run on your ChatGPT or Google plan. Sign in first in Settings → Account.'}</span></label>
+      <label class="field">Provider<select id="f-provider">${[['claude', 'Claude'], ['local', 'Local model host'], ['openai', 'OpenAI (ChatGPT plan)'], ['gemini', 'Gemini (Google plan)'], ['grok', 'Grok (Grok plan)']].filter(([v]) => !S.data.localOnly || v === 'local' || v === was).map(([v, l]) => `<option value="${v}" ${was === v ? 'selected' : ''}>${l}${S.data.localOnly && v !== 'local' ? ' (off)' : ''}</option>`).join('')}</select><span class="hint">${S.data.localOnly ? 'Local models only is on, so bots run on your own host.' : 'OpenAI and Gemini bots run on your ChatGPT or Google plan. Sign in first in Settings → Account.'}</span></label>
       <label class="field">Effort<select id="f-effort">${EFFORTS.map(([v, l]) => `<option value="${v}" ${b.effort === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="hint">Lower effort uses less of your plan.</span></label>
       <label class="field">Model<span id="f-model-wrap"></span></label>
     </div>
@@ -2519,10 +2519,10 @@ function botModal(b?) {
   }).catch((e) => { $('#f-model-hint', el).textContent = `Couldn’t load models (${e.message}); Default is used.`; });
   const provField = (prov) => {
     if (prov === 'claude' || prov === 'local') { $('#f-model-wrap', el).innerHTML = '<select id="f-model"><option value="">Default</option></select><span class="hint" id="f-model-hint">Loading models…</span>'; return loadClaudeModels(prov === 'local'); }
-    // OpenAI and Gemini: the models your plan offers, as each CLI lists them (/api/providers/:id/models).
+    // OpenAI, Gemini and Grok: the models your plan offers, as each CLI lists them (/api/providers/:id/models).
     const same = prov === (b.provider || 'claude'); // a saved model belongs to the provider it was set for
     const saved = same ? b.model || '' : '';
-    const plan = prov === 'openai' ? 'ChatGPT' : 'Google';
+    const plan = prov === 'openai' ? 'ChatGPT' : prov === 'grok' ? 'Grok' : 'Google';
     $('#f-model-wrap', el).innerHTML = `<select id="f-model"><option value="">Default</option>${saved ? `<option value="${esc(saved)}">${esc(saved)}</option>` : ''}</select><span class="hint" id="f-model-hint">Loading models on your ${plan} plan…</span>`;
     ($('#f-model', el) as HTMLInputElement).value = saved;
     return api(`/api/providers/${prov}/models`).then((r) => {
@@ -3919,7 +3919,7 @@ new MutationObserver(() => applyAsideFilter()).observe(document.getElementById('
 const SET_NAV: [string, [string, string, string, () => unknown][]][] = [
   ['Nimbus', [['features', 'Features', ICON.check, () => featuresPage()]]],
   ['Personal', [['language', 'Language', ICON.globe, () => languageModal()], ['dictation', 'Dictation', ICON.mic, () => dictationModal()], ['notify', 'Notifications', ICON.bell, () => notifyPane()], ['sounds', 'Sounds', ICON.bell, () => soundsPane({ modal, ICON })], ['shortcuts', 'Keyboard shortcuts', ICON.keyboard, () => shortcutsModal()], ['appearance', 'Appearance', ICON.gear, () => appearanceModal()]]],
-  ['Accounts', [['claude', 'Claude account', ICON.plug, () => claudeModal()], ['usage', 'Usage', ICON.clock, () => usageModal()], ['localmodel', 'Local model host', ICON.monitor, () => localModelModal()], ['openai', 'ChatGPT plan', ICON.plug, () => providerModal('openai')], ['gemini', 'Google plan (Gemini)', ICON.plug, () => providerModal('gemini')], ['git', 'Git, Linear and Jira', ICON.plug, () => gitAccountsModal()], ['mfa', 'Two-factor sign-in', ICON.lock, () => mfaModal()]]],
+  ['Accounts', [['claude', 'Claude account', ICON.plug, () => claudeModal()], ['usage', 'Usage', ICON.clock, () => usageModal()], ['localmodel', 'Local model host', ICON.monitor, () => localModelModal()], ['openai', 'ChatGPT plan', ICON.plug, () => providerModal('openai')], ['gemini', 'Google plan (Gemini)', ICON.plug, () => providerModal('gemini')], ['grok', 'Grok plan', ICON.plug, () => providerModal('grok')], ['git', 'Git, Linear and Jira', ICON.plug, () => gitAccountsModal()], ['mfa', 'Two-factor sign-in', ICON.lock, () => mfaModal()]]],
   ['Bots', [['chats', 'Chats and limits', ICON.clock, () => serverModal('chats')], ['computers', 'Bot computers', ICON.monitor, () => serverModal('computers')], ['pc', 'Your PC', ICON.monitor, () => serverModal('pc')], ['autoapprove', 'Auto-approve', ICON.check, () => autoApprovePage()], ['dream', 'Self-review', ICON.book, () => dreamPage()], ['skills', 'Skills', ICON.box, () => skillsPage()], ['you', 'About you', ICON.book, () => youPage()], ['connectors', 'Custom connectors', ICON.plug, () => connectorsPage()]]],
   ['Automation', [['watchdog', 'Watchdog', ICON.monitor, () => watchdogPage()], ['routing', 'Model routing', ICON.plug, () => routingPage()], ['journal', 'Change journal', ICON.clock, () => journalPage()], ['playbooks', 'Playbooks', ICON.check, () => playbooksPage()], ['handoffs', 'Hand-offs', ICON.plug, () => chainsPage()], ['facts', 'Team memory', ICON.book, () => factsPage()], ['budgets', 'Budgets', ICON.clock, () => budgetsPage()]]],
   ['Server', [['updates', 'Updates', ICON.download, () => updatesPage()], ['assetstorage', 'Asset storage', ASSET_ICON, () => renderStorage()], ['memory', 'Memory and compaction', ICON.book, () => serverModal('memory')], ['security', 'Trusted bots and sandbox', ICON.lock, () => serverModal('security')], ['status', 'System status', ICON.monitor, () => statusPage()], ['usage', 'Usage history', ICON.clock, () => usagePage()], ['log', 'Activity log', ICON.clock, () => activityLogModal()]]],

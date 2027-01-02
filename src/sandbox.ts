@@ -5,7 +5,7 @@
 //   - the rest of the system read-only, with a private /tmp
 // Hidden: the rest of the home folder (Nimbus code, data/, .env, keys, other bots, ~/.ssh, ~/.claude),
 // /srv, /run (so no reaching the SSH, D-Bus or systemd sockets), and every other process (its own PID namespace,
-// so no reading the server's environment). OpenAI and Gemini bots also get their CLI's own login folder (~/.codex, ~/.gemini).
+// so no reading the server's environment). OpenAI, Gemini and Grok bots also get their CLI's own login folder (~/.codex, ~/.gemini, ~/.grok).
 // If a bot is set to the sandbox but bwrap doesn't work, the bot doesn't run (runner.js): never quietly unsandboxed.
 //
 // Setting "sandbox" (Server settings) or NIMBUS_SANDBOX: off (default) | all | bot ids, e.g. "4" or "1,4".
@@ -127,10 +127,10 @@ export function bridgeSocket(port) {
 }
 
 // netOff: no network inside the box except the given loopback ports, bridged over unix sockets (bin/netbridge.mjs).
-export function wrap(cmd, args, botDir, { sharedLogin = false, work = [], chdir = null, homeRw = [], homeRo = [], files = [], netOff = false, ports = [] } = {}) {
+export function wrap(cmd, args, botDir, { sharedLogin = false, work = [], chdir = null, homeRw = [], homeLock = [], homeRo = [], files = [], netOff = false, ports = [] } = {}) {
   if (netOff) {
     const maps = ports.filter(Boolean).map((p) => `${Number(p)}=/run/nimbus-net-${Number(p)}.sock`);
-    const inner = wrap(process.execPath, [path.join(HERE, 'bin', 'netbridge.mjs'), ...maps, '--', cmd, ...args], botDir, { sharedLogin, work, chdir, homeRw, homeRo, files });
+    const inner = wrap(process.execPath, [path.join(HERE, 'bin', 'netbridge.mjs'), ...maps, '--', cmd, ...args], botDir, { sharedLogin, work, chdir, homeRw, homeLock, homeRo, files });
     // bwrap options start right after the bwrap binary (or at 0 when bwrap is the command itself).
     const at = inner[0] === BWRAP ? 0 : inner[1].indexOf(BWRAP) + 1;
     // Sockets are bound after the box's /run tmpfs, so they go at the end of the options, before --chdir.
@@ -173,6 +173,9 @@ export function wrap(cmd, args, botDir, { sharedLogin = false, work = [], chdir 
   // Chat attachments this prompt names, read-only (the rest of the uploads folder stays hidden from the box).
   for (const f of files) { const a = path.resolve(f); if ((a.startsWith(path.join(DATA_DIR, 'uploads') + path.sep) || (store.online && a.startsWith(path.resolve(store.dir) + path.sep))) && fs.existsSync(a)) ro(a); }
   for (const h of homeRw) { const p = path.join(HOME, h); fs.mkdirSync(p, { recursive: true }); rw(p); }
+  // homeLock: settings files in those folders the tool could be told to run commands from. Nimbus also runs the tool outside the box,
+  // so a boxed bot may read them but not change them (made empty first, so it can't create them either).
+  for (const h of homeLock) { const p = path.join(HOME, h); if (!fs.existsSync(p)) fs.writeFileSync(p, '', { mode: 0o600 }); ro(p); }
   for (const w of work) { rw(path.resolve(w)); const wp = projectDir(path.resolve(w)); fs.mkdirSync(wp, { recursive: true }); rw(wp); }
   b.push('--bind', claudeJson, path.join(HOME, '.claude.json'));
   b.push('--chdir', chdir || own, '--', cmd, ...args);

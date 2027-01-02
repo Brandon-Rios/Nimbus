@@ -3,7 +3,7 @@ import type { Trace, Step, ToolInput, RunResult, ReaderOptions } from '../types/
 
 interface CommandOptions {
   prompt: string; cwd: string; model?: string; images?: string[];
-  missionMode?: MissionMode | ''; networkOff?: boolean; resume?: string;
+  missionMode?: MissionMode | ''; networkOff?: boolean; resume?: string; boxed?: boolean;
 }
 type ProviderEvent =
   | {kind:'text'; text:string}
@@ -25,13 +25,19 @@ interface GeminiMessage {
   step_update?: {conversation_id?:string; step_index?:number; state?:string; step_type?:string; text_delta?:string; tool_name?:string;
     tool_info?: {name?:string; parameters?:AgyParams; output?:string; error?:{message?:string}}};
 }
+interface GrokMessage {
+  type?:string; data?:string; sessionId?:string; stopReason?:string; message?:string;
+  toolCallId?:string; toolName?:string; title?:string; status?:string | null; rawInput?:Record<string, string | undefined>;
+  content?: {content?:{text?:string}}[]; rawOutput?: {exit_code?:number} | null;
+  usage?: Usage & {cache_read_input_tokens?:number; cache_creation_input_tokens?:number};
+}
 interface CatalogModel {slug:string; visibility?:string; priority?:number; display_name?:string; description?:string}
 type Catalog = CatalogModel[] | {models?:CatalogModel[]};
 interface Model {id:string; name:string; description?:string}
 type ModelResult = {ok:true; models:Model[]} | {ok:false; error:string; models:[]};
 
 // AI providers besides Claude. Each one is run through its own command-line tool, signed in with the user's
-// subscription (ChatGPT for OpenAI, Google for Gemini), the same way Claude Code runs on the Claude plan.
+// subscription (ChatGPT for OpenAI, Google for Gemini, a Grok account for Grok), the same way Claude Code runs on the Claude plan.
 // This file is pure: how to start each tool, and what each line of its JSON output means. runner.js does the running.
 // Claude is not here: runner.js still runs it exactly as before.
 import os from 'node:os';
@@ -41,7 +47,8 @@ import { spawnSync } from 'node:child_process';
 import { summarizeTool, clipSay, clipErr } from './stream.js';
 
 const HOME_OPT = path.join(os.homedir(), 'opt');
-// home: the folder under ~ each CLI keeps its login in; sandboxed bots get it writable (sandbox.js wrap homeRw).
+// home: the folder under ~ each CLI keeps its login in; sandboxed bots get it writable (sandbox.js wrap homeRw),
+// except the files in lock.
 export const PROVIDERS = {
   claude: { id: 'claude', name: 'Claude', bin: process.env.CLAUDE_BIN || 'claude' },
   // Local: Claude Code pointed at the local model host (Settings → Local model host, e.g. PolyStrata). Runs like a Claude bot
@@ -50,7 +57,11 @@ export const PROVIDERS = {
   openai: { id: 'openai', name: 'OpenAI (ChatGPT plan)', home: '.codex', bin: process.env.CODEX_BIN || path.join(HOME_OPT, 'codex/node_modules/.bin/codex') },
   // Gemini runs through Google's Antigravity CLI (agy); the old Gemini CLI no longer works for personal Google accounts.
   gemini: { id: 'gemini', name: 'Gemini (Google plan)', home: '.gemini', homes: ['.gemini', '.config/antigravity'], bin: process.env.GEMINI_BIN || path.join(HOME_OPT, 'agy/bin/agy') },
-} satisfies Record<Provider, {id: Provider; name:string; bin:string; home?:string; homes?:string[]}>;
+  // Grok: xAI's CLI. Its bots always run in Nimbus's box (runner.js), as headless Grok otherwise refuses every edit and command.
+  grok: { id: 'grok', name: 'Grok (Grok plan)', home: '.grok', lock: ['.grok/config.toml', '.grok/managed_config.toml', '.grok/requirements.toml'], bin: process.env.GROK_BIN || path.join(HOME_OPT, 'grok/bin/grok') },
+} satisfies Record<Provider, {id: Provider; name:string; bin:string; home?:string; homes?:string[]; lock?:string[]}>;
+// Grok's own switches for usage statistics and for uploading what a session did.
+export const GROK_PRIVACY = { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', GROK_TELEMETRY_ENABLED: 'false', GROK_TELEMETRY_TRACE_UPLOAD: 'false' };
 export const providerIds = () => Object.keys(PROVIDERS) as Provider[];
 
 // The command for one message. Codex reads the prompt from stdin; Gemini gets it as -p.
@@ -59,17 +70,20 @@ export const providerIds = () => Object.keys(PROVIDERS) as Provider[];
 // Mission access modes each provider can actually enforce. Codex and Gemini cannot turn every tool off
 // or ask per tool in headless runs, so those modes are refused rather than weakened.
 //   observe: Codex OS sandbox read-only; Gemini approval-mode plan (read-only), no extensions or MCP servers.
-//   normal:  the bot's ordinary rules (Codex workspace-write sandbox, Gemini default approvals).
+//            Grok gets only its read, search and list tools.
+//   normal:  the bot's ordinary rules (Codex workspace-write sandbox, Gemini default approvals, Grok inside the box).
 export const MISSION_MODES: Record<Provider, MissionMode[]> = {
   claude: ['off', 'observe', 'ask', 'normal'],
   local: ['off', 'observe', 'ask', 'normal'],
   openai: ['observe', 'normal'],
   gemini: ['observe', 'normal'],
+  grok: ['observe', 'normal'],
 };
 export const missionSupports = (provider: Provider | null, mode: MissionMode) => !!MISSION_MODES[provider || 'claude']?.includes(mode);
 
+// boxed: the command will run inside Nimbus's box (sandbox.js).
 // resume: the CLI's own session id from an earlier attempt in the same chat (mission retries).
-export function buildCommand(id: Provider, { prompt, cwd, model = '', images = [], missionMode = '', networkOff = false, resume = '' }: CommandOptions) {
+export function buildCommand(id: Provider, { prompt, cwd, model = '', images = [], missionMode = '', networkOff = false, resume = '', boxed = false }: CommandOptions) {
   if (networkOff && id !== 'openai') throw new Error(`${PROVIDERS[id]?.name || id} can't run with the network off`);
   if (missionMode && !missionSupports(id, missionMode)) throw new Error(`${PROVIDERS[id]?.name || id} can't enforce mission mode "${missionMode}"`);
   const bin = PROVIDERS[id]?.bin;
@@ -97,6 +111,19 @@ export function buildCommand(id: Provider, { prompt, cwd, model = '', images = [
     if (resume) args.push('--conversation', resume);
     return { cmd: bin, args, stdin: null };
   }
+  if (id === 'grok') {
+    const observe = missionMode === 'observe';
+    // --trust: read the folder's AGENTS.md. --verbatim: a message starting with "/" is a message, not a Grok command.
+    const args = ['--no-auto-update', '--trust', '--verbatim', '--output-format', 'streaming-json'];
+    if (observe) args.push('--tools', 'read_file,grep,list_dir', '--deny', 'MCPTool', '--no-subagents');
+    else args.push('--always-approve');
+    // Without Nimbus's box Grok confines itself; it refuses to start where it can't.
+    if (!boxed) args.push('--sandbox', observe ? 'read-only' : 'workspace');
+    if (model) args.push('-m', model);
+    if (resume) args.push('--resume', resume);
+    args.push(`--single=${prompt}`); // one argument, so a message starting with "-" isn't read as an option
+    return { cmd: bin, args, stdin: null };
+  }
   throw new Error(`No command for provider "${id}" here (Claude runs in runner.js)`);
 }
 
@@ -108,6 +135,7 @@ export function parseLine(id: Provider, line: string): ProviderEvent[] {
   if (!j || typeof j !== 'object') return [];
   if (id === 'openai') return parseCodex(j);
   if (id === 'gemini') return parseGemini(j);
+  if (id === 'grok') return parseGrok(j);
   return [];
 }
 
@@ -159,22 +187,51 @@ function parseGemini(j: GeminiMessage): ProviderEvent[] {
   return out;
 }
 
+// Grok streams text in pieces, each tool call with its updates, and one end (or error) line. Its session id comes with the end.
+const GROK_TOOLS: Record<string, string> = { run_terminal_command: 'Bash', run_terminal_cmd: 'Bash', read_file: 'Read', search_replace: 'Edit', write: 'Write', list_dir: 'LS', grep: 'Grep', web_search: 'WebSearch', web_fetch: 'WebFetch' };
+function parseGrok(j: GrokMessage): ProviderEvent[] {
+  switch (j.type) {
+    case 'text': return j.data ? [{ kind: 'text', text: String(j.data) }] : [];
+    case 'tool_call': {
+      if (!j.toolCallId) return [];
+      const raw = String(j.toolName || j.title || 'Tool'), p = j.rawInput || {}, name = GROK_TOOLS[raw] || raw;
+      return [{ kind: 'tool', id: j.toolCallId, name, input: { ...p, file_path: p.file_path ?? p.target_file, path: p.path ?? p.target_directory } }];
+    }
+    case 'tool_call_update': {
+      if (!j.toolCallId || (j.status !== 'completed' && j.status !== 'failed')) return [];
+      // A command that failed still counts as "completed"; its exit code tells.
+      const ok = j.status === 'completed' && !j.rawOutput?.exit_code;
+      return [{ kind: 'tool_result', id: j.toolCallId, ok, text: (j.content || []).map((c) => c.content?.text || '').join('') }];
+    }
+    case 'end': {
+      const u = j.usage || {}, ok = j.stopReason === 'end_turn';
+      return [...(j.sessionId ? [{ kind: 'session' as const, id: String(j.sessionId) }] : []),
+        { kind: 'done', ok, usage: { input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), output: u.output_tokens || 0 } },
+        ...(ok ? [] : [{ kind: 'error' as const, message: `Grok stopped early (${j.stopReason || 'no reason given'})` }])];
+    }
+    case 'error': return [{ kind: 'error', message: String(j.message || 'Error') }];
+    default: return [];
+  }
+}
+
 // Reads one provider's stdout into a run's trace, with the same shape createStreamReader gives Claude runs:
 //   const r = createProviderReader('openai', trace, { onChange }); r.feed(chunk: string | Uint8Array) ...; r.result -> { finalText, isError, ... }
-// Steps appear as the tools run, and their results land on them. Codex sends whole messages; Gemini streams pieces.
+// Steps appear as the tools run, and their results land on them. Codex sends whole messages; Gemini and Grok stream pieces.
 export function createProviderReader(id: Provider, trace: Trace, { onChange = () => {}, onSession, onLive }: Pick<ReaderOptions, 'onChange' | 'onSession' | 'onLive'> = {}) {
   const steps = new Map<string, Step>();
   const texts: string[] = [], errors: string[] = [];
   // providerSession: the CLI's own session id (Codex's thread), kept apart from sessionId, which Claude resumes from.
   const result: RunResult = { sessionId: null, providerSession: null, finalText: null, isError: false, cost: null, compacted: null };
   let buf = '', said = '';
-  const joiner = id === 'gemini' ? '' : '\n\n';
+  const pieces = id === 'gemini' || id === 'grok', joiner = pieces ? '' : '\n\n';
   function apply(ev: ProviderEvent) {
     if (ev.kind === 'text') {
-      texts.push(ev.text); trace.lastThought = ev.text.trim().slice(0, 300);
-      if (id !== 'gemini' && said) onLive?.('\n\n');
-      onLive?.(ev.text, id !== 'gemini');
-      said = id === 'gemini' ? said + ev.text : ev.text;
+      if (id === 'grok' && !said && texts.length) texts.push('\n\n'); // what it says after a tool is a new paragraph
+      texts.push(ev.text);
+      if (!pieces && said) onLive?.('\n\n');
+      onLive?.(ev.text, !pieces);
+      said = pieces ? said + ev.text : ev.text;
+      trace.lastThought = (id === 'grok' ? said : ev.text).trim().slice(0, 300);
       onChange();
     } else if (ev.kind === 'tool') {
       if (steps.has(ev.id)) return; // Antigravity repeats a tool on each of its updates
@@ -241,6 +298,22 @@ export function geminiSignedIn() {
 }
 export function forgetGeminiSignIn() { agyAuth = { at: 0, ok: null }; }
 
+// Grok: `grok models` says whether you're signed in and lists your models. Cached for a minute, as Settings asks often.
+// Signed out it still lists some, so those don't count.
+export function parseGrokModels(text: string): {signedIn:boolean; models:Model[]} {
+  const t = String(text || ''), signedIn = /available models/i.test(t) && !/not (authenticated|logged in|signed in)/i.test(t);
+  const ids = [...t.matchAll(/^\s+[*-]\s+([\w./:-]+)/gm)].map((m) => m[1]);
+  return { signedIn, models: signedIn ? ids.map((id) => ({ id, name: id })) : [] };
+}
+let grokSeen: {at:number; signedIn:boolean; models:Model[]; error:string} | null = null;
+function readGrok() {
+  if (grokSeen && Date.now() - grokSeen.at < 60_000) return grokSeen;
+  const r = spawnSync(PROVIDERS.grok.bin, ['models'], { encoding: 'utf8', timeout: 20000, cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1', ...GROK_PRIVACY } });
+  const p = r.status === 0 ? parseGrokModels(String(r.stdout || '') + String(r.stderr || '')) : { signedIn: false, models: [] };
+  return grokSeen = { at: Date.now(), ...p, error: r.status === 0 ? (p.signedIn ? '' : 'Not signed in') : String(r.stderr || r.error?.message || 'grok models failed').trim().split('\n').pop() || '' };
+}
+export function forgetGrokSignIn() { grokSeen = null; }
+
 // Is this provider signed in? Asks the tool itself; null when there is no check for it yet.
 export function signedIn(id: Provider) {
   const bin = PROVIDERS[id]?.bin;
@@ -250,6 +323,7 @@ export function signedIn(id: Provider) {
     return signedInFromStatus(String(r.stdout || '') + String(r.stderr || ''));
   }
   if (id === 'gemini') return geminiSignedIn();
+  if (id === 'grok') return readGrok().signedIn;
   return null;
 }
 
@@ -288,6 +362,11 @@ export function providerModels(id: Provider): ModelResult {
       const r = spawnSync(PROVIDERS.gemini.bin, ['models'], { encoding: 'utf8', timeout: 30000, cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'pipe'] });
       if (r.status !== 0) throw new Error(String(r.stderr || r.stdout || r.error?.message || 'agy models failed').trim().split('\n').pop());
       models = parseAgyModels(r.stdout);
+    }
+    else if (id === 'grok') {
+      const r = readGrok();
+      if (!r.signedIn) throw new Error(r.error);
+      models = r.models;
     }
     else throw new Error('No model list for this provider');
     if (!models.length) throw new Error('The CLI listed no models');

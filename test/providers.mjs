@@ -18,7 +18,7 @@ catch (e) {
 } }
 console.log('Providers');
 test('the providers are registered, Claude first, Local next', () => {
-    eq(providerIds(), ['claude', 'local', 'openai', 'gemini']);
+    eq(providerIds(), ['claude', 'local', 'openai', 'gemini', 'grok']);
     eq(PROVIDERS.openai.name.length > 0, true, 'openai has a name');
 });
 test('Codex runs non-interactively, JSON out, prompt on stdin, in the bot folder', () => {
@@ -41,6 +41,19 @@ test('Gemini runs through Antigravity headless with stream JSON, resuming its co
     eq(c.args.includes('--mode'), false, 'default mode');
     eq(c.args.includes('--disable-slash-commands'), false, 'that flag would switch plan mode off');
     eq(c.args.includes('--model'), false, 'an old Gemini CLI model id falls back to the default');
+});
+test('Grok runs headless with streaming JSON, resuming its session', () => {
+    const c = buildCommand('grok', { prompt: '-hi', cwd: '/tmp/bot', model: 'grok-4.6', resume: 's-1', boxed: true });
+    eq(c.args[c.args.indexOf('--output-format') + 1], 'streaming-json');
+    eq(c.args.at(-1), '--single=-hi', 'a message starting with "-" stays a message');
+    eq(c.args[c.args.indexOf('--resume') + 1], 's-1');
+    eq(c.args[c.args.indexOf('-m') + 1], 'grok-4.6');
+    eq(c.args.includes('--always-approve'), true);
+    eq(c.args.includes('--sandbox'), false, 'already in the box');
+});
+test('Grok never runs unconfined: without the box it uses its own sandbox', () => {
+    const c = buildCommand('grok', { prompt: 'x', cwd: '/tmp/bot' });
+    eq(c.args[c.args.indexOf('--sandbox') + 1], 'workspace');
 });
 test('Claude is not built here (runner.js still owns it)', () => {
     let threw = false;
@@ -101,6 +114,32 @@ test('Gemini: the reader shows each tool once and joins the text pieces', () => 
     eq(trace.steps.length, 1, 'each tool shows once');
     eq([trace.steps[0].cmd, trace.steps[0].state], ['ls', 'done']);
 });
+// Recorded from grok 1.0.122.
+const GROK = [
+    '{"type":"text","data":"Let me "}', '{"type":"text","data":"look."}',
+    '{"type":"tool_call","toolCallId":"g1","title":"run_terminal_command","kind":"execute","status":"pending","toolName":"run_terminal_command","rawInput":{"command":"pwd","description":"try"},"content":[],"locations":[]}',
+    '{"type":"tool_call_update","toolCallId":"g1","status":null,"content":[{"type":"content","content":{"type":"text","text":"try"}}],"rawOutput":null,"locations":[]}',
+    '{"type":"tool_call_update","toolCallId":"g1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"/tmp\\n"}}],"rawOutput":{"type":"Bash","exit_code":0},"locations":[]}',
+    '{"type":"tool_call","toolCallId":"g2","toolName":"read_file","status":"pending","rawInput":{"target_file":"AGENTS.md"}}',
+    '{"type":"tool_call_update","toolCallId":"g2","status":"failed","content":[{"type":"content","content":{"type":"text","text":"no such file"}}],"rawOutput":null}',
+    '{"type":"text","data":"All "}', '{"type":"text","data":"done."}',
+    '{"type":"end","stopReason":"end_turn","sessionId":"s1","usage":{"input_tokens":60,"cache_read_input_tokens":40,"cache_creation_input_tokens":0,"output_tokens":5}}',
+];
+test('Grok: a whole run fills the steps, the text, the tokens and the session', () => {
+    const trace = { steps: [] }, r = createProviderReader('grok', trace);
+    r.feed(GROK.join('\n') + '\n');
+    eq(r.result.finalText, 'Let me look.\n\nAll done.');
+    eq([r.result.providerSession, r.result.isError], ['s1', false]);
+    eq(trace.steps.map((s) => [s.tool, s.state]), [['Bash', 'done'], ['Read', 'error']]);
+    eq([trace.steps[0].cmd, trace.steps[0].out, trace.steps[1].text.includes('AGENTS.md')], ['pwd', '/tmp\n', true]);
+    eq(trace.tokens, { in: 100, out: 5 }, 'cached input counts');
+});
+test('Grok: a command that exits with an error is a failed step; an early stop and an error are errors', () => {
+    eq(parseLine('grok', '{"type":"tool_call_update","toolCallId":"g","status":"completed","content":[],"rawOutput":{"type":"Bash","exit_code":1}}'), [{ kind: 'tool_result', id: 'g', ok: false, text: '' }]);
+    eq(parseLine('grok', '{"type":"end","stopReason":"max_tokens","sessionId":"s"}').map((e) => e.kind), ['session', 'done', 'error']);
+    eq(parseLine('grok', '{"type":"error","message":"Not signed in."}'), [{ kind: 'error', message: 'Not signed in.' }]);
+    eq(parseLine('grok', '{"type":"thought","data":"hm"}'), []);
+});
 test('unknown events and non-JSON lines are ignored, never thrown', () => {
     eq(parseLine('openai', '{"type":"something.new"}'), []);
     eq(parseLine('gemini', 'not json at all'), []);
@@ -146,6 +185,10 @@ test('reader: a failed command is an error step; a turn failure is an error resu
 test('sign-in: the Codex device code page gives the link and the code', () => {
     const out = '\x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n   \x1b[94mA4YX-G4V7A\x1b[0m\n';
     eq(parseSignInText(out), { url: 'https://auth.openai.com/codex/device', code: 'A4YX-G4V7A', asksCode: false });
+});
+test('sign-in: the Grok page gives the link and the code', () => {
+    const out = 'To sign in, open this URL in your browser:\n\n  https://accounts.x.ai/oauth2/device?user_code=929A-8MW2\n\nConfirm this code in your browser:\n\n  929A-8MW2\n';
+    eq(parseSignInText(out), { url: 'https://accounts.x.ai/oauth2/device?user_code=929A-8MW2', code: '929A-8MW2', asksCode: false });
 });
 test('sign-in: the Gemini page gives the link and asks for the pasted code', () => {
     const out = 'Please visit the following URL to authorize the application:\nhttps://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y\nEnter the authorization code: ';

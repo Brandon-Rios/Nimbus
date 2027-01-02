@@ -1064,7 +1064,7 @@ route('POST', '/api/local-models/check', async (req, res) => json(res, 200, { ..
 route('POST', '/api/local-models/scan', async (req, res) => { await scanLocal(); json(res, 200, { ...localStatus(), only: localOnlyStatus() }); });
 // Which AI providers can run, and whether each is signed in (providers.js).
 route('GET', '/api/providers', (req, res) => json(res, 200, providerIds().map((id) => ({ id, name: PROVIDERS[id].name, signedIn: id === 'local' ? !!activeLocalUrl() : signedIn(id) }))));
-// Sign-in for the OpenAI and Gemini CLIs (signin.js): start, paste the code, cancel, and what Settings shows.
+// Sign-in for the OpenAI, Gemini and Grok CLIs (signin.js): start, paste the code, cancel, and what Settings shows.
 const providerRun = (fn) => (req, res, p) => { if (!providerIds().includes(p.id) || ['claude', 'local'].includes(p.id))
     return json(res, 404, { error: 'No such provider' }); if (localOnly() && req.method !== 'DELETE')
     return json(res, 409, { error: 'Local models only is on' }); try {

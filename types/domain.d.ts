@@ -1,4 +1,4 @@
-export type Provider = 'claude' | 'local' | 'openai' | 'gemini';
+export type Provider = 'claude' | 'local' | 'openai' | 'gemini' | 'grok';
 export type MissionMode = 'off' | 'observe' | 'ask' | 'normal';
 export type MissionKind = 'plan' | 'direct' | 'compare';
 export interface Bot {

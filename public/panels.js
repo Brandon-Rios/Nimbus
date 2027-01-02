@@ -450,14 +450,15 @@ function appearanceModal() {
 // Either the server's own Claude Code login, or a token from `claude setup-token` pasted here (stored
 // encrypted; it takes priority). Handy for switching accounts without a terminal on the server.
 // ChatGPT (Codex CLI) and Google (Antigravity CLI) plans: sign in from here, the CLI keeps the login (signin.js on the server).
-const PROVIDER_NAMES = { openai: 'ChatGPT plan (OpenAI)', gemini: 'Google plan (Gemini)' };
+const PROVIDER_NAMES = { openai: 'ChatGPT plan (OpenAI)', gemini: 'Google plan (Gemini)', grok: 'Grok plan' };
 export function providerModal(id) {
     const el = modal(`<div class="modal-head"><h2>${PROVIDER_NAMES[id] || 'Provider'}</h2><button class="icon-btn" data-close aria-label="Close">${ICON.close}</button></div><div class="prov-body"><p class="muted">Loading…</p></div>`);
     const box = el.querySelector('.prov-body');
     const api2 = (suffix = '', opts) => api(`/api/providers/${id}/signin${suffix}`, opts);
     const note = id === 'openai'
         ? 'Uses your ChatGPT plan through the Codex CLI. Bots set to OpenAI run in their own folder.'
-        : 'Uses your Google plan through the Antigravity CLI. Bots set to Gemini run in their own folder.';
+        : id === 'grok' ? 'Uses your Grok plan through the Grok CLI. Bots set to Grok always run in the sandbox, in their own folder.'
+            : 'Uses your Google plan through the Antigravity CLI. Bots set to Gemini run in their own folder.';
     let timer = null, last = '';
     // Gemini: one screen with every step. Step 2's box is live once the CLI asks for the code.
     const geminiSteps = (s, ready) => `<ol class="steps-list">
@@ -479,7 +480,8 @@ export function providerModal(id) {
         if (s.status === 'waiting' && s.url) {
             body = id === 'openai'
                 ? `<ol class="steps-list"><li>Open <a href="${esc(s.url)}" target="_blank" rel="noopener">the sign-in page</a> and sign in with your ChatGPT account.</li><li>Enter this code: <code class="prov-code">${esc(s.code || '…')}</code></li></ol><p class="muted small">Waiting for you to finish on that page…</p>`
-                : geminiSteps(s, false);
+                : id === 'grok' ? `<ol class="steps-list"><li>Open <a href="${esc(s.url)}" target="_blank" rel="noopener">the sign-in page</a> and sign in with your Grok account.</li>${s.code ? `<li>Check that the page shows this code, then confirm: <code class="prov-code">${esc(s.code)}</code></li>` : ''}</ol><p class="muted small">Waiting for you to finish on that page…</p>`
+                    : geminiSteps(s, false);
         }
         else if (s.status === 'code') {
             body = geminiSteps(s, true);

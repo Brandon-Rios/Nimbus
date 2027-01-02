@@ -7,6 +7,7 @@ Each bot runs on one AI account. Pick it in the bot's settings under **Provider*
 | **Claude** | Settings → Claude account | Most work: coding, research, long tasks |
 | **ChatGPT plan** | Settings → ChatGPT plan | Making [images](images.md), and a second opinion |
 | **Google plan (Gemini)** | Settings → Google plan | Long documents, a second opinion |
+| **Grok plan** | Settings → Grok plan | A second opinion |
 | **Local model host** | Settings → Local model host | Free and private, on your own hardware. See [Run a model on your own computer](local-models.md) |
 
 ## Connecting
@@ -14,6 +15,9 @@ Each bot runs on one AI account. Pick it in the bot's settings under **Provider*
 - **Claude.** Paste a token from `claude setup-token`, or use the server's own Claude login.
 - **ChatGPT.** Open the link Nimbus shows, sign in, and enter the code.
 - **Google.** Open Google sign-in, then paste the authorization code back into Nimbus. Gemini bots run through Google's Antigravity CLI, because Google retired the old Gemini CLI for personal accounts.
+- **Grok.** Open the link Nimbus shows, sign in with your Grok account, and confirm the code.
+
+Grok bots always run in the sandbox, because Grok works without asking. In a read-only mission they only get tools that read and search. They can't run with the network off, and the usage strip can't show your Grok limits yet.
 
 Gemini bots act in their own folder without asking you first. Turn on the bot's sandbox to keep them there. In a read-only mission they run in Antigravity's plan mode, which refuses edits and commands. They can't run with the network off.
 
@@ -27,10 +31,10 @@ With **model routing** on, short questions go to a smaller, faster Claude model 
 
 ## Switching a bot
 
-You can switch in the middle of a chat. Click the model name next to the message box, pick **Claude**, **ChatGPT**, **Gemini** or **Local** at the top, then pick a model. You can also type `/model` and a name, like `/model chatgpt`. **Provider** in the bot's settings does the same.
+You can switch in the middle of a chat. Click the model name next to the message box, pick **Claude**, **ChatGPT**, **Gemini**, **Grok** or **Local** at the top, then pick a model. You can also type `/model` and a name, like `/model chatgpt`. **Provider** in the bot's settings does the same.
 
 - The next message uses the new account. A reply already on its way finishes on the old one.
 - The new model gets the recent part of the chat, so you can carry on where you were. Switch back, and Claude gets what was said while it was away.
 - The switch covers all of that bot's chats and routines. Its memory and files stay.
-- ChatGPT and Gemini work in the bot's own folder. They can't use its connected apps, such as Unreal Engine, and they don't ask for approvals.
+- ChatGPT, Gemini and Grok work in the bot's own folder. They can't use its connected apps, such as Unreal Engine, and they don't ask for approvals.
 - A bot with its own computer can only use Claude or a local model.

@@ -10,7 +10,7 @@ import { roomContext } from './board.js';
 import { findMentions } from './mentions.js';
 export { findMentions };
 import { createStreamReader, toolText, summarizeTool } from './stream.js';
-import { buildCommand, createProviderReader, PROVIDERS, codexImages, missionSupports } from './providers.js';
+import { buildCommand, createProviderReader, PROVIDERS, GROK_PRIVACY, codexImages, missionSupports } from './providers.js';
 import { saveUpload, addVersion, uploadPath, readUpload } from './files.js';
 import { commandFirst } from './slash.js';
 import { activeLocalUrl, localKey, contextEnv, optionsEnv, hostSearches, realWindow } from './localhost.js';
@@ -29,7 +29,7 @@ import { packSkills, pluginSkills } from './skillpack.js';
 import { logProcedure, recallFor, pastMessages } from './learn.js';
 import { redact } from './redact.js';
 import { modelsOf } from './chatmodels.js';
-import { handover, getSession, saveSession, dropSession, sessionFile } from './handover.js';
+import { OTHERS, handover, getSession, saveSession, dropSession, sessionFile } from './handover.js';
 import { broadcast, broadcastPatch, toViewers } from './events.js';
 import { pcDone } from './pcuse.js';
 import { createTracePatcher } from './tracepatch.js';
@@ -775,8 +775,8 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
             // 'net' also cuts the network: only the Claude login proxy, Nimbus (approval hook) and a loopback Local host stay reachable.
             const netOff = mission && boundary === 'net';
             const forceBox = mission && (boundary === 'box' || (netOff && provider !== 'openai'));
-            if (netOff && provider === 'gemini')
-                throw Error('Gemini cannot run with the network off.');
+            if (netOff && (provider === 'gemini' || provider === 'grok'))
+                throw Error(`${provider === 'grok' ? 'Grok' : 'Gemini'} cannot run with the network off.`);
             if (forceBox && !bwrapWorks())
                 throw Error('This mission requires the sandbox, which is unavailable on this server.');
             if (mission && (bot.computer || provider !== (bot.provider || 'claude') || !missionSupports(provider, mode)))
@@ -819,7 +819,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
                 fullPrompt = quiet
                     ? `(Scheduled quiet check) ${prompt}\n\nThis is a quiet check: the user only wants to hear about problems. If everything is fine, reply with exactly ALL_CLEAR followed by one short line of key numbers (e.g. "ALL_CLEAR storage 41%, 11/11 guests up"). If anything needs attention, describe it normally and do not write ALL_CLEAR.`
                     : `(Scheduled routine) ${prompt}`;
-            // OpenAI (Codex CLI) and Gemini (Antigravity CLI) bots run their own tool instead of Claude Code.
+            // OpenAI (Codex CLI), Gemini (Antigravity CLI) and Grok (Grok CLI) bots run their own tool instead of Claude Code.
             const prov = bot.provider && !['claude', 'local'].includes(bot.provider) ? bot.provider : null; // Local runs Claude Code too
             // Each tool resumes its own conversation of this chat (handover.ts). Mission tasks own their chat, so a retry
             // or steered restart resumes the same one.
@@ -871,7 +871,9 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
             // A smaller model forgets this part of its instructions, so it gets it again when the user asks to see or get something.
             if (remote && bot.provider === 'local' && !mission && !compacting && /\b(show|see|send|give|share|view|open|download|preview)\b/i.test(prompt))
                 fullPrompt += '\n\n(The user can’t open files on your computer. To show or give them a page, picture or document you have, run this ready-made script, never change it: node /config/work/send-file.mjs <file> "<caption>")';
-            const pc = prov ? buildCommand(prov, { prompt: fullPrompt, cwd, model: bot.model || '', missionMode: mission ? mode : '', networkOff: netOff, resume: session, images: [...new Set([...attachmentPaths(prompt), ...attachmentPaths(fullPrompt).reverse()])].filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
+            // Grok runs without asking, so it is always boxed where the box works; elsewhere it has to confine itself (providers.ts).
+            const inBox = !remote && (sandboxed(botId) || forceBox || (prov === 'grok' && bwrapWorks()));
+            const pc = prov ? buildCommand(prov, { boxed: inBox, prompt: fullPrompt, cwd, model: bot.model || '', missionMode: mission ? mode : '', networkOff: netOff, resume: session, images: [...new Set([...attachmentPaths(prompt), ...attachmentPaths(fullPrompt).reverse()])].filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p) && fs.existsSync(p)) }) : null;
             const hookPath = remote ? '/opt/nimbus/approval-hook.js' : HOOK;
             if (mission && preference === 'economy')
                 bot.effort = 'low';
@@ -911,7 +913,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
                 return resolve();
             if (skillHint)
                 record(runId, 'skill_hint', { skills: skillHint }); // autolearn.js: corrections after a skill was used
-            record(runId, 'run_start', { bot: botId, thread, model: routed || bot.model || null, effort: bot.effort, resume: session || null, boxed: !remote && (sandboxed(botId) || forceBox), remote, prompt: fullPrompt });
+            record(runId, 'run_start', { bot: botId, thread, model: routed || bot.model || null, effort: bot.effort, resume: session || null, boxed: inBox, remote, prompt: fullPrompt });
             if (q("SELECT COUNT(*) AS n FROM runs WHERE bot_id=? AND status='running'").get(botId).n > 1)
                 refreshStatus(botId);
             else
@@ -930,8 +932,7 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
             let stderr = '';
             const hookEnv = hookEnvOf(runId);
             // Local bots get only the environment they need (never the server's .env); sandboxed ones start inside bwrap (sandbox.js).
-            const inBox = !remote && (sandboxed(botId) || forceBox);
-            // OpenAI and Gemini CLIs go in the same box, with their own login folder (~/.codex, ~/.gemini) writable.
+            // OpenAI, Gemini and Grok CLIs go in the same box, with their own login folder (~/.codex, ~/.gemini, ~/.grok) writable.
             const boxFiles = inBox ? attachmentPaths(fullPrompt) : [];
             let netPorts = [];
             if (netOff && provider !== 'openai') {
@@ -949,9 +950,9 @@ function execute({ runId, botId, thread, prompt, depth, source, quiet, voice, re
                 netPorts.push(Number(process.env.PORT || 8787));
             }
             const boxNet = netOff && provider !== 'openai' ? { netOff: true, ports: netPorts } : {};
-            const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: PROVIDERS[prov].homes || (PROVIDERS[prov].home ? [PROVIDERS[prov].home] : []), ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? boxClaude(args, ownDir, botId, { files: boxFiles, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
+            const [cmd, cmdArgs] = pc ? (inBox ? wrap(pc.cmd, pc.args, ownDir, { files: boxFiles, homeRo: sandboxAccess(botId), homeRw: PROVIDERS[prov].homes || (PROVIDERS[prov].home ? [PROVIDERS[prov].home] : []), homeLock: PROVIDERS[prov].lock || [], ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}) }) : [pc.cmd, pc.args]) : inBox ? boxClaude(args, ownDir, botId, { files: boxFiles, ...(ct ? { work: [...new Set([ct.repo, ct.cwd])], chdir: cwd } : {}), ...boxNet }) : [CLAUDE_BIN, args];
             q('INSERT OR REPLACE INTO run_models VALUES (?,?,?)').run(runId, bot.provider === 'local' && !activeLocalUrl() ? 'claude' : bot.provider || 'claude', routed || bot.model || 'default');
-            const env = remote ? {} : botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov ? {} : modelEnv(runId, inBox, bot.provider === 'local', bot.model)), ...hookEnv, NIMBUS_URL: LOCAL_URL, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox);
+            const env = remote ? {} : botEnv({ ...officeEnv(), ...PRIVACY_ENV, ...(prov === 'grok' ? GROK_PRIVACY : {}), ...(prov ? {} : modelEnv(runId, inBox, bot.provider === 'local', bot.model)), ...hookEnv, NIMBUS_URL: LOCAL_URL, ...(ct ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}) }, ownDir, inBox);
             const wasEarly = warm.has(runId);
             const key = wasEarly && streamIn && !ct && !mission ? launchKey(cmd, cmdArgs, cwd, env, session) : null, had = warm.keyOf(runId);
             const ready = wasEarly ? warm.take(runId, key) : null;
@@ -1287,7 +1288,7 @@ function stillRunning(pid, runId) {
 function readCut(run) {
     const l = parseJson(run.live_json), card = q("SELECT id, body FROM messages WHERE run_id=? AND kind='trace' ORDER BY id DESC LIMIT 1").get(run.id);
     const body = parseJson(card?.body), provider = l.provider || 'claude', startedAt = (run.started_at || 0) * 1000;
-    const session = l.session && (['openai', 'gemini'].includes(provider) || sessionFile(l.session)) ? l.session : null;
+    const session = l.session && (OTHERS.includes(provider) || sessionFile(l.session)) ? l.session : null;
     const lost = run.status === 'running' && !session && (!l.provider || !!l.intent || !!body.steps?.length); // no notes at all: from before Nimbus kept them
     return { run, lost, root: l.root || run.id, attempts: l.attempts || 0, steps: Array.isArray(body.steps) ? body.steps : [], intent: l.intent || null, card: card?.id, body, session, provider,
         source: run.source, startedAt, lastAt: Math.max(startedAt, lastEventAt(run.id)), remote: !!l.remote, compacting: !!l.compacting || /^\/compact\b/i.test(run.prompt || ''),
@@ -1337,7 +1338,7 @@ export function recoverRuns() {
     for (const c of cuts) {
         // Its conversation was going: your next message carries on in it even if this task isn't picked up.
         if (c.session && c.run.source !== 'schedule' && !c.run.thread.startsWith('room:'))
-            saveSession(c.run.bot_id, c.run.thread, ['openai', 'gemini'].includes(c.provider) ? c.provider : null, c.session);
+            saveSession(c.run.bot_id, c.run.thread, OTHERS.includes(c.provider) ? c.provider : null, c.session);
         const no = cannotResume(c), wait = no ? null : waitForYou(c, now, on);
         if (!no && !wait)
             go.push(c);

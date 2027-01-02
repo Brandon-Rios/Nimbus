@@ -43,7 +43,7 @@ Everything is on the [latest release page](https://github.com/Brandon-Rios/nimbu
 ## Features
 
 - Chat with each bot and watch a live work trace of every tool call, with a label that says what it is doing right now
-- Run each bot on your Claude plan, your ChatGPT plan, your Google (Gemini) plan, or a model host on your own network
+- Run each bot on your Claude plan, your ChatGPT plan, your Google (Gemini) plan, your Grok plan, or a model host on your own network
 - Group chats where bots @mention each other to hand off work
 - Approvals: risky actions (send, pay, delete, push, merge) pause until you approve
 - Effort per bot (Low → Max) to control how much of your plan each one uses
@@ -72,7 +72,7 @@ Everything is on the [latest release page](https://github.com/Brandon-Rios/nimbu
 
 **New here?** Read the [user guide](docs/guide/index.md). It's also under **Help** in the app.
 
-For a manual backend install, use **Node 22.13+** and **Claude Code**. The Codex CLI (ChatGPT) and Antigravity CLI (Gemini) are optional.
+For a manual backend install, use **Node 22.13+** and **Claude Code**. The Codex CLI (ChatGPT), Antigravity CLI (Gemini) and Grok CLI are optional.
 
 ## Screenshots
 
@@ -217,11 +217,22 @@ that provider offers on your plan, read live, so new models appear without a Nim
 | Claude | Claude Code | **Settings → Claude account** (token from `claude setup-token`, or the server's own login) | Your Claude plan |
 | ChatGPT plan | Codex CLI | **Settings → ChatGPT plan**: open the link, enter the code | `codex debug models` for your account |
 | Google plan | Antigravity CLI (`agy`) | **Settings → Google plan (Gemini)**: open Google sign-in, paste the authorization code | `agy models` for your account |
+| Grok plan | Grok CLI (`grok`) | **Settings → Grok plan**: open the link, confirm the code | `grok models` for your account |
 
-Logins belong to the user Nimbus runs as (`~/.codex`, `~/.gemini` and `~/.config/antigravity`). Set `CODEX_BIN` or `GEMINI_BIN`
+Logins belong to the user Nimbus runs as (`~/.codex`, `~/.gemini`, `~/.config/antigravity` and `~/.grok`). Set `CODEX_BIN`, `GEMINI_BIN` or `GROK_BIN`
 if the CLIs aren't in `~/opt` (`~/opt/agy/bin/agy` for Antigravity). Codex runs commands sandboxed to the bot's folder.
 Gemini works in the bot's folder without asking; turn on the bot's sandbox to keep it there. Google retired the old Gemini CLI
 for personal accounts, so Nimbus uses Antigravity.
+
+Grok runs tools without asking, so its bots always run in the [sandbox](docs/guide/security.md), whatever the bot's own sandbox setting says.
+Where that isn't available, Grok uses its own sandbox, and refuses to start if that doesn't work either. Put the program
+itself in `~/opt`, not in `~/.grok`, which sandboxed bots can write to. This installs the version Nimbus was tested with:
+
+```sh
+mkdir -p ~/opt/grok/bin && curl -fL -o ~/opt/grok/bin/grok https://x.ai/cli/grok-1.0.122-linux-x86_64 && chmod 755 ~/opt/grok/bin/grok
+```
+
+xAI's newer 2.x CLI signs in through Cursor and is untested with Nimbus.
 
 ### Images
 
@@ -277,7 +288,7 @@ A host on another machine must listen on the network (`0.0.0.0`), not only on `1
   Direct chats resume the same Claude session so the bot remembers the conversation;
   **New chat** starts fresh (memory is kept). Each bot works on one task at a time; extra tasks queue,
   or go into the running one with **Send now**. A task cut off by a restart is picked up again.
-- Bots set to ChatGPT or Gemini run `codex exec --json` or `gemini -o stream-json` in the same folder instead, and
+- Bots set to ChatGPT, Gemini or Grok run `codex exec --json`, `agy --output-format stream-json` or `grok --output-format streaming-json` in the same folder instead, and
   their output fills the same live trace (see [AI providers](#ai-providers)).
 - Bots run with `bypassPermissions` so they don't stall. A `PreToolUse` hook
   (`hooks/approval-hook.js`) checks every tool call against the bot's **Ask me before** rules
@@ -360,6 +371,7 @@ them, not in Nimbus:
 | Claude | claude.ai → Settings → Privacy → **Help improve Claude** |
 | OpenAI (ChatGPT plan) | chatgpt.com → Settings → Data controls → **Improve the model for everyone** |
 | Gemini | gemini.google.com → Settings → **Activity** (Gemini Apps Activity); Google's terms for Antigravity apply to your sign-in |
+| Grok | Run `grok` in a terminal on the server and type `/privacy` → **Opt out** |
 | Local | Nothing leaves your network: chats go only to the model host you set up |
 
 - The setting covers that account everywhere, so it covers every Nimbus bot that uses it.

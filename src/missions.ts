@@ -120,6 +120,7 @@ export function createMission(b) {
   m.network = b.network === 'off' ? 'off' : 'on';
   if (m.network === 'off') {
     check(bots.every((x) => x.provider !== 'gemini'), 'Gemini bots cannot run with the network off.');
+    check(bots.every((x) => x.provider !== 'grok'), 'Grok bots cannot run with the network off.');
     check(bots.every((x) => x.provider === 'openai') || bwrapWorks(), 'Network off needs the sandbox (bwrap), which is unavailable on this server.');
   }
   check(!m.sandbox || bwrapWorks(), 'The sandbox (bwrap) is unavailable on this server.');
@@ -241,7 +242,7 @@ export function importTeam(cfg) {
   const made = [];
   for (const b of cfg.bots) {
     check(typeof b.name === 'string' && b.name.trim(), 'Every bot needs a name.');
-    const provider = localOnly() ? 'local' : ['claude', 'local', 'openai', 'gemini'].includes(b.provider) ? b.provider : 'claude';
+    const provider = localOnly() ? 'local' : ['claude', 'local', 'openai', 'gemini', 'grok'].includes(b.provider) ? b.provider : 'claude';
     const rules = (r) => JSON.stringify(Array.isArray(r) ? r.filter((x) => typeof x === 'string').slice(0, 100) : JSON.parse(typeof r === 'string' ? r : '[]'));
     const id = Number(
       q('INSERT INTO bots(name,role,instructions,color,effort,model,approval_rules,allow_rules,shape,template,provider) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
@@ -378,7 +379,7 @@ export function advance(m, { runBot, stopRun }) {
       s.after = Date.now() + 30000 * s.attempts;
     }
     // Under a spending cap, a cloud run without a reported cost can't count as free: stop for the user.
-    // Only Claude reports per-run cost; Local is free and Codex/Gemini run on flat plans.
+    // Only Claude reports per-run cost; Local is free and Codex/Gemini/Grok run on flat plans.
     if (m.cap && r && !(r.cost_usd > 0) && m.providers[s.bot] === 'claude' && !m.planning) {
       if (m.state !== 'limit') m.state = 'blocked';
       m.error = `Run #${s.run} reported no cost. Check the provider's usage, then resume to continue under the cap.`;

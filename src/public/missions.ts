@@ -49,14 +49,14 @@ export function missionViews({
       ${fresh.length ? `<details><summary>While you were away · ${fresh.length} recent results</summary>${fresh.map((r) => `<article><b>${name(r.bot_id)} · ${esc(r.status)}</b><p>${esc(r.prompt)}</p>${threadLink(r.thread)}</article>`).join('')}<button class="btn" data-seen="${fresh[0].id}">Mark read</button></details>` : ''}`;
   }
   function compose() {
-    const eligible = S.data.bots.filter((b) => !b.computer && ['claude', 'local', 'openai', 'gemini'].includes(b.provider || 'claude'));
+    const eligible = S.data.bots.filter((b) => !b.computer && ['claude', 'local', 'openai', 'gemini', 'grok'].includes(b.provider || 'claude'));
     return `<form data-launch>
       <textarea name="goal" placeholder="What should the team accomplish? Include how to verify the result." aria-label="Objective" maxlength="4000" required></textarea>
       <div class="team-row"><select name="kind" aria-label="Workflow"><option value="plan">Plan for my approval</option><option value="direct">Run first bot now</option><option value="compare">Compare answers · tools off</option></select>
       <select name="mode" aria-label="Tool access"><option value="off">No tools</option><option value="observe">Observe · read and search</option><option value="ask">Confirm every tool</option><option value="normal">Use bot approval rules</option></select></div>
       <b>Server bots</b> · First selected in list leads. Last reviews.
       <div class="team-row">${eligible.map((b) => `<label><input type="checkbox" name="team" value="${b.id}"> ${esc(b.name)} · ${esc(b.provider || 'claude')}</label>`).join('') || 'Create a server bot first.'}</div>
-      <small>Codex and Gemini bots work only with Observe or bot approval rules. Planner, compare and reviewer roles need Claude or Local.</small>
+      <small>Codex, Gemini and Grok bots work only with Observe or bot approval rules. Planner, compare and reviewer roles need Claude or Local.</small>
       <div class="team-row"><label><input type="checkbox" name="review"> Review reports with another bot (tools off)</label><label><input type="checkbox" name="repair"> Allow one repair after failed review</label></div>
       <div class="team-row"><select name="route" aria-label="Routing"><option value="default">Configured model</option><option value="auto">Automatic · server routing</option><option value="fast">Fast · Haiku</option><option value="balanced">Balanced · Sonnet</option><option value="quality">Quality · Opus</option><option value="economy">Economy · Haiku, low effort</option><option value="local">Local models only</option></select>
       <label>Minutes <input type="number" name="minutes" min="1" max="1440" value="60" required></label>
@@ -158,7 +158,7 @@ export function missionViews({
   async function metrics() {
     const { stats } = await insights();
     const { quality, benchmarks } = await api('/api/quality');
-    const bots = S.data.bots.filter((b) => !b.computer && ['claude', 'local', 'openai', 'gemini'].includes(b.provider || 'claude'));
+    const bots = S.data.bots.filter((b) => !b.computer && ['claude', 'local', 'openai', 'gemini', 'grok'].includes(b.provider || 'claude'));
     return (
       '<h3>Verified quality by model</h3><p>Mission tasks only. Verified means server checks passed (tests, files, health). Self-reported completions count half. Cost includes every retry.</p>' +
       (quality
@@ -300,7 +300,7 @@ export function missionViews({
       if (body.note === null) return;
       const { missions } = await api('/api/missions');
       if (missions.find((x) => x.id === body.id)?.steps.some((s) => s.status === 'running'))
-        body.now = await askConfirm('Apply now? Running Claude and Local tasks get this update while they work. Codex and Gemini tasks stop and restart with it and a record of what they already did. Choose Cancel to apply it to future tasks only.', { ok: 'Apply now', danger: false });
+        body.now = await askConfirm('Apply now? Running Claude and Local tasks get this update while they work. Codex, Gemini and Grok tasks stop and restart with it and a record of what they already did. Choose Cancel to apply it to future tasks only.', { ok: 'Apply now', danger: false });
     }
     if (d.command === 'resume') {
       body.bot = button.parentElement?.querySelector('select')?.value;
